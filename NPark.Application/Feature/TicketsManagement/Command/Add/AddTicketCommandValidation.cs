@@ -7,6 +7,9 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
     {
         public AddTicketCommandValidation()
         {
+            RuleFor(x => x.ClientRequestId).NotEmpty()
+                .WithErrorCode("EntryClientRequestIdRequired")
+                .WithMessage(Services.WorkflowMessages.Get("EntryClientRequestIdRequired"));
             // ---------------------------
             // Common rules
             // ---------------------------

@@ -4,6 +4,8 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
+using NPark.Application.Shared.Dto;
+
 namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
 {
     public sealed record SupervisorCollectionsReportResponse
@@ -28,6 +30,8 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
 
         public IReadOnlyList<PendingExceedCollectionResponse> PendingExceedCollections { get; init; }
             = Array.Empty<PendingExceedCollectionResponse>();
+        public IReadOnlyList<EntryPaymentSummary> PendingEntryPayments { get; init; } = [];
+        public IReadOnlyList<EntryPaymentSummary> SettledPendingEntryPayments { get; init; } = [];
     }
 
     public sealed record SupervisorReportInfoResponse
@@ -76,6 +80,10 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
         public decimal PendingExceedCollectionsAmount { get; init; }
 
         public decimal GrandTotalCollectionsAmount { get; init; }
+        public int PendingEntryPaymentsCount { get; init; }
+        public decimal PendingEntryPaymentsAmount { get; init; }
+        public int SettledPendingEntryPaymentsCount { get; init; }
+        public decimal SettledPendingEntryPaymentsAmount { get; init; }
     }
 
     public sealed record TicketCollectorSummaryResponse

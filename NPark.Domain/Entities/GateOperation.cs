@@ -9,12 +9,16 @@ public sealed class GateOperation : Entity<Guid>
 
     public GateOperation(Guid id, Guid? ticketId, Guid gateId, Guid? userId,
         ushort controllerId, GateOperationType type, DateTime utc, bool isAutomaticVisitorEntry = false,
-        GateOperationCompletionMode completionMode = GateOperationCompletionMode.Hardware)
+        GateOperationCompletionMode completionMode = GateOperationCompletionMode.Hardware,
+        Guid? entryRequestId = null, Guid? entryAttemptKey = null)
     {
         if (completionMode != GateOperationCompletionMode.Hardware &&
             (completionMode != GateOperationCompletionMode.Software || type != GateOperationType.Exit ||
              ticketId is null || ticketId == Guid.Empty || isAutomaticVisitorEntry))
             throw new InvalidOperationException("Software confirmation requires a ticket exit operation.");
+        if (entryRequestId.HasValue && (type != GateOperationType.Entry || !ticketId.HasValue || !userId.HasValue) ||
+            entryAttemptKey.HasValue && !entryRequestId.HasValue)
+            throw new InvalidOperationException("A pending entry attempt requires an entry request, ticket and actor.");
 
         Id = id;
         TicketIdSnapshot = ticketId;
@@ -26,11 +30,15 @@ public sealed class GateOperation : Entity<Guid>
         Type = type;
         CompletionMode = completionMode;
         IsAutomaticVisitorEntry = isAutomaticVisitorEntry;
+        EntryRequestId = entryRequestId;
+        EntryAttemptKey = entryAttemptKey;
         Status = GateOperationStatus.Pending;
         CreatedAtUtc = utc;
     }
 
     public long CommandId { get; private set; }
+    public Guid? EntryRequestId { get; private set; }
+    public Guid? EntryAttemptKey { get; private set; }
     public Guid? TicketIdSnapshot { get; private set; }
     public Guid? ReservedTicketId { get; private set; }
     public int? ReservedControllerId { get; private set; }
@@ -77,6 +85,15 @@ public sealed class GateOperation : Entity<Guid>
             return;
         Status = GateOperationStatus.TimedOut;
         ErrorCode = "GateDispatchTimeout";
+        Release();
+    }
+
+    public void RejectEntryDispatch()
+    {
+        if (EntryRequestId is null || Status != GateOperationStatus.Pending || DispatchStartedAtUtc.HasValue)
+            throw new InvalidOperationException("Only an unclaimed pending entry can be rejected before dispatch.");
+        Status = GateOperationStatus.Failed;
+        ErrorCode = "EntryControllerChanged";
         Release();
     }
 

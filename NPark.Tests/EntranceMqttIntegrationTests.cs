@@ -89,18 +89,13 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await fixture.WaitForStatusAsync(lockOperation!.Id, GateOperationStatus.Completed);
         Assert.False(commands.Reader.TryRead(out _));
 
-        var ticket = await fixture.SendAsync(new AddTicketCommand { IsSubscriber = true, VehicleNumber = "SUB101", CardNumber = "11223344" },
+        var ticket = await fixture.SendAsync(new AddTicketCommand
+            { ClientRequestId = Guid.NewGuid(), IsSubscriber = true, VehicleNumber = "SUB101", CardNumber = "11223344" },
             seed.EntryGate, seed.EntryCashier, "EntranceCashier");
         ticket.ThrowIfFailed();
-        using var open = await cashier.PostAsJsonAsync("/api/Gate/open", new
-        {
-            controllerId = EntranceController.ToString(), operationType = "Entry", ticketId = ticket.Value.TicketId,
-            requestId = Guid.NewGuid()
-        });
-        Assert.Equal(HttpStatusCode.Accepted, open.StatusCode);
-        var authorized = Assert.IsType<GateOperationResponse>(await open.Content.ReadFromJsonAsync<GateOperationResponse>());
+        var authorized = ticket.Value;
         var openFrame = await ReadFrameAsync(commands.Reader);
-        AssertOpen(openFrame, authorized, EntranceController);
+        Assert.Equal(GatePacketCodec.EncodeOpen(EntranceController, ulong.Parse(authorized.CommandId)), openFrame.PayloadSegment.ToArray());
         Assert.NotEqual(lockCommand.ToString(), authorized.CommandId);
         await fixture.WaitForStatusAsync(authorized.OperationId, GateOperationStatus.Published);
         var lateLockAck = MakeAck(lockFrame);
@@ -109,15 +104,15 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await fixture.Logs.WaitForAsync(log => log.Contains("LateAckForTerminalOperation"));
         await using (var db = fixture.OpenDb())
         {
-            Assert.Equal(EntryConfirmationStatus.Pending,
-                (await db.Set<Ticket>().FindAsync(ticket.Value.TicketId))!.EntryConfirmationStatus);
+            Assert.Null(authorized.TicketId);
+            Assert.Equal(1, await db.Set<Ticket>().CountAsync());
         }
         await PublishAckAsync(simulator, $"ack/network/{EntranceController}", MakeAck(openFrame));
         await fixture.WaitForStatusAsync(authorized.OperationId, GateOperationStatus.Completed);
         time.Advance(TimeSpan.FromSeconds(61));
         await DetectAsync(cashier, EntranceCamera, "SUB101");
         await using var verify = fixture.OpenDb();
-        var issued = await verify.Set<Ticket>().SingleAsync(x => x.Id == ticket.Value.TicketId);
+        var issued = await verify.Set<Ticket>().SingleAsync(x => x.CardNumber == "11223344");
         Assert.Equal((true, "11223344", 0m, EntryConfirmationStatus.Confirmed),
             (issued.IsSubscriber, issued.CardNumber, issued.Price, issued.EntryConfirmationStatus));
         Assert.Equal(2, await verify.Set<GateOperation>().CountAsync());
@@ -301,36 +296,42 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var hardware = await WaitForAsync(fixture, db => db.ParkingHardwareEvents.FirstOrDefaultAsync(),
             row => row?.GateOperationId.HasValue == true);
         var operationId = hardware!.GateOperationId!.Value;
-        var ticketId = hardware.TicketId!.Value;
+        Assert.Null(hardware.TicketId);
         await fixture.WaitForStatusAsync(operationId, GateOperationStatus.Published);
         await using (var db = fixture.OpenDb())
         {
             var gateOperation = await db.Set<GateOperation>().SingleAsync();
-            Assert.Equal((hardware.Id, ticketId, EntranceController, true),
+            var entry = await db.PendingEntryRequests.SingleAsync();
+            Assert.Equal((hardware.Id, entry.TicketId, EntranceController, true),
                 (gateOperation.Id, gateOperation.TicketIdSnapshot!.Value, (ushort)gateOperation.ControllerId,
                     gateOperation.IsAutomaticVisitorEntry));
             Assert.Equal(GatePacketCodec.EncodeOpen(EntranceController, (ulong)gateOperation.CommandId), command.PayloadSegment.ToArray());
-            var ticket = await db.Set<Ticket>().SingleAsync(x => x.Id == ticketId);
-            Assert.Equal((false, "007B7DAB", "LATEST", systemUserId, 0m, BasePaymentStatus.Unpaid, EntryConfirmationStatus.Pending),
-                (ticket.IsSubscriber, ticket.CardNumber, ticket.VehicleNumber, ticket.UserId, ticket.Price, ticket.BasePaymentStatus,
-                    ticket.EntryConfirmationStatus));
-            Assert.False(ticket.IsCashierCollected);
+            Assert.Equal(("007B7DAB", "LATEST", systemUserId, 0m), (entry.CardNumber, entry.VehicleNumber, entry.UserId, entry.BaseAmount));
+            Assert.Null(entry.SubscriberId);
+            Assert.False(await db.Set<Ticket>().AnyAsync(x => x.Id == entry.TicketId));
             Assert.Equal(receipt, hardware.ReceivedAtUtc);
-            Assert.Equal(fixture.Clock.ToBusinessTime(receipt), ticket.StartDate);
-            Assert.Equal(DateOnly.FromDateTime(ticket.StartDate), ticket.ValidExitDate);
+            Assert.Equal(fixture.Clock.ToBusinessTime(receipt), entry.StartDate);
             Assert.Equal(0x1D, hardware.Flags);
             Assert.Equal(fixture.Clock.ToUtc(DateTimeOffset.FromUnixTimeSeconds(0x6B0527E0).DateTime), hardware.HardwareOccurredAtUtc);
             Assert.Equal(packet, hardware.RawPayload);
-            Assert.Equal(ticketId, (await db.LprCaptures.FindAsync(hardware.LprCaptureId))!.TicketId);
-            Assert.True(Assert.Single(fixture.Notifications.Added).IsAutomatic);
+            Assert.Null((await db.LprCaptures.FindAsync(entry.LprCaptureId))!.TicketId);
+            Assert.Empty(fixture.Notifications.Added);
         }
         var conflict = VisitorPacket(1, "DEADBEEF");
         await PublishVisitorAsync(simulator, conflict);
         await fixture.Logs.WaitForAsync(log => log.Contains("ParkingEventPayloadConflict"));
         Assert.False(storageAcks.TryRead(out _));
         await PublishAckAsync(simulator, $"ack/network/{EntranceController}", MakeAck(command));
-        await WaitForAsync(fixture, db => db.ParkingHardwareEvents.FirstOrDefaultAsync(),
+        var completed = await WaitForAsync(fixture, db => db.ParkingHardwareEvents.FirstOrDefaultAsync(),
             row => row?.ProcessingStatus == ParkingEventProcessingStatus.Completed);
+        await using (var db = fixture.OpenDb())
+        {
+            var ticket = await db.Set<Ticket>().SingleAsync(x => x.Id == completed!.TicketId);
+            Assert.Equal((EntryConfirmationStatus.Confirmed, BasePaymentStatus.Unpaid, "LATEST", false),
+                (ticket.EntryConfirmationStatus, ticket.BasePaymentStatus, ticket.VehicleNumber, ticket.IsCashierCollected));
+            Assert.Equal(ticket.Id, (await db.LprCaptures.FindAsync(completed!.LprCaptureId))!.TicketId);
+        }
+        await fixture.Logs.WaitForAsync(log => log.Contains("Gate operation and ticket completed"));
 
         time.Advance(TimeSpan.FromSeconds(2));
         var secondPacket = VisitorPacket(2, "AABBCCDD");
@@ -339,9 +340,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var secondCommand = await ReadFrameAsync(commands);
         await using (var db = fixture.OpenDb())
         {
-            var cardOnly = await db.Set<Ticket>().SingleAsync(x => x.CardNumber == "AABBCCDD");
+            var cardOnly = await db.PendingEntryRequests.SingleAsync(x => x.CardNumber == "AABBCCDD");
             Assert.Null(cardOnly.VehicleNumber);
-            Assert.Equal(EntryConfirmationStatus.Pending, cardOnly.EntryConfirmationStatus);
+            Assert.False(await db.Set<Ticket>().AnyAsync(x => x.Id == cardOnly.TicketId));
         }
         var secondOperation = await WaitForAsync(fixture,
             db => db.Set<GateOperation>().SingleOrDefaultAsync(x => x.Id != operationId),
@@ -353,14 +354,29 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await fixture.Logs.WaitForAsync(log => log.Contains("Gate ACK subscription confirmed"));
         await WaitForAsync(fixture, db => db.ParkingHardwareEvents.CountAsync(x => x.ProcessingStatus == ParkingEventProcessingStatus.Failed),
             count => count == 1);
-        await using var verify = fixture.OpenDb();
-        Assert.Equal(2, await verify.ParkingHardwareEvents.CountAsync());
-        Assert.Equal(2, await verify.Set<GateOperation>().CountAsync());
-        Assert.Equal(3, await verify.Set<Ticket>().CountAsync());
-        Assert.Null((await verify.Set<GateOperation>().FindAsync(secondOperation.Id))!.ReservedControllerId);
-        Assert.Equal(EntryConfirmationStatus.Pending,
-            (await verify.Set<Ticket>().SingleAsync(x => x.CardNumber == "AABBCCDD")).EntryConfirmationStatus);
+        Guid secondEntry;
+        await using (var verify = fixture.OpenDb())
+        {
+            Assert.Equal(2, await verify.ParkingHardwareEvents.CountAsync());
+            Assert.Equal(2, await verify.Set<GateOperation>().CountAsync());
+            Assert.Equal(2, await verify.Set<Ticket>().CountAsync());
+            Assert.Null((await verify.Set<GateOperation>().FindAsync(secondOperation.Id))!.ReservedControllerId);
+            Assert.False(await verify.Set<Ticket>().AnyAsync(x => x.CardNumber == "AABBCCDD"));
+            var entry = await verify.PendingEntryRequests.SingleAsync(x => x.CardNumber == "AABBCCDD");
+            Assert.Equal(EntryRequestStatus.AttemptFailed, entry.Status);
+            secondEntry = entry.Id;
+        }
         Assert.False(commands.TryRead(out _));
+        var retry = await fixture.SendAsync(new RetryEntryRequest(secondEntry, Guid.NewGuid()),
+            seed.EntryGate, seed.EntryCashier, "EntranceCashier");
+        retry.ThrowIfFailed();
+        var cardOnlyFrame = await ReadFrameAsync(commands);
+        await PublishAckAsync(simulator, $"ack/network/{EntranceController}", MakeAck(cardOnlyFrame));
+        await fixture.WaitForStatusAsync(retry.Value.OperationId, GateOperationStatus.Completed);
+        await using var final = fixture.OpenDb();
+        var cardOnlyTicket = await final.Set<Ticket>().SingleAsync(x => x.CardNumber == "AABBCCDD");
+        Assert.Null(cardOnlyTicket.VehicleNumber);
+        Assert.Equal(EntryConfirmationStatus.Confirmed, cardOnlyTicket.EntryConfirmationStatus);
     }
 
     [SqlBrokerFact]
@@ -455,12 +471,13 @@ public sealed partial class ParkingWorkflowIntegrationTests
         AssertStorageAck(await ReadFrameAsync(storageAcks), packet);
         await fixture.Logs.WaitForAsync(log => log.Contains("Parking event processing will retry"));
         var hardware = await WaitForAsync(fixture, db => db.ParkingHardwareEvents.FirstOrDefaultAsync(),
-            x => x?.ProcessingStatus == ParkingEventProcessingStatus.TicketCreated);
-        Assert.NotNull(hardware?.TicketId);
+            x => x is { ProcessingStatus: ParkingEventProcessingStatus.Received, ProcessingAttempts: > 0 });
+        Assert.Null(hardware!.TicketId);
         Assert.Null(hardware.GateOperationId);
         await using (var db = fixture.OpenDb())
         {
             Assert.Empty(await db.Set<GateOperation>().ToListAsync());
+            Assert.Empty(await db.PendingEntryRequests.ToListAsync());
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE [GateOperations] DROP CONSTRAINT [TestFailAutomaticAuthorization]");
         }
         time.Advance(TimeSpan.FromSeconds(10));
@@ -474,13 +491,30 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var complete = await WaitForAsync(fixture, db => db.ParkingHardwareEvents.FirstOrDefaultAsync(),
             x => x?.ProcessingStatus == ParkingEventProcessingStatus.Completed);
         await using var verify = fixture.OpenDb();
-        Assert.Equal((hardware.Id, hardware.TicketId, receipt), (complete!.Id, complete.TicketId, complete.ReceivedAtUtc));
+        Assert.Equal((hardware.Id, receipt), (complete!.Id, complete.ReceivedAtUtc));
         var ticket = await verify.Set<Ticket>().SingleAsync(x => x.Id == complete.TicketId);
         Assert.Equal((fixture.Clock.ToBusinessTime(receipt), EntryConfirmationStatus.Confirmed, "DEAD007D"),
             (ticket.StartDate, ticket.EntryConfirmationStatus, ticket.CardNumber));
         Assert.Null(ticket.VehicleNumber);
         Assert.Single(await verify.Set<GateOperation>().ToListAsync());
         Assert.False(commands.TryRead(out _));
+
+        var legacyTicket = Ticket.Create(fixture.Clock.LocalNow, 0, seed.EntryGate, actor, fixture.Clock.BusinessDate, PriceType.Exit);
+        legacyTicket.AssignVisitorCard("DEAD0016");
+        var legacyEvent = new ParkingHardwareEvent(EntranceController, [0, 0, 3, 0x15, 0, 0, 0, 16], 1, 1, 1, 0,
+            "DEAD0016", 0, null, fixture.Clock.UtcNow, VisitorPacket(16, "DEAD0016"));
+        legacyEvent.ResolveGate(seed.EntryGate);
+        legacyEvent.RecordTicket(legacyTicket.Id, null);
+        verify.AddRange(legacyEvent, legacyTicket);
+        verify.Entry(legacyEvent).Property(x => x.StorageAckSentAtUtc).CurrentValue = fixture.Clock.UtcNow;
+        await verify.SaveChangesAsync();
+        var legacyCommand = await ReadFrameAsync(commands);
+        await PublishAckAsync(simulator, $"ack/network/{EntranceController}", MakeAck(legacyCommand));
+        var legacyComplete = await WaitForAsync(fixture, db => db.ParkingHardwareEvents.SingleAsync(x => x.Id == legacyEvent.Id),
+            x => x.ProcessingStatus == ParkingEventProcessingStatus.Completed);
+        Assert.Equal(legacyTicket.Id, legacyComplete.TicketId);
+        Assert.Equal(EntryConfirmationStatus.Confirmed,
+            (await verify.Set<Ticket>().AsNoTracking().SingleAsync(x => x.Id == legacyTicket.Id)).EntryConfirmationStatus);
     }
 
     [SqlFact]

@@ -12,6 +12,8 @@ namespace NPark.Infrastructure
         public DbSet<LprCapture> LprCaptures => Set<LprCapture>();
         public DbSet<LprCaptureArchive> LprCapturesArchive => Set<LprCaptureArchive>();
         public DbSet<ParkingHardwareEvent> ParkingHardwareEvents => Set<ParkingHardwareEvent>();
+        public DbSet<PendingEntryRequest> PendingEntryRequests => Set<PendingEntryRequest>();
+        public DbSet<PendingEntryAttachment> PendingEntryAttachments => Set<PendingEntryAttachment>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

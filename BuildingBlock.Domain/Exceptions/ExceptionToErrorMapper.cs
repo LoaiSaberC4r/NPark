@@ -23,6 +23,8 @@ namespace BuildingBlock.Domain.Exceptions
                 => Error.Conflict(ErrorCodes.Common.Conflict, "A concurrent database operation conflicted with this request.", source: "SQLServer"),
             DbUpdateException dbex when IsUniqueViolation(dbex)
                 => Error.Conflict(ErrorCodes.Common.Conflict, "Unique constraint violated.", source: "EFCore"),
+            _ when FindSqlException(ex) is not null
+                => Error.Infra("Database.Unavailable", "The database operation could not be completed.", source: "SQLServer"),
 #endif
             HttpRequestException hex
                 => Error.Infra(ErrorCodes.Common.InfraTimeout, hex.Message, source: "HTTP"),
@@ -35,14 +37,16 @@ namespace BuildingBlock.Domain.Exceptions
         private static bool IsUniqueViolation(DbUpdateException ex)
             => ex.InnerException is SqlException sql && sql.Number is 2627 or 2601;
 
-        private static bool IsSqlDeadlock(Exception exception)
+        private static bool IsSqlDeadlock(Exception exception) => FindSqlException(exception)?.Number == 1205;
+
+        private static SqlException? FindSqlException(Exception exception)
         {
             for (Exception? cause = exception; cause is not null; cause = cause.InnerException)
             {
-                if (cause is SqlException { Number: 1205 })
-                    return true;
+                if (cause is SqlException sql)
+                    return sql;
             }
-            return false;
+            return null;
         }
 
 #endif

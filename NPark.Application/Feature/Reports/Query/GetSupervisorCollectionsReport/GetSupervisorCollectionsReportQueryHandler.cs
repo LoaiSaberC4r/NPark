@@ -1,6 +1,8 @@
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using NPark.Application.Services;
+using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
 using NPark.Domain.FileNames;
 using NPark.Domain.Resource;
@@ -19,13 +21,17 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
         private readonly IGenericRepository<Ticket> _ticketRepository;
         private readonly IGenericRepository<TicketArchive> _ticketArchiveRepository;
         private readonly IGenericRepository<TicketExceedTransaction> _ticketExceedTransactionRepository;
+        private readonly IUnitOfWork _db;
+        private readonly ParkingBusinessClock _clock;
 
         public GetSupervisorCollectionsReportQueryHandler(
             IGenericRepository<User> userRepository,
             IGenericRepository<Ticket> ticketRepository,
             IGenericRepository<TicketArchive> ticketArchiveRepository,
-            IGenericRepository<TicketExceedTransaction> ticketExceedTransactionRepository)
+            IGenericRepository<TicketExceedTransaction> ticketExceedTransactionRepository, IUnitOfWork db, ParkingBusinessClock clock)
         {
+            _db = db;
+            _clock = clock;
             _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
             _ticketRepository = ticketRepository ?? throw new ArgumentNullException(nameof(ticketRepository));
             _ticketArchiveRepository = ticketArchiveRepository ?? throw new ArgumentNullException(nameof(ticketArchiveRepository));
@@ -63,6 +69,11 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
             var fromDate = request.From.Date;
             var toDate = request.To.Date;
             var toDateExclusive = toDate.AddDays(1);
+            var utcStart = _clock.ToUtc(fromDate);
+            var utcEnd = _clock.ToUtc(toDateExclusive);
+            var unissuedPayments = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.Status != EntryRequestStatus.Issued &&
+                x.BaseAmount > 0 && (x.SettledBy == null && x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd ||
+                x.SettledBy == request.SupervisorId && x.SettledAt >= fromDate && x.SettledAt < toDateExclusive)), cancellationToken);
 
             var activeTicketCollections = await _ticketRepository.ListWithSpecAsync(
                 new GetActiveTicketCollectionsSpec(request.SupervisorId, fromDate, toDateExclusive),
@@ -91,6 +102,11 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
 
             var archivedIds = archivedTickets.Select(x => x.TicketId).ToHashSet();
             activeTickets.RemoveAll(x => archivedIds.Contains(x.TicketId));
+            var reportedTicketIds = activeTickets.Select(x => x.TicketId).Concat(archivedIds).ToHashSet();
+            var pendingPayments = unissuedPayments.Where(x => !reportedTicketIds.Contains(x.TicketId) && x.SettledBy == null)
+                .Select(EntryPaymentSummary.From).ToArray();
+            var settledPayments = unissuedPayments.Where(x => !reportedTicketIds.Contains(x.TicketId) && x.SettledBy != null)
+                .Select(EntryPaymentSummary.From).ToArray();
 
             var collectedExceeds = supervisorExceedCollections?.ToList()
                 ?? new List<SupervisorExceedCollectionResponse>();
@@ -111,7 +127,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
                 pendingExceeds.Sum(x => x.ExceedAmount);
 
             var grandTotalCollectionsAmount =
-                ticketCollectionsAmount + supervisorExceedCollectionsAmount;
+                ticketCollectionsAmount + supervisorExceedCollectionsAmount + settledPayments.Sum(x => x.Amount);
 
             var collectorsSummary = BuildTicketCollectorsSummary(
                 activeTickets,
@@ -144,7 +160,11 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
                     PendingExceedCollectionsCount = pendingExceeds.Count,
                     PendingExceedCollectionsAmount = pendingExceedCollectionsAmount,
 
-                    GrandTotalCollectionsAmount = grandTotalCollectionsAmount
+                    GrandTotalCollectionsAmount = grandTotalCollectionsAmount,
+                    PendingEntryPaymentsCount = pendingPayments.Length,
+                    PendingEntryPaymentsAmount = pendingPayments.Sum(x => x.Amount),
+                    SettledPendingEntryPaymentsCount = settledPayments.Length,
+                    SettledPendingEntryPaymentsAmount = settledPayments.Sum(x => x.Amount)
                 },
 
                 TicketCollectorsSummary = collectorsSummary,
@@ -153,7 +173,9 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
                 ArchivedTicketCollections = archivedTickets,
 
                 SupervisorExceedCollections = collectedExceeds,
-                PendingExceedCollections = pendingExceeds
+                PendingExceedCollections = pendingExceeds,
+                PendingEntryPayments = pendingPayments,
+                SettledPendingEntryPayments = settledPayments
             };
 
             return Result<SupervisorCollectionsReportResponse>.Ok(response);

@@ -1,5 +1,6 @@
-using Microsoft.Extensions.Logging;
-using NPark.Application.Abstraction;
+using BuildingBlock.Application.Abstraction.QrCode;
+using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.TicketsManagement.Command.Add;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -7,39 +8,37 @@ using NPark.Domain.Resource;
 
 namespace NPark.Application.Services;
 
-public sealed class TicketIssuanceService(ParkingBusinessClock clock, IRealtimeNotifier realtime,
-    ILogger<TicketIssuanceService> logger)
+public sealed class TicketIssuanceService(IQRCodeService qr, IByteVerificationService verification)
 {
-    public Ticket CreateVisitor(Guid gateId, Guid userId, PriceType pricing, decimal price,
-        DateTime issuedAtUtc, string? vehicleNumber)
+    internal AddTicketCommandResponse AddPrintableTicket(AddTicketCommandResponse response, PendingEntryRequest entry)
     {
-        var start = clock.ToBusinessTime(issuedAtUtc);
-        var ticket = Ticket.Create(start, price, gateId, userId, DateOnly.FromDateTime(start), pricing);
-        if (!string.IsNullOrWhiteSpace(vehicleNumber))
-            ticket.SetVehicleNumber(vehicleNumber);
-        return ticket;
+        var subscriber = entry.SubscriberId.HasValue;
+        var code = subscriber ? Convert.ToHexString(entry.UniqueGuidPart) : Convert.ToHexString(
+            [.. entry.UniqueGuidPart, verification.GenerateComplexByte5FromGuid(entry.UniqueGuidPart)]);
+        return response with
+        {
+            TicketIssued = true,
+            TicketId = entry.TicketId,
+            CreatedAt = entry.StartDate,
+            ValidExitDate = DateOnly.FromDateTime(entry.StartDate),
+            EntryConfirmationStatus = nameof(EntryConfirmationStatus.Confirmed),
+            Price = entry.BaseAmount,
+            IsCashierCollected = subscriber || entry.PaymentConfirmedAtUtc.HasValue,
+            TicketInfo = code,
+            QrCode = subscriber ? [] : qr.GenerateQRCodeFromText(code)
+        };
     }
 
-    public async Task NotifyTicketAddedAsync(Ticket ticket, ParkingGate gate, bool isAutomatic = false)
+    internal static TicketAddedNotification TicketAdded(Ticket ticket, ParkingGate gate, bool automatic, Guid entryId) => new()
     {
-        var gateNumber = gate.GateType == GateType.Entrance ? ErrorMessage.EntranceGate : ErrorMessage.ExitGate;
-        try
-        {
-            await realtime.NotifyTicketAddedAsync(new TicketAddedNotification
-            {
-                TicketId = ticket.Id,
-                GateId = ticket.GateId,
-                StartDate = ticket.StartDate,
-                Price = ticket.Price,
-                IsSubscriber = ticket.IsSubscriber,
-                VehicleNumber = ticket.VehicleNumber,
-                GateNumber = $"{gateNumber} {gate.GateNumber}",
-                IsAutomatic = isAutomatic
-            });
-        }
-        catch (Exception error)
-        {
-            logger.LogError(error, "Failed to send realtime notification for ticket {TicketId}", ticket.Id);
-        }
-    }
+        TicketId = ticket.Id,
+        EntryRequestId = entryId,
+        GateId = ticket.GateId,
+        StartDate = ticket.StartDate,
+        Price = ticket.Price,
+        IsSubscriber = ticket.IsSubscriber,
+        VehicleNumber = ticket.VehicleNumber,
+        GateNumber = $"{ErrorMessage.EntranceGate} {gate.GateNumber}",
+        IsAutomatic = automatic
+    };
 }

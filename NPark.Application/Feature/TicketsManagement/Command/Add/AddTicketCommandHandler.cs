@@ -1,405 +1,121 @@
-using MediatR;
-using Microsoft.Extensions.DependencyInjection;
-using NPark.Application.Services;
+using System.Security.Cryptography;
+using System.Text.Json;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Abstraction.Media;
-using BuildingBlock.Application.Abstraction.QrCode;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using MediatR;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using NPark.Application.Abstraction;
-using NPark.Application.Abstraction.Security;
-using NPark.Application.Specifications.ParkingSystemConfigurationSpec;
+using NPark.Application.Services;
 using NPark.Domain.Entities;
-using NPark.Domain.Enums;
 using NPark.Domain.FileNames;
 using NPark.Domain.Resource;
 
-namespace NPark.Application.Feature.TicketsManagement.Command.Add
+namespace NPark.Application.Feature.TicketsManagement.Command.Add;
+
+internal sealed class AddTicketCommandHandler(EntryRequestReader entries, ISender sender, IMediaService media,
+    IServiceScopeFactory scopes, ParkingBusinessClock clock, ILogger<AddTicketCommandHandler> logger)
+    : ICommandHandler<AddTicketCommand, AddTicketCommandResponse>
 {
-    public sealed class AddTicketCommandHandler
-         : ICommandHandler<AddTicketCommand, AddTicketCommandResponse>
+    public async Task<Result<AddTicketCommandResponse>> Handle(AddTicketCommand request, CancellationToken ct)
     {
-        private readonly IGenericRepository<ParkingGate> _parkingGateRepository;
-        private readonly IGenericRepository<PricingScheme> _pricingSchemaRepository;
-        private readonly IGenericRepository<ParkingSystemConfiguration> _parkingSystemConfigurationRepository;
-        private readonly IQRCodeService _qrCodeService;
-        private readonly IByteVerificationService _byteVerificationService;
-        private readonly IHttpContextAccessor _httpContextAccessor;
-        private readonly ITokenReader _tokenReader;
-        private readonly IMediaService _mediaService;
-        private readonly ILogger<AddTicketCommandHandler> _logger;
-        private readonly ParkingBusinessClock _clock;
-        private readonly SubscriberEligibilityService _subscribers;
-        private readonly TicketIssuanceService _issuance;
-        private readonly ISender _sender;
-        private readonly IServiceScopeFactory _scopes;
+        if (entries.Actor() is not { } actor)
+            return Result<AddTicketCommandResponse>.Fail(EntryRequestReader.Error("EntryActorRequired", ErrorType.Security));
 
-        public AddTicketCommandHandler(
-            IQRCodeService qrCodeService,
-            IHttpContextAccessor httpContextAccessor,
-            IByteVerificationService byteVerificationService,
-            ITokenReader tokenReader,
-            IGenericRepository<PricingScheme> pricingSchemaRepository,
-            IMediaService mediaService,
-            ILogger<AddTicketCommandHandler> logger,
-            IGenericRepository<ParkingSystemConfiguration> parkingSystemConfigurationRepository,
-            IGenericRepository<ParkingGate> parkingGateRepository, ParkingBusinessClock clock, ISender sender, IServiceScopeFactory scopes,
-            SubscriberEligibilityService subscribers, TicketIssuanceService issuance)
+        var startedAt = clock.UtcNow;
+        var uploads = (request.TicketsImages ?? []).Select(file => (File: file, Scanner: false)).ToList();
+        if (request.ScannerPhoto is { } scan)
+            uploads.Add((scan, true));
+        var identities = new List<string>(uploads.Count);
+        foreach (var (file, _) in uploads)
         {
-            _clock = clock;
-            _subscribers = subscribers;
-            _issuance = issuance;
-            _sender = sender;
-            _scopes = scopes;
-            _qrCodeService = qrCodeService ?? throw new ArgumentNullException(nameof(qrCodeService));
-            _httpContextAccessor = httpContextAccessor ?? throw new ArgumentNullException(nameof(httpContextAccessor));
-            _byteVerificationService = byteVerificationService ?? throw new ArgumentNullException(nameof(byteVerificationService));
-            _tokenReader = tokenReader ?? throw new ArgumentNullException(nameof(tokenReader));
-            _pricingSchemaRepository = pricingSchemaRepository ?? throw new ArgumentNullException(nameof(pricingSchemaRepository));
-            _mediaService = mediaService ?? throw new ArgumentNullException(nameof(mediaService));
-            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-            _parkingSystemConfigurationRepository = parkingSystemConfigurationRepository ?? throw new ArgumentNullException(nameof(parkingSystemConfigurationRepository));
-            _parkingGateRepository = parkingGateRepository ?? throw new ArgumentNullException(nameof(parkingGateRepository));
+            await using var content = file.OpenReadStream();
+            var header = new byte[12];
+            if (file.Length < header.Length || await content.ReadAtLeastAsync(header, header.Length, false, ct) != header.Length ||
+                !ValidImage(Path.GetExtension(file.FileName), header))
+                return Result<AddTicketCommandResponse>.Fail(EntryRequestReader.Error("EntryInvalidImage", ErrorType.Validation));
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(header);
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await content.ReadAsync(buffer, ct)) > 0)
+                hash.AppendData(buffer, 0, read);
+            identities.Add(Convert.ToHexString(hash.GetHashAndReset()));
         }
 
-        public async Task<Result<AddTicketCommandResponse>> Handle(
-            AddTicketCommand request,
-            CancellationToken cancellationToken)
+        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            request.IsSubscriber, request.VehicleNumber, request.CardNumber, request.PricingSchemaId,
+            HasScannerPhoto = request.ScannerPhoto != null,
+            Files = uploads.Select((upload, index) => new { upload.File.FileName, Digest = identities[index] })
+        })));
+        if (await entries.FindReplayAsync(request.ClientRequestId, ct) is { } replay)
+            return await ReplayAsync(replay);
 
-            try
+        var paths = new List<StagedEntryImage>(uploads.Count);
+        var preserveUncertainFiles = false;
+        try
+        {
+            foreach (var (file, scanner) in uploads)
             {
-                var configSpec = new GetParkingSystemConfigurationForUpdateSpecification();
-
-                var configuration = await _parkingSystemConfigurationRepository
-                    .FirstOrDefaultWithSpecAsync(configSpec, cancellationToken);
-
-                if (configuration is null)
-                {
-                    _logger.LogWarning("Parking system configuration not found while adding ticket.");
-
-                    return Result<AddTicketCommandResponse>.Fail(
-                        new Error(
-                            Code: "Configuration.NotFound",
-                            Message: ErrorMessage.Configuration_NotFound,
-                            Type: ErrorType.NotFound));
-                }
-
-                var tokenInfo = _httpContextAccessor.HttpContext?.ReadToken(_tokenReader);
-
-                if (tokenInfo is null || !tokenInfo.GateId.HasValue || !tokenInfo.UserId.HasValue)
-                {
-                    _logger.LogWarning("Token info missing GateId/UserId while adding ticket.");
-
-                    return Result<AddTicketCommandResponse>.Fail(
-                        new Error(
-                            Code: "Token.GateOrUser.NotFound",
-                            Message: ErrorMessage.TokenInfo_Missing,
-                            Type: ErrorType.NotFound));
-                }
-
-                var gateInfo = await _parkingGateRepository
-                    .GetByIdAsync(tokenInfo.GateId.Value, cancellationToken);
-
-                if (gateInfo is null)
-                {
-                    _logger.LogWarning(
-                        "Gate info not found while adding ticket. GateId={GateId}",
-                        tokenInfo.GateId.Value);
-
-                    return Result<AddTicketCommandResponse>.Fail(
-                        new Error(
-                            Code: "Gate.NotFound",
-                            Message: ErrorMessage.GateNotFound,
-                            Type: ErrorType.NotFound));
-                }
-
-                if (gateInfo.GateType != GateType.Entrance)
-                    return Result<AddTicketCommandResponse>.Fail(new Error("Gate.InvalidForEntry",
-                        ErrorMessage.GateNotFound, ErrorType.Conflict));
-
-                if (gateInfo.HasLpr)
-                {
-                    if (request.VehicleNumber == null)
-                    {
-                        return Result<AddTicketCommandResponse>.Fail(
-                            new Error(
-                                Code: "VehicleNumber.RequiredForLPR",
-                                Message: ErrorMessage.VehicleNumberRequired,
-                                Type: ErrorType.Validation));
-                    }
-                }
-                if (gateInfo.HasScanner is not null && gateInfo.HasScanner.Value == true)
-                {
-                    if (request.ScannerPhoto == null)
-                    {
-                        return Result<AddTicketCommandResponse>.Fail(
-                                new Error(
-                                    Code: "ScannerPhoto.RequiredForScannerGate",
-                                    Message: ErrorMessage.ScannerPhotoRequired,
-                                    Type: ErrorType.Validation));
-                    }
-                }
-                if (request.IsSubscriber)
-                {
-                    return await HandleSubscriberTicketAsync(
-                        request,
-                        configuration,
-                        tokenInfo.GateId.Value,
-                        tokenInfo.UserId.Value,
-                        gateInfo,
-                        cancellationToken);
-                }
-
-                return await HandleNormalTicketAsync(
-                    request,
-                    configuration,
-                    tokenInfo.GateId.Value,
-                    tokenInfo.UserId.Value,
-                    gateInfo,
-                    cancellationToken);
+                ct.ThrowIfCancellationRequested();
+                paths.Add(new(await media.SaveAsync(file, FileNames.TicketAttachments), scanner));
             }
-            catch (OperationCanceledException)
-            {
-                _logger.LogWarning("AddTicket operation was canceled.");
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unexpected error while adding ticket.");
 
-                return Result<AddTicketCommandResponse>.Fail(
-                    new Error(
-                        Code: "Ticket.Add.Unexpected",
-                        Message: ErrorMessage.TicketAdd_Unexpected,
-                        Type: ErrorType.Infrastructure));
-            }
+            preserveUncertainFiles = true;
+            var result = await sender.Send(new PrepareManualEntry(request.ClientRequestId, actor, fingerprint, startedAt,
+                request.IsSubscriber, request.VehicleNumber, request.CardNumber, request.PricingSchemaId, paths), ct);
+            preserveUncertainFiles = result.IsFailure && result.Errors.Any(e => e.Type is ErrorType.Infrastructure or ErrorType.Unknown);
+            if (result.IsSuccess)
+                return await entries.ReadAsync(result.Value, actor, ct);
+            if (await entries.FindReplayAsync(request.ClientRequestId, ct) is { } winner)
+                return await ReplayAsync(winner);
+            return Result<AddTicketCommandResponse>.Fail(result.Errors);
+        }
+        finally
+        {
+            if (!preserveUncertainFiles && paths.Count != 0)
+                await CleanupFilesAsync(paths);
         }
 
-        private async Task<Result<AddTicketCommandResponse>> HandleSubscriberTicketAsync(
-            AddTicketCommand request,
-            ParkingSystemConfiguration configuration,
-            Guid gateId,
-            Guid userId,
-            ParkingGate gateInfo,
-            CancellationToken cancellationToken)
-        {
-            var now = _clock.LocalNow;
-            var eligibility = await _subscribers.EvaluateAsync(request.CardNumber, request.VehicleNumber, now, cancellationToken);
-            if (eligibility.IsFailure)
-            {
-                _logger.LogWarning("Subscriber ticket issuance declined. GateId={GateId}, ReasonCodes={ReasonCodes}",
-                    gateId, string.Join(",", eligibility.Errors.Select(error => error.Code)));
-                return Result<AddTicketCommandResponse>.Fail(eligibility.Errors);
-            }
-
-            var subscriber = eligibility.Value;
-            var ticketEntity = Ticket.Create(
-                startDate: now,
-                price: 0m,
-                gateId: gateId,
-                userId: userId, businessDate: DateOnly.FromDateTime(now), pricingMode: configuration.PriceType);
-
-            ticketEntity.SetSubscriber(
-                nationalId: subscriber.NationalId,
-                vehicleNumber: subscriber.VehicleNumber,
-                cardNumber: subscriber.CardNumber);
-
-            var persisted = await PersistWithAttachmentsAsync(ticketEntity, request, cancellationToken);
-            if (persisted.IsFailure)
-                return Result<AddTicketCommandResponse>.Fail(persisted.Errors);
-
-            await _issuance.NotifyTicketAddedAsync(ticketEntity, gateInfo);
-
-            var response = BuildResponse(
-                ticketEntity,
-                qrCode: Array.Empty<byte>(),
-                ticketInfo: ticketEntity.UniqueCode);
-
-            return Result<AddTicketCommandResponse>.Ok(response);
-        }
-
-        private async Task<Result<AddTicketCommandResponse>> HandleNormalTicketAsync(
-            AddTicketCommand request,
-            ParkingSystemConfiguration configuration,
-            Guid gateId,
-            Guid userId,
-            ParkingGate gateInfo,
-            CancellationToken cancellationToken)
-        {
-            var issuedAtUtc = _clock.UtcNow;
-            Ticket ticketEntity;
-
-            if (configuration.PriceType == PriceType.Enter)
-            {
-                if (request.PricingSchemaId is null || request.PricingSchemaId == Guid.Empty)
-                {
-                    _logger.LogWarning("An entrance visitor ticket was requested without a pricing scheme.");
-
-                    return Result<AddTicketCommandResponse>.Fail(
-                        new Error(
-                            Code: "Configuration.PricingSchema.Missing",
-                            Message: ErrorMessage.PricingSchemeId,
-                            Type: ErrorType.Validation));
-                }
-
-                var pricingScheme = await _pricingSchemaRepository
-                    .GetByIdAsync(request.PricingSchemaId.Value, cancellationToken);
-
-                if (pricingScheme is null)
-                {
-                    _logger.LogWarning(
-                        "Pricing scheme not found. PricingSchemaId={PricingSchemaId}",
-                        request.PricingSchemaId.Value);
-
-                    return Result<AddTicketCommandResponse>.Fail(
-                        new Error(
-                            Code: "PricingSchema.NotFound",
-                            Message: ErrorMessage.PricingSchema_NotFound,
-                            Type: ErrorType.NotFound));
-                }
-                if (pricingScheme.Type != PricingSchemeType.Entrance)
-                {
-                    _logger.LogWarning(
-                        "Invalid pricing scheme for enter ticket. PricingSchemaId={PricingSchemaId}",
-                        request.PricingSchemaId.Value);
-
-                    return Result<AddTicketCommandResponse>.Fail(
-                        new Error(
-                            Code: "EnterPriceSchema.InvalidForEnterTicket",
-                            Message: ErrorMessage.EnterPriceSchema_InvalidForEnterTicket,
-                            Type: ErrorType.Validation));
-                }
-                ticketEntity = _issuance.CreateVisitor(gateId, userId, configuration.PriceType, pricingScheme.Salary,
-                    issuedAtUtc, request.VehicleNumber);
-                ticketEntity.ConfirmBasePayment(userId, gateId, issuedAtUtc);
-            }
-            else
-            {
-                ticketEntity = _issuance.CreateVisitor(gateId, userId, configuration.PriceType, 0m,
-                    issuedAtUtc, request.VehicleNumber);
-            }
-
-            var generatedQr = GenerateTicketQrCode(ticketEntity);
-            var response = BuildResponse(ticketEntity, generatedQr.QrCode, generatedQr.QrText);
-            var persisted = await PersistWithAttachmentsAsync(ticketEntity, request, cancellationToken);
-            if (persisted.IsFailure)
-                return Result<AddTicketCommandResponse>.Fail(persisted.Errors);
-
-            await _issuance.NotifyTicketAddedAsync(ticketEntity, gateInfo);
-            return Result<AddTicketCommandResponse>.Ok(response);
-        }
-
-        private async Task<Result> PersistWithAttachmentsAsync(Ticket ticket, AddTicketCommand request, CancellationToken ct)
-        {
-            var newFiles = new List<string>();
-            var persistenceAttempted = false;
-            try
-            {
-                var files = request.TicketsImages?.AsEnumerable() ?? [];
-                if (request.ScannerPhoto is { } scannerPhoto)
-                    files = files.Append(scannerPhoto);
-                foreach (var file in files)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var path = await _mediaService.SaveAsync(file, FileNames.TicketAttachments);
-                    newFiles.Add(path);
-                    ticket.AddAttachment(path);
-                }
-
-                persistenceAttempted = true;
-                var persisted = await _sender.Send(new PersistIssuedTicket(ticket), ct);
-                if (persisted.IsFailure)
-                    await CleanupFilesAsync(ticket.Id, newFiles, persistenceAttempted);
-                return persisted;
-            }
-            catch
-            {
-                await CleanupFilesAsync(ticket.Id, newFiles, persistenceAttempted);
-                throw;
-            }
-        }
-
-        private async Task CleanupFilesAsync(Guid ticketId, List<string> paths, bool persistenceAttempted)
-        {
-            if (paths.Count == 0)
-                return;
-            try
-            {
-                if (persistenceAttempted)
-                {
-                    await using var scope = _scopes.CreateAsyncScope();
-                    var db = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    if (await db.AnyWithSpecAsync(new Matching<Ticket>(x => x.Id == ticketId), timeout.Token) ||
-                        await db.AnyWithSpecAsync(new Matching<TicketArchive>(x => x.Id == ticketId), timeout.Token))
-                        return;
-                }
-                foreach (var path in paths)
-                    _mediaService.RemoveFromFolder(path, FileNames.TicketAttachments);
-            }
-            catch (Exception error)
-            {
-                _logger.LogWarning(error, "Could not verify issuance or remove temporary media for ticket {TicketId}", ticketId);
-            }
-        }
-
-        private GeneratedTicketQr GenerateTicketQrCode(Ticket ticketEntity)
-        {
-            var byte5 = _byteVerificationService
-                .GenerateComplexByte5FromGuid(ticketEntity.UniqueGuidPart);
-
-            var combinedBytes = ticketEntity.UniqueGuidPart
-                .Concat(new[] { byte5 })
-                .ToArray();
-
-            if (combinedBytes.Length != 5)
-            {
-                throw new InvalidOperationException(
-                    $"Generated QR bytes must be exactly 5 bytes, but got {combinedBytes.Length} bytes.");
-            }
-
-            var qrText = Convert.ToHexString(combinedBytes);
-
-            _logger.LogInformation(
-                "Ticket QR generated as hexadecimal text. TicketId={TicketId}, UniqueCode={UniqueCode}, QrText={QrText}",
-                ticketEntity.Id,
-                ticketEntity.UniqueCode,
-                qrText);
-
-            var qrCode = _qrCodeService.GenerateQRCodeFromText(qrText);
-
-            return new GeneratedTicketQr(
-                QrCode: qrCode,
-                QrText: qrText);
-        }
-
-        private static AddTicketCommandResponse BuildResponse(
-            Ticket ticketEntity,
-            byte[] qrCode,
-            string ticketInfo)
-        {
-            return new AddTicketCommandResponse
-            {
-                CreatedAt = ticketEntity.StartDate,
-                ValidExitDate = ticketEntity.ValidExitDate,
-                EntryConfirmationStatus = ticketEntity.EntryConfirmationStatus.ToString(),
-                IsCashierCollected = ticketEntity.IsCashierCollected,
-                Price = ticketEntity.Price,
-                QrCode = qrCode ?? Array.Empty<byte>(),
-                TicketId = ticketEntity.Id,
-
-                // For normal tickets this is now the exact QR text:
-                // Example: 75A714A3C3
-                TicketInfo = ticketInfo
-            };
-        }
-
-        private sealed record GeneratedTicketQr(
-            byte[] QrCode,
-            string QrText);
+        Task<Result<AddTicketCommandResponse>> ReplayAsync(PendingEntryRequest entry) =>
+            EntryRequestReader.IsReplay(entry, actor, fingerprint) ? entries.ReadAsync(entry.Id, actor, ct) :
+            Task.FromResult(Result<AddTicketCommandResponse>.Fail(EntryRequestReader.Error("EntryClientRequestConflict")));
     }
+
+    private async Task CleanupFilesAsync(List<StagedEntryImage> paths)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            foreach (var file in paths)
+            {
+                if (!await db.AnyWithSpecAsync(new Matching<PendingEntryAttachment>(x => x.Path == file.Path), timeout.Token) &&
+                    !await db.AnyWithSpecAsync(new Matching<TicketAttachment>(x => x.FilePath == file.Path), timeout.Token) &&
+                    !await db.AnyWithSpecAsync(new Matching<TicketArchiveAttachment>(x => x.FilePath == file.Path), timeout.Token))
+                    media.RemoveFromFolder(file.Path, FileNames.TicketAttachments);
+            }
+        }
+        catch (Exception error)
+        {
+            logger.LogWarning(error, "Could not verify entry attachment ownership or remove unclaimed files");
+        }
+    }
+
+    private static bool ValidImage(string extension, ReadOnlySpan<byte> header) => extension.ToLowerInvariant() switch
+    {
+        ".jpg" or ".jpeg" => header.StartsWith<byte>([0xff, 0xd8, 0xff]),
+        ".png" => header.StartsWith<byte>([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        ".webp" => header.StartsWith("RIFF"u8) && header[8..].SequenceEqual("WEBP"u8),
+        ".gif" => header.StartsWith("GIF87a"u8) || header.StartsWith("GIF89a"u8),
+        ".bmp" => header.StartsWith("BM"u8),
+        ".tif" or ".tiff" => header.StartsWith<byte>([0x49, 0x49, 0x2a, 0]) || header.StartsWith<byte>([0x4d, 0x4d, 0, 0x2a]),
+        _ => false
+    };
 }
+
+internal sealed record StagedEntryImage(string Path, bool IsScanner);

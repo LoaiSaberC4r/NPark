@@ -1,5 +1,20 @@
 # SQL Server migration
 
+## ACK-based ticket issuance
+
+The pricing baseline is `20261201132947_SeparatePricingSchemeTypes`. Migration `20261201143440_AddAcknowledgedEntryTicketIssuance` adds `PendingEntryRequests`, `PendingEntryAttachments` and nullable entry request and retry identifiers on `GateOperations`. Historical tickets, operations, collections and the existing command sequence are preserved. The new schema includes row versions, unique request, ticket, QR, event and attempt identities, and filtered unique resource reservations. Foreign keys link requests to the gate, actor, settlement collector and hardware event and link attempts and attachments to the entry request. Capture IDs remain traceable across active and archived captures.
+
+```powershell
+dotnet ef migrations script 20261201132947_SeparatePricingSchemeTypes 20261201143440_AddAcknowledgedEntryTicketIssuance --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build --output AddAcknowledgedEntryTicketIssuance.sql
+```
+
+1. Back up SQL Server and the ticket media folder. Rehearse on a restored copy with existing pricing data and legacy pending tickets.
+2. Stop all application and MQTT workers during deployment. Earlier workers assume a ticket exists for every Entry operation. Freeze intake and record the operation state before the transition.
+3. Run the generated script with `QUOTED_IDENTIFIER ON` and fail-on-error handling, for example `sqlcmd -b -I`. Verify the expected migration is last in `__EFMigrationsHistory`. The existing `Database:ApplyMigrationsOnStartup` setting keeps its behavior.
+4. Roll out compatible Angular and backend versions together. Verify the registered entrance controller, persistent media volume, ACK subscription and status polling before resuming requests. Review old in-flight operations using the normal recovery rules.
+
+Schema rollback is allowed while `PendingEntryRequests` is empty. The down migration throws SQL error `51000` once any entry request exists, including issued, unpaid or failed requests. Use a forward fix or an approved recovery plan that preserves gate, media and payment history. Keep older workers offline once the new workflow has created entry requests.
+
 ## Pricing category separation
 
 The baseline is `20261126140423_AddGateOperationCompletionMode`. Migration `20261201132947_SeparatePricingSchemeTypes` adds a nullable `PricingSchemes.PricingSchemeType`, classifies historical rows, and then makes the column required. It has no default. Check constraints enforce the category values, legacy flags and pricing fields. The migration also indexes the category and enforces distinct positive Exit Order positions. Existing foreign keys and `decimal(18,2)` prices are retained.

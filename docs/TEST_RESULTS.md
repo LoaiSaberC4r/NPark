@@ -2,6 +2,43 @@
 
 The solution targets .NET 8 and uses the existing EF Core SQL Server stack. Verification used a local SQL Server Express instance with disposable databases and a dedicated loopback Mosquitto listener. No production database or physical gate was used.
 
+## ACK-based ticket issuance
+
+The implementation uses SDK `10.0.401`, runtime `8.0.31` and EF tooling `9.0.10`. Tests use a disposable SQL Server Express database per fixture and an isolated MQTT listener bound to `127.0.0.1`. The final generated idempotent upgrade script was applied twice from pricing migration `20261201132947_SeparatePricingSchemeTypes`. Both `sqlcmd -b -I` runs returned `0` and verified the expected migration and unique indexes. The first script trial with the SQLCMD default `QUOTED_IDENTIFIER OFF` failed creating a filtered index. The deployment procedure records the required session setting.
+
+| Verification command | Exit code | Result |
+| --- | ---: | --- |
+| `dotnet restore NPark.sln` | 0 | 14 NuGet warnings. |
+| `dotnet build NPark.sln --no-restore --configuration Release` | 0 | Final incremental build 28 warnings and 0 errors. Clean isolated build 71 warnings and 0 errors. |
+| `dotnet test NPark.sln --no-build --configuration Release --artifacts-path <isolated-output> --logger "console;verbosity=normal"` | 0 | Final working tree. 99 passed, 0 failed and 0 skipped. |
+| `dotnet ef migrations has-pending-model-changes` | 0 | No pending model changes. |
+| `dotnet ef migrations script 20261201132947_SeparatePricingSchemeTypes 20261201143440_AddAcknowledgedEntryTicketIssuance --idempotent` | 0 | The final script is byte-for-byte identical to the script exercised on SQL Server. |
+| `git diff --check` | 0 | No whitespace errors. |
+
+The clean build warnings include advisory and dependency resolution codes `NU1902`, `NU1903` and `NU1603`, plus existing compiler and analyzer warnings in the solution. The first suite attempt used a malformed loopback broker configuration and was stopped after repeated MQTT authorization failures. The subsequent runs used separate loopback listeners with a successful broker readiness publish before test execution.
+
+| Test category | Executed | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| Domain, protocol and startup configuration without SQL Server | 53 | 53 | 0 | 0 |
+| SQL Server integration and migrations | 28 | 28 | 0 | 0 |
+| SQL Server and MQTT integration fixtures | 18 | 18 | 0 | 0 |
+| Total | 99 | 99 | 0 | 0 |
+
+| Lifecycle | Expected and exercised result |
+| --- | --- |
+| Prepare and publish | The request, payment and attempt are present. The reserved ticket, QR and `TicketAdded` are absent. Wrong-controller and wrong-command ACKs do not issue a ticket. |
+| Failed attempts | Dispatch timeout, unknown publication, failed, Busy, Rejected and ACK timeout release reservations. Payment or staged images remain available for authorized retry. |
+| Paid retry and Cairo midnight | A new command reuses the same 20 EGP source, reserved ticket identity and original validity date. Tariff and collection-mode changes do not alter the captured amount. Overnight exit still requires the normal assessment. |
+| Replay and concurrent completion | The same submission returns one request and operation. A changed body conflicts. Only one completion call commits the ticket. Duplicate and late ACKs leave the issued result unchanged. |
+| SQL failure and worker restart | Loss of the initial ACK write is retried. A blocked ticket insert retains acknowledged state and rolls back issue-side changes. Restart completes from stored evidence without a second Open. |
+| Subscriber and automatic entry | Cross-gate subscriber concurrency produces one authorization. Retry rechecks expiry, while an acknowledged authorization completes from its snapshot. Automatic card-only and LPR pickup issue after Open ACK. Pre-upgrade `TicketCreated` event recovery also runs. |
+| Payment reporting and settlement | A paid unsuccessful entry appears in cashier and uncollected reports. Supervisor settlement survives ticket materialization and remains counted once. |
+| Migration compatibility | Fresh database initialization, pricing-baseline upgrade and rollback on an unused entry schema pass. Historical pending tickets are preserved. Rollback after a committed entry request is rejected. |
+
+An additional SQL dashboard smoke check returned `0`. It found the same 20 EGP before settlement, after settlement and after issuance, with active ticket counts of zero, zero and one respectively.
+
+These runs validate SQL persistence, HTTP and simulated MQTT. Physical gate validation and fault injection for an ambiguous SQL commit response remain unverified. A broker, database or worker outage that extends past the ACK deadline can still leave the operating outcome uncertain. Rollout and abandoned-payment handling are described in the [workflow notes](ACK_BASED_TICKET_ISSUANCE.md).
+
 ## Pricing system separation, December 1, 2026
 
 Verification used SDK `10.0.401` to build the `net8.0` target, .NET runtime `8.0.31`, and EF Core tooling `9.0.10`. The solution run used `NPARK_TEST_SQL` for disposable local SQL Server databases and `NPARK_TEST_MQTT_PORT` for a dedicated loopback broker. The focused run used a separate build directory with local SQL Server.

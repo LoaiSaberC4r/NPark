@@ -1,4 +1,5 @@
 using NPark.Application.Services;
+using NPark.Application.Shared.Dto;
 using NPark.Domain.Enums;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
@@ -78,6 +79,9 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
 
             var utcStart = _clock.ToUtc(fromDate);
             var utcEnd = _clock.ToUtc(toDateExclusive);
+            var entryPayments = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.UserId == request.UserId &&
+                x.BaseAmount > 0 && x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd), cancellationToken);
+            var newPaymentIds = entryPayments.Select(x => x.TicketId).ToHashSet();
             var paidActive = await _db.ListWithSpecAsync(new Matching<Ticket>(x => x.BasePaymentCashierId == request.UserId &&
                 x.BasePaymentConfirmedAtUtc >= utcStart && x.BasePaymentConfirmedAtUtc < utcEnd), cancellationToken);
             var paidArchived = await _db.ListWithSpecAsync(new Matching<TicketArchive>(x => x.BasePaymentCashierId == request.UserId &&
@@ -138,8 +142,9 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
 
                     PendingEntryTicketsCount = issued.Count(x => x.EntryConfirmationStatus == EntryConfirmationStatus.Pending),
                     AcknowledgedExitPendingArchiveCount = issued.Count(x => acknowledgedIds.Contains(x.Id)),
-                    ConfirmedBasePaidToCashier = paidActive.Where(x => !paidArchivedIds.Contains(x.Id)).Sum(x => x.Price)
-                        + paidArchived.Sum(x => x.Price),
+                    ConfirmedBasePaidToCashier = entryPayments.Sum(x => x.BaseAmount) +
+                        paidActive.Where(x => !paidArchivedIds.Contains(x.Id) && !newPaymentIds.Contains(x.Id)).Sum(x => x.Price) +
+                        paidArchived.Where(x => !newPaymentIds.Contains(x.Id)).Sum(x => x.Price),
                     InsideParkTicketsCount = insideParkTicketsCount,
                     OutsideParkTicketsCount = outsideParkTicketsCount,
 
@@ -161,7 +166,9 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
                 },
 
                 InsideParkTickets = insideTicketsList,
-                OutsideParkTickets = outsideTicketsList
+                OutsideParkTickets = outsideTicketsList,
+                PendingEntryPayments = entryPayments.Where(x => x.Status != EntryRequestStatus.Issued)
+                    .Select(EntryPaymentSummary.From).ToArray()
             };
 
             return Result<EntranceCashierTicketsReportResponse>.Ok(response);

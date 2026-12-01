@@ -11,10 +11,9 @@ using NPark.Domain.Enums;
 namespace NPark.Application.Feature.TicketsManagement.Command.Add;
 
 public sealed record IssueAutomaticVisitorTicket(Guid EventRecordId) : ITransactionalCommand<AutomaticVisitorTicketResult>;
-public sealed record AutomaticVisitorTicketResult(Ticket? Ticket = null, ParkingGate? Gate = null,
-    Guid? LprCaptureId = null, string? ReasonCode = null);
+public sealed record AutomaticVisitorTicketResult(Guid? EntryRequestId = null, string? ReasonCode = null);
 
-internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, TicketIssuanceService issuance,
+internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, EntryPreparationService preparation,
     ParkingBusinessClock clock, IOptions<AutomaticVisitorEntryOptions> entryOptions, IOptions<LprCaptureOptions> lprOptions)
     : ICommandHandler<IssueAutomaticVisitorTicket, AutomaticVisitorTicketResult>
 {
@@ -48,7 +47,7 @@ internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, TicketI
         if (gate.HasScanner == true)
             return Finish(ParkingEventProcessingStatus.Rejected, "ScannerPhotoRequired");
 
-        var configuration = await db.Repository<ParkingSystemConfiguration>().GetByIdAsync(1, ct);
+        var configuration = await db.Repository<ParkingSystemConfiguration>().GetByIdAsync(gate.ParkingSystemConfigurationId, ct);
         if (configuration?.PriceType != PriceType.Exit)
             return Finish(ParkingEventProcessingStatus.Rejected, "AutomaticVisitorEntryRequiresExitPricing");
 
@@ -76,13 +75,17 @@ internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, TicketI
                 capture = latest;
         }
 
-        var ticket = issuance.CreateVisitor(gate.Id, userId, PriceType.Exit, 0m, hardware.ReceivedAtUtc,
-            capture?.VehicleNumber.Trim());
-        ticket.AssignVisitorCard(card);
-        await db.Repository<Ticket>().AddAsync(ticket, ct);
-        capture?.Claim(ticket.Id, now);
-        hardware.RecordTicket(ticket.Id, capture?.Id);
-        return Result<AutomaticVisitorTicketResult>.Ok(new(ticket, gate, capture?.Id));
+        var ticketId = await preparation.ReserveTicketIdentityAsync(ct);
+        var entry = new PendingEntryRequest(ticketId, gate.Id, userId, mapping.Value.Controller, PriceType.Exit, 0m,
+            null, clock.ToBusinessTime(hardware.ReceivedAtUtc), now, null, null,
+            capture?.VehicleNumber.Trim(), card, null, hardware.Id, capture?.Id);
+        var authorization = await preparation.StartAttemptAsync(entry, gate, mapping.Value.Controller, ct);
+        if (authorization.IsFailure)
+            return Finish(ParkingEventProcessingStatus.Failed, authorization.Errors.First().Code);
+
+        await db.Repository<PendingEntryRequest>().AddAsync(entry, ct);
+        hardware.RecordGateOperation(authorization.Value.Id);
+        return Result<AutomaticVisitorTicketResult>.Ok(new(entry.Id));
     }
 
     private sealed class LatestCapture : Specification<LprCapture>

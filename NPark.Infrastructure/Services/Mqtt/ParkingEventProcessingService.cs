@@ -53,7 +53,7 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
         var actionable = await events.Where(x => x.StorageAckSentAtUtc != null &&
                 (entry.Value.Enabled && (x.ProcessingStatus == ParkingEventProcessingStatus.Received ||
                     x.ProcessingStatus == ParkingEventProcessingStatus.TicketCreated) ||
-                x.ProcessingStatus == ParkingEventProcessingStatus.GateOperationCreated &&
+                x.ProcessingStatus == ParkingEventProcessingStatus.GateOperationCreated && x.TicketId != null &&
                 db.Set<GateOperation>().Any(op => op.Id == x.GateOperationId &&
                     (op.Status == GateOperationStatus.Completed || op.Status == GateOperationStatus.Failed ||
                         op.Status == GateOperationStatus.TimedOut || op.Status == GateOperationStatus.Unknown))))
@@ -104,14 +104,8 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
                 var issuance = await provider.GetRequiredService<ISender>().Send(new IssueAutomaticVisitorTicket(hardware.Id), ct);
                 if (issuance.IsFailure)
                     throw new InvalidOperationException(string.Join(",", issuance.Errors.Select(x => x.Code)));
-                if (issuance.Value is { Ticket: { } ticket, Gate: { } gate } result)
-                {
-                    logger.LogInformation("Automatic visitor ticket issued. GateId={GateId}, TicketId={TicketId}, " +
-                        "LprCaptureId={LprCaptureId}, CardOnly={CardOnly}", gate.Id, ticket.Id, result.LprCaptureId,
-                        result.LprCaptureId is null);
-                    await provider.GetRequiredService<TicketIssuanceService>().NotifyTicketAddedAsync(ticket, gate, isAutomatic: true)
-                        .WaitAsync(TimeSpan.FromSeconds(1), ct);
-                }
+                if (issuance.Value.EntryRequestId is Guid entryId)
+                    logger.LogInformation("Automatic visitor entry prepared. EntryRequestId={EntryRequestId}", entryId);
                 else if (issuance.Value.ReasonCode is { } reason)
                     logger.LogInformation("Parking event did not issue a visitor ticket. ReasonCode={ReasonCode}", reason);
                 break;
@@ -137,6 +131,9 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
                 break;
 
             case ParkingEventProcessingStatus.GateOperationCreated:
+                // Entry requests finalize the event in the same transaction as their gate transition.
+                if (hardware.TicketId is null)
+                    break;
                 var operation = await operations.GetAsync(hardware.GateOperationId!.Value, hardware.GateId, ct);
                 if (operation.IsSuccess && operation.Value.Status == "Completed")
                     await FinishAsync(db, hardware, ParkingEventProcessingStatus.Completed, null, ct);

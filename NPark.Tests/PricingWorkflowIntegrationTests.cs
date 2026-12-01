@@ -90,6 +90,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await AssertPricingProblemAsync(await client.PostAsync("/api/ParkingMemberships/Add", registration),
             HttpStatusCode.UnprocessableEntity, "PricingScheme.Subscription.Required");
         using var ticket = new MultipartFormDataContent();
+        ticket.Add(new StringContent(Guid.NewGuid().ToString()), "clientRequestId");
         ticket.Add(new StringContent("VISITOR 1"), "vehicleNumber");
         ticket.Add(new StringContent(subscriptionRows[0].GetProperty("id").GetGuid().ToString()), "pricingSchemaId");
         await AssertPricingProblemAsync(await cashier.PostAsync("/api/Ticket/AddTicket", ticket),
@@ -172,7 +173,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
     public async Task PRC025_To_036_IssuanceAndQuotesProtectConfirmedPaymentsAndSubscribers() // BR-PRC-014 and BR-PRC-020
     {
         var time = new ManualParkingTime(new DateTimeOffset(2026, 11, 24, 10, 0, 0, TimeSpan.Zero));
-        await using var fixture = await Fixture.StartAsync(time);
+        await using var fixture = await Fixture.StartAsync(time, recoveryIntervalSeconds: 60);
         var data = await fixture.SeedAsync(sameDay: true);
         var (entrance, subscription, exit) = await SeedPricingAsync(fixture);
         await using (var db = fixture.OpenDb())
@@ -185,7 +186,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         }
 
         Task<Result<AddTicketCommandResponse>> Issue(AddTicketCommand request) =>
-            fixture.SendAsync(request, data.EntryGate, data.EntryCashier, "EntranceCashier");
+            fixture.SendAsync(request with { ClientRequestId = Guid.NewGuid() }, data.EntryGate, data.EntryCashier, "EntranceCashier");
         var request = new AddTicketCommand { VehicleNumber = "VISITOR 1" };
         foreach (var scheme in new[] { subscription, exit })
             Assert.Contains((await Issue(request with { PricingSchemaId = scheme.Id })).Errors,
@@ -193,25 +194,29 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Contains((await Issue(request)).Errors, error => error.Code == "Configuration.PricingSchema.Missing");
         var visitor = await Issue(request with { PricingSchemaId = entrance.Id });
         visitor.ThrowIfFailed();
-        Assert.Equal(20m, visitor.Value.Price);
+        var paidTicket = await AcknowledgeEntryInDatabaseAsync(fixture, data, visitor.Value);
+        Assert.Equal(20m, paidTicket.Price);
 
         var enterSub = await Issue(new AddTicketCommand { IsSubscriber = true, VehicleNumber = "SUB 1", CardNumber = "113355" });
         enterSub.ThrowIfFailed();
+        var enterSubscriber = await AcknowledgeEntryInDatabaseAsync(fixture, data, enterSub.Value);
         (await fixture.SendAsync(new UpdatePricingSchemaCommand { Id = entrance.Id, Name = entrance.Name, Price = 35 },
             data.EntryGate, data.Supervisor, "Supervisor")).ThrowIfFailure();
         await SetPricingModeAsync(fixture, PriceType.Exit);
         var exitSub = await Issue(new AddTicketCommand { IsSubscriber = true, VehicleNumber = "SUB 2", CardNumber = "224466" });
         exitSub.ThrowIfFailed();
+        var exitSubscriber = await AcknowledgeEntryInDatabaseAsync(fixture, data, exitSub.Value);
         var unpaid = await Issue(new AddTicketCommand { VehicleNumber = "VISITOR 2" });
         unpaid.ThrowIfFailed();
-        Assert.Equal(0m, unpaid.Value.Price);
+        var unpaidResult = await AcknowledgeEntryInDatabaseAsync(fixture, data, unpaid.Value);
+        Assert.Equal(0m, unpaidResult.Price);
 
-        var paidQuote = await fixture.SendAsync(new CalculateSalaryCommand { TicketId = visitor.Value.TicketId },
+        var paidQuote = await fixture.SendAsync(new CalculateSalaryCommand { TicketId = paidTicket.TicketId!.Value },
             data.ExitGate, data.ExitCashier, "ExitCashier");
         paidQuote.ThrowIfFailed();
         Assert.Equal(20m, paidQuote.Value.BasePrice);
         await using var check = fixture.OpenDb();
-        foreach (var (id, mode) in new[] { (enterSub.Value.TicketId, PriceType.Enter), (exitSub.Value.TicketId, PriceType.Exit) })
+        foreach (var (id, mode) in new[] { (enterSubscriber.TicketId!.Value, PriceType.Enter), (exitSubscriber.TicketId!.Value, PriceType.Exit) })
         {
             var quote = await fixture.SendAsync(new CalculateSalaryCommand { TicketId = id },
                 data.ExitGate, data.ExitCashier, "ExitCashier");
@@ -224,7 +229,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             Assert.Null(ticket.BasePaymentCashierId);
             Assert.False(await check.Set<TicketCollectionTransactionTicket>().AnyAsync(item => item.TicketIdSnapshot == id));
         }
-        var unpaidTicket = await check.Set<Ticket>().FindAsync(unpaid.Value.TicketId);
+        var unpaidTicket = await check.Set<Ticket>().FindAsync(unpaidResult.TicketId);
         Assert.Equal((BasePaymentStatus.Unpaid, false, false),
             (unpaidTicket!.BasePaymentStatus, unpaidTicket.BasePriceCalculated, unpaidTicket.IsCashierCollected));
     }

@@ -71,6 +71,8 @@ public sealed class ParkingHardwareEvent
     {
         GateOperationId = operationId;
         ProcessingStatus = ParkingEventProcessingStatus.GateOperationCreated;
+        FailureReasonCode = null;
+        ProcessedAtUtc = null;
     }
 
     public void Finish(ParkingEventProcessingStatus status, string? reason, DateTime now)

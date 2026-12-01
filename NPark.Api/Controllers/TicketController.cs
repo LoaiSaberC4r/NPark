@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using NPark.Api.Contracts;
 using BuildingBlock.Api;
 using BuildingBlock.Api.ControllerTemplate;
+using BuildingBlock.Domain.Results;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using NPark.Api.Attribute;
@@ -41,8 +42,25 @@ namespace NPark.Api.Controllers
         public async Task<IActionResult> AddTicket([FromForm] AddTicketCommand command, CancellationToken cancellationToken)
         {
             var result = await sender.Send(command, cancellationToken);
-            return result.ToIActionResult();
+            return EntryResult(result);
         }
+
+        [Permission("GenerateTicket")]
+        [HttpGet("EntryRequests/{entryRequestId:guid}")]
+        public async Task<IActionResult> GetEntryRequestStatus(Guid entryRequestId, CancellationToken cancellationToken) =>
+            (await sender.Send(new GetEntryRequest(entryRequestId), cancellationToken)).ToIActionResult();
+
+        [Permission("GenerateTicket")]
+        [HttpPost("EntryRequests/{entryRequestId:guid}/Attempts")]
+        public async Task<IActionResult> RetryEntry(Guid entryRequestId, [FromBody] RetryEntryBody body, CancellationToken cancellationToken) =>
+            EntryResult(await sender.Send(new RetryEntryRequest(entryRequestId, body.AttemptRequestId), cancellationToken));
+
+        public sealed record RetryEntryBody(Guid AttemptRequestId);
+
+        private IActionResult EntryResult(Result<AddTicketCommandResponse> result) =>
+            result.IsSuccess && result.Value.EntryStatus is "InProgress" or "Acknowledged"
+                ? AcceptedAtAction(nameof(GetEntryRequestStatus), new { entryRequestId = result.Value.EntryRequestId }, result.Value)
+                : result.ToIActionResult();
 
         [Permission("GetTickets")]
         [HttpGet(nameof(GetTicketForEntry))]

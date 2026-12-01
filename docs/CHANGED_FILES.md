@@ -1,5 +1,29 @@
 # File inventory
 
+## ACK-based ticket issuance
+
+| File | Change | Reason |
+| --- | --- | --- |
+| `BuildingBlock.Domain/Exceptions/ExceptionToErrorMapper.cs` | Maps SQL failures to a safe infrastructure error | Keep raw SQL errors out of response and pipeline message text |
+| `NPark.Api/Controllers/TicketController.cs` | Routes AddTicket, status and fresh attempt responses | Return committed ticket data or asynchronous status with `Location` |
+| `NPark.Application/Bootstrap/Bootstrap.cs` | Registers entry services | Resolve preparation, reads and completion in the existing pipeline |
+| `AddTicketCommand.cs`, `AddTicketCommandValidation.cs`, `AddTicketCommandResponse.cs` | Define request identity and issuance status | Preserve the multipart and final issuance fields while entries are asynchronous |
+| `AddTicketCommandHandler.cs`, `PrepareManualEntry.cs`, removed `PersistIssuedTicket.cs` | Stage uploads, check replay, prepare the request and authorize its attempt | Store payment and files before dispatch and defer ticket creation |
+| `EntryRequestActions.cs`, `EntryRequestReader.cs` | Read status and authorize idempotent fresh attempts | Recover lost responses and control retry scope |
+| `IssueAutomaticVisitorTicket.cs`, `ParkingEventProcessingService.cs` | Prepare automatic entry and retain legacy event processing | Require the same ACK lifecycle for visitor pickup |
+| `EntryPreparationService.cs`, `SubscriberEligibilityService.cs` | Validate current gate, card, membership and identity reservations | Protect concurrent requests and keep the original ticket identity |
+| `GateOperationService.cs`, `GateOperationTransitions.cs`, `EntryCompletionService.cs` | Correlate entry attempts, record outcomes and materialize confirmed tickets | Reuse existing dispatch and transactional recovery |
+| `TicketIssuanceService.cs`, `GateOperationNotifier.cs`, `TicketAddedNotification.cs`, `GateOperationRecoveryService.cs`, `GateAckSubscriber.cs` | Preserve ACK receipt time and produce printable results and gate-scoped notifications after commit | Recover the final result and correlate events safely |
+| `PendingEntryRequest.cs`, `Ticket.cs`, `GateOperation.cs`, `ParkingHardwareEvent.cs` | Store entry, attempt, attachment and payment snapshots and issue with the reserved ID | Keep stable state across failed attempts and completion recovery |
+| `ParkingWorkflowConfiguration.cs`, `NParkDBContext.cs`, `20261201143440_AddAcknowledgedEntryTicketIssuance*.cs`, `NParkDBContextModelSnapshot.cs` | Map entry requests and add durable constraints and guarded migration | Enforce reservations and preserve history on upgrade |
+| `LprCaptureArchiveService.cs` | Skips reserved captures | Retain capture evidence through completion |
+| `FinancialSettlementService.cs`, `TicketCollectionTransactionTicket.cs`, `TicketCollectionItemSource.cs`, `EntryPaymentSummary.cs` | Settle pre-issuance cash using the original source ID | Preserve settlement through issuance and prevent duplicate accounting |
+| `GetUncollectedEnterTicketsQuery.cs`, `GetUncollectedEnterTicketsQueryHandler.cs`, the two removed query-local uncollected ticket specifications, `EntranceCashierTicketsReportResponse.cs`, `GetEntranceCashierTicketsReportQueryHandler.cs` | Include paid requests in entrance and cashier reporting and reuse settlement selection criteria | Keep failed or abandoned paid entries auditable and align unsettled totals with settlement |
+| `SupervisorCollectionsReportResponse.cs`, `GetSupervisorCollectionsReportQueryHandler.cs`, `DashboardService.cs` | Include pre-issuance payments and deduplicate against issued rows | Keep supervisor totals and dashboard revenue accurate |
+| `ErrorMessage.resx`, `ErrorMessage.ar.resx` | Localize entry errors | Show actionable English and Arabic messages |
+| `AcknowledgedEntryIntegrationTests.cs`, `EntranceMqttIntegrationTests.cs`, `OvernightPenaltyIntegrationTests.cs`, `ParkingWorkflowIntegrationTests.cs`, `PricingWorkflowIntegrationTests.cs` | Exercise the new lifecycle and preserve pricing and exit regression assertions | Verify SQL concurrency, payment integrity, migrations and MQTT correlation |
+| `ACK_BASED_TICKET_ISSUANCE.md`, `API_CONTRACT_CHANGES.md`, `FRONTEND_INTEGRATION.md`, `MQTT_GATE_PROTOCOL.md`, `DATABASE_MIGRATION.md`, `FINANCIAL_SETTLEMENT.md`, `TEST_RESULTS.md`, `CHANGED_FILES.md` | Record the backend workflow, rollout and verification | Support the separate Angular handoff and operational recovery |
+
 ## Pricing system separation
 
 | File | Change | Reason |

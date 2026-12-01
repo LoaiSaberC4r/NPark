@@ -10,7 +10,8 @@ namespace NPark.Domain.Enums
     {
         Ticket = 1,
         TicketArchive = 2,
-        TicketExceedTransaction = 3
+        TicketExceedTransaction = 3,
+        PendingEntryPayment = 4
     }
 }
 namespace NPark.Domain.Enums
