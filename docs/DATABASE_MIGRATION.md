@@ -1,5 +1,42 @@
 # SQL Server migration
 
+## Pricing category separation
+
+The baseline is `20261126140423_AddGateOperationCompletionMode`. Migration `20261201132947_SeparatePricingSchemeTypes` adds a nullable `PricingSchemes.PricingSchemeType`, classifies historical rows, and then makes the column required. It has no default. Check constraints enforce the category values, legacy flags and pricing fields. The migration also indexes the category and enforces distinct positive Exit Order positions. Existing foreign keys and `decimal(18,2)` prices are retained.
+
+### Preflight and approval
+
+1. Run the [read-only pricing preflight](PRICING_SCHEME_TYPES_PREFLIGHT.sql) against the intended database. Save the result with the change record. It lists pricing scheme IDs, flags, durations, amounts and counts for membership, Exit Order and deprecated configuration references. A second result lists affected Exit Order rows with duplicate or non-positive positions.
+2. Entrance backfills from the entrance flag, compatible fixed-price fields and zero membership or order references. Repeated valid hourly tiers backfill to Exit if they have no membership references. Compatible non-repeated pricing linked to memberships backfills to Subscription when there are no Exit Order references. A deprecated global configuration reference contributes only diagnostic evidence.
+3. Resolve conflicts with the parking business owner. Review usage and supporting records, and obtain a specific approved data correction before a conflicting row or order can be migrated. The migration leaves conflicting tariffs, relationships, membership dates and amounts intact. If a compatible unused non-repeated scheme is confirmed as Subscription, record the approval and populate the session table below. An approval cannot override conflicting flags, durations or relationships.
+4. Back up the database and rehearse the script on a restored copy. Stop writers and incompatible application instances for the schema transition. Rerun preflight before the actual migration.
+
+Generate the guarded script from the backend repository:
+
+```powershell
+dotnet ef migrations script 20261126140423_AddGateOperationCompletionMode 20261201132947_SeparatePricingSchemeTypes --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build --output SeparatePricingSchemeTypes.sql
+```
+
+For a reviewed unused Subscription candidate, use this template in one SQLCMD session with the generated script. Replace the sample GUID with the approved ID and add a row per approval. Run the wrapper with `sqlcmd -b`, or run the script with equivalent stop-on-error handling. Keep the session open from the approval insert through migration. A startup migration has its own session and cannot see this table.
+
+```sql
+:ON ERROR EXIT
+CREATE TABLE #NParkApprovedPricingSubscriptions (PricingSchemeId uniqueidentifier NOT NULL PRIMARY KEY);
+INSERT #NParkApprovedPricingSubscriptions VALUES ('00000000-0000-0000-0000-000000000000');
+GO
+:r SeparatePricingSchemeTypes.sql
+```
+
+`51120` identifies the first unresolved tariff and its relationship counts. `51121` identifies an invalid approval. `51122` identifies an invalid Exit Order position. EF applies the staged work in a transaction. When running the generated SQL with a fail-fast client, the failed session must end or roll back before retry. Confirm that the previous migration remains the last applied entry after failure. Run preflight for the complete list, then apply the reviewed remediation and rerun the generated script.
+
+### Deployment and rollback
+
+Verify that the latest migration appears in `__EFMigrationsHistory`, the model has no pending changes and all pricing selections and representative transactions work in the target environment. `Database:ApplyMigrationsOnStartup` keeps its existing behavior. Apply approved unused-plan mappings in a reviewed manual session before starting the application. Use matching backend binaries during the schema transition. Old clients can continue the valid legacy pricing payloads but need the configuration selector removed for the updated workflow. Confirm that Entrance pricing administrators have the `Create` permission.
+
+The migration preserves stored global configuration references through schema upgrade and rollback. The upgraded API returns a null ID and an empty name, and the next successful configuration save clears the old association. Until that save, the retained foreign key may prevent deleting the previously selected tariff.
+
+Prefer keeping the migrated schema and correcting a forward deployment issue. If schema rollback is required, stop writers, back up current data and generate a reverse script using the same EF command with the migration IDs reversed and without `--idempotent`. The down migration removes the category column and new constraints and indexes. It preserves all tariff, membership, order, ticket and financial rows. An application save that cleared a deprecated global reference is a data change outside the migration. If older binaries need that reference, recover it only from the reviewed backup or change record. Older binaries can again accept incompatible pricing operations and cannot safely serve pricing writes without operational controls.
+
 ## Startup configuration
 
 `Database:ApplyMigrationsOnStartup` controls whether the API applies pending EF Core migrations at startup.

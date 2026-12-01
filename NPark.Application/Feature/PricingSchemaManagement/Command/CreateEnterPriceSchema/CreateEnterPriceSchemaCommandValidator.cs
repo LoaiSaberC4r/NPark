@@ -1,4 +1,5 @@
 ﻿using FluentValidation;
+using NPark.Domain.Entities;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterPriceSchema
@@ -15,7 +16,7 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterP
                 .WithMessage(ErrorMessage.EnterPriceSchema_Name_MaxLength);
 
             RuleFor(x => x.Salary)
-                .GreaterThan(0)
+                .Must(PricingScheme.IsValidEntrancePrice)
                 .WithMessage(ErrorMessage.EnterPriceSchema_Salary_GreaterThanZero);
         }
     }

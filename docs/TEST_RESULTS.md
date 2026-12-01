@@ -2,6 +2,38 @@
 
 The solution targets .NET 8 and uses the existing EF Core SQL Server stack. Verification used a local SQL Server Express instance with disposable databases and a dedicated loopback Mosquitto listener. No production database or physical gate was used.
 
+## Pricing system separation, December 1, 2026
+
+Verification used SDK `10.0.401` to build the `net8.0` target, .NET runtime `8.0.31`, and EF Core tooling `9.0.10`. The solution run used `NPARK_TEST_SQL` for disposable local SQL Server databases and `NPARK_TEST_MQTT_PORT` for a dedicated loopback broker. The focused run used a separate build directory with local SQL Server.
+
+| Command | Exit code | Result |
+| --- | ---: | --- |
+| `dotnet restore NPark.sln` | 0 | Restore succeeded with 14 NuGet warnings. |
+| `dotnet build NPark.sln --no-restore --configuration Release` | 0 | Final Release build succeeded with 32 warnings and 0 errors. |
+| `dotnet test NPark.sln --no-build --configuration Release --logger "console;verbosity=normal"` | 0 | 94 passed, 0 failed, 0 skipped. Included all 75 existing cases. |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --artifacts-path <isolated-output> --filter FullyQualifiedName~PRC --logger "console;verbosity=normal"` | 0 | 19 passed, 0 failed, 0 skipped on the final pricing code. |
+| `dotnet ef migrations has-pending-model-changes` with the NPark Infrastructure project, API startup project, Release build and `NParkDBContext` | 0 | No pending model changes. |
+| `dotnet ef migrations script 20261126140423_AddGateOperationCompletionMode 20261201132947_SeparatePricingSchemeTypes --idempotent` with the same projects and context | 0 | The final script matched the SQL Server-tested script byte for byte. |
+| `sqlcmd -b` with the preflight and the idempotent migration | 0 | The preflight reported the expected category. Both migration runs succeeded. |
+| `git diff --check` | 0 | No whitespace errors. |
+
+The full solution run preceded the final administrative sort tie-breaker, stored-precision Entrance validation and additional direct HTTP assertions. The final focused run built and exercised those changes. Release warnings were NuGet resolution and existing package advisories (`NU1603`, `NU1902`, `NU1903`), nullable and unused-variable warnings (`CS8602`, `CS8618`, `CS0168`), obsolete MQTT TLS APIs (`CS0618`), a historical migration name (`CS8981`) and existing assertions flagged by `xUnit2031`.
+
+| Focused test category | Executed | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| Pricing domain | 10 | 10 | 0 | 0 |
+| Pricing HTTP and application integration on SQL Server | 6 | 6 | 0 | 0 |
+| Pricing migrations and rollback on SQL Server | 3 | 3 | 0 | 0 |
+| Focused pricing run | 19 | 19 | 0 | 0 |
+
+The focused HTTP test exercised permissions, category-only selectors, filtered paging, immutable categories, valid legacy creation payloads, and direct submissions of incompatible IDs to membership, ticket and order routes. SQL integration confirmed that a failed replacement retained the previous row, two concurrent writes produced one complete order, an incompatible saved tier blocked a quote, and grace and tier repetition retained their rates. The membership fixture confirmed duration and attachment preservation after rejection. The ticket fixtures confirmed that a tariff change preserved an existing payment, and that subscriber tickets accrued zero base fee in both modes without a base receipt.
+
+Migration tests upgraded a fixture containing Entrance, Subscription and Exit schemes with existing IDs, amounts, order and membership links, membership dates, attachments and a confirmed payment. Other fixtures verified rollback on incompatible references and flags, failure for an unused tariff with only a global configuration reference, and success for an explicitly approved Subscription candidate. The idempotent script was also applied twice with `sqlcmd` on a separate disposable database. The read-only preflight reported the expected Entrance candidate, both script runs exited `0`, and the database contained one migration history entry with the fixture tariff unchanged.
+
+The first focused run returned `17` passes and two failures. The tests needed a session-scoped SQL command to create the approval table and the configuration fixture needed to supply its existing scanner setting. Both corrected cases pass in the final focused run.
+
+The solution run also verified automated visitor entry, subscriber Button Lock, MQTT acknowledgment correlation, controller release, software and hardware-confirmed exit, failed operation recovery, overnight sanctions, independent payments, settlement, idempotency, ticket archival and startup migrations. Hardware workflows used simulated traffic on loopback. Production configuration and historical pricing data require the deployment preflight.
+
 ## Software-confirmed exits, November 26, 2026
 
 The review baseline and both remote `master` references resolved to `4f3f89252660655aceb2596f6b96487be7b6c463`. Verification used SDK `8.0.413`, EF Core tools `9.0.10`, disposable databases on local SQL Server Express, and Mosquitto bound to `127.0.0.1:28883`. Tests that exercised unavailable MQTT used loopback port `1`. Hardware confirmation used a protocol simulator on the loopback broker.

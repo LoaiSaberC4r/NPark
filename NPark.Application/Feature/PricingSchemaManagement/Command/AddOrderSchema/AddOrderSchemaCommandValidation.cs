@@ -1,55 +1,23 @@
-﻿using BuildingBlock.Application.Repositories;
-using FluentValidation;
-using NPark.Domain.Entities;
+﻿using FluentValidation;
 using NPark.Domain.Resource;
 
-namespace NPark.Application.Feature.PricingSchemaManagement.Command.AddOrderSchema
+namespace NPark.Application.Feature.PricingSchemaManagement.Command.AddOrderSchema;
+
+public sealed class AddOrderSchemaCommandValidation : AbstractValidator<AddOrderSchemaCommand>
 {
-    public sealed class AddOrderSchemaCommandValidation : AbstractValidator<AddOrderSchemaCommand>
+    public AddOrderSchemaCommandValidation()
     {
-        private readonly IGenericRepository<PricingScheme> _pricingSchemaRepository;
+        RuleFor(x => x.OrderSchema).Cascade(CascadeMode.Stop)
+            .NotEmpty().WithMessage(ErrorMessage.IsRequired)
+            .Must(items => items.All(item => item is not null)).WithMessage(ErrorMessage.IsRequired)
+            .Must(items => items.Select(item => item.Count).Distinct().Count() == items.Count)
+            .WithErrorCode("PricingScheme.Exit.DuplicatePosition")
+            .WithMessage(PricingSchemeRules.Message("PricingScheme.Exit.DuplicatePosition"));
 
-        public AddOrderSchemaCommandValidation(IGenericRepository<PricingScheme> pricingSchemaRepository)
+        RuleForEach(x => x.OrderSchema).ChildRules(order =>
         {
-            _pricingSchemaRepository = pricingSchemaRepository ?? throw new ArgumentNullException(nameof(pricingSchemaRepository));
-
-            RuleFor(x => x.OrderSchema)
-            .NotNull()
-            .NotEmpty()
-            .WithMessage(ErrorMessage.IsRequired);
-
-            RuleForEach(x => x.OrderSchema).ChildRules(order =>
-            {
-                order.RuleFor(o => o.PricingSchemaId)
-                    .NotEmpty()
-                    .MustAsync(async (id, token) =>
-                    await _pricingSchemaRepository.IsExistAsync(x => x.Id == id, token))
-                    .WithMessage(ErrorMessage.PricingSchemeId)
-                   .MustAsync(async (id, token) => await _pricingSchemaRepository.IsExistAsync(x => x.IsRepeated == true, token))
-                   .WithMessage("Must be Repeated Entity");
-
-                order.RuleFor(o => o.Count)
-                    .GreaterThan(0)
-                    .WithMessage(ErrorMessage.IsRequired);
-            });
-            RuleFor(x => x.OrderSchema)
-    .Custom((list, ctx) =>
-            {
-                if (list is null || list.Count == 0)
-                    return;
-
-                var hasDuplicates = list
-                    .GroupBy(x => x.Count)
-                    .Any(g => g.Count() > 1);
-
-                if (hasDuplicates)
-                {
-                    ctx.AddFailure(
-                        "OrderSchema",
-                        "القيم داخل Count لا يجب أن تتكرر / Count values in the list must be unique."
-                    );
-                }
-            });
-        }
+            order.RuleFor(item => item.PricingSchemaId).NotEmpty().WithMessage(ErrorMessage.PricingSchemeId);
+            order.RuleFor(item => item.Count).GreaterThan(0).WithMessage(ErrorMessage.IsRequired);
+        });
     }
 }

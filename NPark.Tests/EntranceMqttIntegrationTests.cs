@@ -35,13 +35,13 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await ConfigureEntranceAsync(fixture, seed);
         await using (var db = fixture.OpenDb())
         {
-            var price = PricingScheme.Create("Test membership", DurationType.Days, null, null, false, 80, 30, null);
+            var price = PricingScheme.CreateSubscription("Test membership", DurationType.Days, null, null, 80, 30, null);
             db.Add(price);
             await db.SaveChangesAsync();
             db.AddRange(
-                ParkingMemberships.Create("Valid test member", "100", "100", "SUB 101", "11223344", price.Id,
+                ParkingMemberships.Create("Valid test member", "100", "100", "SUB 101", "11223344", price,
                     fixture.Clock.LocalNow.AddDays(-1), fixture.Clock.LocalNow.AddDays(1)),
-                ParkingMemberships.Create("Expired test member", "200", "200", "OLD 101", "88776655", price.Id,
+                ParkingMemberships.Create("Expired test member", "200", "200", "OLD 101", "88776655", price,
                     fixture.Clock.LocalNow.AddDays(-2), fixture.Clock.LocalNow));
             var exit = await db.Set<ParkingGate>().SingleAsync(x => x.Id == seed.ExitGate);
             db.Entry(exit).Property(x => x.LprIp).CurrentValue = ExitCamera;
@@ -142,10 +142,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
             entrance.SetControlIp("54310");
             var exit = await db.Set<ParkingGate>().SingleAsync(x => x.Id == seed.ExitGate);
             db.Entry(exit).Property(x => x.LprIp).CurrentValue = ExitCamera;
-            var price = PricingScheme.Create("Test membership", DurationType.Days, null, null, false, 80, 30, null);
+            var price = PricingScheme.CreateSubscription("Test membership", DurationType.Days, null, null, 80, 30, null);
             db.Add(price);
             await db.SaveChangesAsync();
-            db.Add(ParkingMemberships.Create("Valid test member", "100", "100", "SUB 101", "11223344", price.Id,
+            db.Add(ParkingMemberships.Create("Valid test member", "100", "100", "SUB 101", "11223344", price,
                 fixture.Clock.LocalNow.AddDays(-1), fixture.Clock.LocalNow.AddDays(1)));
             await db.SaveChangesAsync();
         }
@@ -227,10 +227,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await ConfigureEntranceAsync(fixture, seed);
         await using (var db = fixture.OpenDb())
         {
-            var price = PricingScheme.Create("Test membership", DurationType.Days, null, null, false, 80, 30, null);
+            var price = PricingScheme.CreateSubscription("Test membership", DurationType.Days, null, null, 80, 30, null);
             db.Add(price);
             await db.SaveChangesAsync();
-            db.Add(ParkingMemberships.Create("Valid test member", "100", "100", "SUB 101", "11223344", price.Id,
+            db.Add(ParkingMemberships.Create("Valid test member", "100", "100", "SUB 101", "11223344", price,
                 fixture.Clock.LocalNow.AddDays(-1), fixture.Clock.LocalNow.AddDays(1)));
             await db.SaveChangesAsync();
         }

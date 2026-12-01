@@ -735,4 +735,37 @@
   <data name="ParkingWorkflow_Sanction.InvalidAmount" xml:space="preserve">
     <value>A selected sanction has an invalid amount.</value>
   </data>
+  <data name="PricingScheme.Type.Invalid" xml:space="preserve">
+    <value>Select a supported pricing category for this endpoint.</value>
+  </data>
+  <data name="PricingScheme.Type.Mismatch" xml:space="preserve">
+    <value>The legacy pricing flags conflict with the pricing category.</value>
+  </data>
+  <data name="PricingScheme.Type.Immutable" xml:space="preserve">
+    <value>The pricing category cannot be changed. Create a new pricing scheme for another category.</value>
+  </data>
+  <data name="PricingScheme.Fields.Invalid" xml:space="preserve">
+    <value>Provide valid duration and time fields for the pricing category.</value>
+  </data>
+  <data name="PricingScheme.Subscription.Required" xml:space="preserve">
+    <value>Select a valid subscription pricing scheme.</value>
+  </data>
+  <data name="PricingScheme.Exit.Required" xml:space="preserve">
+    <value>Select a valid hourly exit pricing scheme for each order position.</value>
+  </data>
+  <data name="PricingScheme.Exit.InvalidConfiguration" xml:space="preserve">
+    <value>The configured exit pricing order contains invalid tiers.</value>
+  </data>
+  <data name="PricingScheme.Exit.OrderBusy" xml:space="preserve">
+    <value>Another operation is updating the exit pricing order. Retry the request.</value>
+  </data>
+  <data name="PricingScheme.Exit.DuplicatePosition" xml:space="preserve">
+    <value>Exit pricing order positions must be unique.</value>
+  </data>
+  <data name="PricingScheme.Exit.OrderSaveFailed" xml:space="preserve">
+    <value>The exit pricing order could not be saved.</value>
+  </data>
+  <data name="PricingScheme.Update.Failed" xml:space="preserve">
+    <value>The pricing scheme could not be saved.</value>
+  </data>
 </root>

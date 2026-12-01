@@ -1,149 +1,57 @@
 ﻿using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
-namespace NPark.Application.Feature.PricingSchemaManagement.Command.Update
+namespace NPark.Application.Feature.PricingSchemaManagement.Command.Update;
+
+public sealed class UpdatePricingSchemaCommandHandler(IGenericRepository<PricingScheme> repository,
+    ILogger<UpdatePricingSchemaCommandHandler> logger) : ICommandHandler<UpdatePricingSchemaCommand>
 {
-    public sealed class UpdatePricingSchemaCommandHandler : ICommandHandler<UpdatePricingSchemaCommand>
+    public async Task<Result> Handle(UpdatePricingSchemaCommand request, CancellationToken ct)
     {
-        private readonly IGenericRepository<PricingScheme> _repository;
-        private readonly ILogger<UpdatePricingSchemaCommandHandler> _logger;
+        var entity = await repository.GetByIdAsync(request.Id, ct);
+        if (entity is null)
+            return Result.Fail(new Error("PricingScheme.NotFound", ErrorMessage.PricingSchema_NotFound, ErrorType.NotFound));
 
-        public UpdatePricingSchemaCommandHandler(
-            IGenericRepository<PricingScheme> repository,
-            ILogger<UpdatePricingSchemaCommandHandler> logger)
+        if (request.PricingSchemeType is { } requestedType && requestedType != entity.Type)
+            return Result.Fail(Error.Validation("PricingScheme.Type.Immutable", PricingSchemeRules.Message("PricingScheme.Type.Immutable")));
+
+        var error = PricingSchemeRules.ValidateWrite(entity.Type, request.IsEnterPriceSchema, request.IsRepeated,
+            request.DurationType, request.TotalDays, request.TotalHours, request.StartTime, request.EndTime, request.Price);
+        if (error is not null)
+            return Result.Fail(error);
+
+        switch (entity.Type)
         {
-            _repository = repository ?? throw new ArgumentNullException(nameof(repository));
-            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            case PricingSchemeType.Entrance:
+                entity.UpdateEntrance(request.Name, request.Price);
+                break;
+            case PricingSchemeType.Subscription:
+                entity.UpdateSubscription(request.Name, request.DurationType!.Value, request.StartTime, request.EndTime,
+                    request.Price, request.TotalDays, request.TotalHours);
+                break;
+            case PricingSchemeType.Exit:
+                entity.UpdateExit(request.Name, request.Price, request.TotalHours!.Value);
+                break;
         }
 
-        public async Task<Result> Handle(
-            UpdatePricingSchemaCommand request,
-            CancellationToken cancellationToken)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var entity = await _repository.GetByIdAsync(request.Id, cancellationToken);
-
-            if (entity is null)
-            {
-                return Result.Fail(
-                    new Error(
-                        Code: "PricingScheme.NotFound",
-                        Message: ErrorMessage.NotFound,
-                        Type: ErrorType.NotFound));
-            }
-
-            /*
-             * EnterPriceSchema update:
-             * لو الريكويست داخل كـ EnterPriceSchema
-             * أو الـ entity نفسها أصلًا EnterPriceSchema
-             * يبقى نثبت كل القيم حسب business rule بتاع سعر الدخول.
-             */
-            if (request.IsEnterPriceSchema || entity.IsEnterPriceSchema)
-            {
-                entity.UpdateEnterPriceSchema(
-                    name: request.Name,
-                    salary: request.Price);
-
-                await _repository.SaveChangesAsync(cancellationToken);
-
-                _logger.LogInformation(
-                    "Updated enter price schema. PricingSchemeId={PricingSchemeId}, DateTime={DateTime}",
-                    entity.Id,
-                    DateTime.UtcNow);
-
-                return Result.Ok();
-            }
-
-            if (request.IsRepeated)
-            {
-                entity.Update(
-                    name: request.Name,
-                    durationType: DurationType.Hours,
-                    startTime: null,
-                    endTime: null,
-                    isRepeated: true,
-                    salary: request.Price,
-                    totalDays: null,
-                    totalHours: request.TotalHours);
-
-                await _repository.SaveChangesAsync(cancellationToken);
-
-                _logger.LogInformation(
-                    "Updated repeated pricing scheme. PricingSchemeId={PricingSchemeId}, DateTime={DateTime}",
-                    entity.Id,
-                    DateTime.UtcNow);
-
-                return Result.Ok();
-            }
-
-            if (request.DurationType == DurationType.Hours)
-            {
-                entity.Update(
-                    name: request.Name,
-                    durationType: request.DurationType,
-                    startTime: request.StartTime,
-                    endTime: request.EndTime,
-                    isRepeated: false,
-                    salary: request.Price,
-                    totalDays: null,
-                    totalHours: request.TotalHours);
-
-                await _repository.SaveChangesAsync(cancellationToken);
-
-                _logger.LogInformation(
-                    "Updated pricing scheme by hours. PricingSchemeId={PricingSchemeId}, DateTime={DateTime}",
-                    entity.Id,
-                    DateTime.UtcNow);
-
-                return Result.Ok();
-            }
-
-            if (request.DurationType == DurationType.Days)
-            {
-                entity.Update(
-                    name: request.Name,
-                    durationType: request.DurationType,
-                    startTime: request.StartTime,
-                    endTime: request.EndTime,
-                    isRepeated: false,
-                    salary: request.Price,
-                    totalDays: request.TotalDays,
-                    totalHours: null);
-
-                await _repository.SaveChangesAsync(cancellationToken);
-
-                _logger.LogInformation(
-                    "Updated pricing scheme by days. PricingSchemeId={PricingSchemeId}, DateTime={DateTime}",
-                    entity.Id,
-                    DateTime.UtcNow);
-
-                return Result.Ok();
-            }
-
-            entity.Update(
-                name: request.Name,
-                durationType: request.DurationType,
-                startTime: request.StartTime,
-                endTime: request.EndTime,
-                isRepeated: false,
-                salary: request.Price,
-                totalDays: 365,
-                totalHours: null);
-
-            await _repository.SaveChangesAsync(cancellationToken);
-
-            _logger.LogInformation(
-                "Updated yearly pricing scheme. PricingSchemeId={PricingSchemeId}, DateTime={DateTime}",
-                entity.Id,
-                DateTime.UtcNow);
-
-            return Result.Ok();
+            await repository.SaveChangesAsync(ct);
         }
+        catch (DbUpdateException exception) when (exception is not DbUpdateConcurrencyException
+            && exception.InnerException is not SqlException { Number: 1205 })
+        {
+            logger.LogError(exception, "Could not update pricing scheme {PricingSchemeId}.", entity.Id);
+            return Result.Fail(Error.Infra("PricingScheme.Update.Failed", PricingSchemeRules.Message("PricingScheme.Update.Failed")));
+        }
+        logger.LogInformation("Updated {PricingSchemeType} pricing scheme {PricingSchemeId}.", entity.Type, entity.Id);
+        return Result.Ok();
     }
 }

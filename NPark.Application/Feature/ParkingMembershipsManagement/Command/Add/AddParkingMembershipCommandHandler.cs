@@ -5,9 +5,9 @@ using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.PricingSchemaManagement;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
-using NPark.Domain.Enums;
 using NPark.Domain.FileNames;
 using NPark.Domain.Resource;
 
@@ -63,6 +63,9 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Add
                             Type: ErrorType.NotFound));
                 }
 
+                if (!pricingEntity.IsSubscriptionPlan())
+                    return Result.Fail(PricingSchemeRules.SubscriptionRequired());
+
                 // ---------------------------
                 // 2) Check unique Phone
                 // ---------------------------
@@ -105,29 +108,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Add
                 // 4) Calculate end date based on pricing duration
                 // ---------------------------
                 var now = DateTime.Now;
-                var endDate = now;
-
-                switch (pricingEntity.DurationType)
-                {
-                    case DurationType.Days:
-                        endDate = now.AddDays(pricingEntity.TotalDays ?? 0);
-                        break;
-
-                    case DurationType.Hours:
-                        endDate = now.AddHours(pricingEntity.TotalHours ?? 0);
-                        break;
-
-                    case DurationType.Years:
-                        endDate = now.AddYears(1);
-                        break;
-
-                    default:
-                        // لو DurationType مش معروف، نخليه نفس اليوم كـ fallback
-                        _logger.LogWarning(
-                            "Unknown DurationType for PricingScheme. PricingSchemeId: {PricingSchemeId}, DurationType: {DurationType}",
-                            pricingEntity.Id, pricingEntity.DurationType);
-                        break;
-                }
+                var endDate = pricingEntity.CalculateSubscriptionEndDate(now);
 
                 // ---------------------------
                 // 5) Create membership entity
@@ -138,7 +119,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Add
                     nationalId: request.NationalId,
                     vehicleNumber: request.VehicleNumber,
                     cardNumber: request.CardNumber,
-                    pricingSchemeId: request.PricingSchemeId,
+                    pricingScheme: pricingEntity,
                     createdAt: now,
                     endDate: endDate);
 

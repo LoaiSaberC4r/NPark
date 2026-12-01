@@ -48,7 +48,7 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterP
                             Type: ErrorType.Conflict));
                 }
 
-                var entity = PricingScheme.CreateEnterPriceSchema(
+                var entity = PricingScheme.CreateEntrance(
                     name: name,
                     salary: request.Salary);
 
@@ -60,7 +60,8 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterP
                     Id = entity.Id,
                     Name = entity.Name,
                     Salary = entity.Salary,
-                    IsEnterPriceSchema = entity.IsEnterPriceSchema
+                    IsEnterPriceSchema = entity.IsEnterPriceSchema,
+                    PricingSchemeType = entity.Type
                 };
 
                 return Result<CreateEnterPriceSchemaCommandResponse>.Ok(response);

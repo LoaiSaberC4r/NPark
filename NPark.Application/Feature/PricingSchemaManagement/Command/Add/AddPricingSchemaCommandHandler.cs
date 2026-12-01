@@ -65,79 +65,13 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.Add
             }
         }
 
-        // ---------------------------------------------
-        // Helper: centralize creation logic
-        // ---------------------------------------------
-        private static PricingScheme BuildPricingScheme(AddPricingSchemaCommand request)
-        {
-            // لو الخطة مكررة (IsRepeated = true):
-            // - نستخدم DurationType.Hours
-            // - نشتغل بـ TotalHours فقط
-            if (request.IsRepeated)
+        private static PricingScheme BuildPricingScheme(AddPricingSchemaCommand request) =>
+            request.ResolveType() switch
             {
-                return PricingScheme.Create(
-                    name: request.Name,
-                    durationType: DurationType.Hours,
-                    startTime: null,
-                    endTime: null,
-                    isRepeated: true,
-                    salary: request.Price,
-                    totalDays: null,
-                    totalHours: request.TotalHours);
-            }
-
-            // لو مش مكررة: نمشي على نوع المدة
-            return request.DurationType switch
-            {
-                DurationType.Hours => CreateHourlyScheme(request),
-                DurationType.Days => CreateDailyScheme(request),
-                DurationType.Years => CreateYearlyScheme(request),
-                _ => throw new ArgumentOutOfRangeException(
-                    nameof(request.DurationType),
-                    request.DurationType,
-                    "Unsupported duration type for pricing scheme.")
+                PricingSchemeType.Exit => PricingScheme.CreateExit(request.Name, request.Price, request.TotalHours!.Value),
+                PricingSchemeType.Subscription => PricingScheme.CreateSubscription(request.Name, request.DurationType,
+                    request.StartTime, request.EndTime, request.Price, request.TotalDays, request.TotalHours),
+                _ => throw new InvalidOperationException("Unsupported pricing category for this endpoint.")
             };
-        }
-
-        private static PricingScheme CreateHourlyScheme(AddPricingSchemaCommand request)
-        {
-            return PricingScheme.Create(
-                name: request.Name,
-                durationType: DurationType.Hours,
-                startTime: request.StartTime,
-                endTime: request.EndTime,
-                isRepeated: false,
-                salary: request.Price,
-                totalDays: null,
-                totalHours: request.TotalHours);
-        }
-
-        private static PricingScheme CreateDailyScheme(AddPricingSchemaCommand request)
-        {
-            return PricingScheme.Create(
-                name: request.Name,
-                durationType: DurationType.Days,
-                startTime: request.StartTime,
-                endTime: request.EndTime,
-                isRepeated: false,
-                salary: request.Price,
-                totalDays: request.TotalDays,
-                totalHours: null);
-        }
-
-        private static PricingScheme CreateYearlyScheme(AddPricingSchemaCommand request)
-        {
-            var totalDays = 365;
-
-            return PricingScheme.Create(
-                name: request.Name,
-                durationType: DurationType.Years,
-                startTime: request.StartTime,
-                endTime: request.EndTime,
-                isRepeated: false,
-                salary: request.Price,
-                totalDays: totalDays,
-                totalHours: null);
-        }
     }
 }

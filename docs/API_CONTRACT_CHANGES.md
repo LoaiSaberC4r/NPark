@@ -1,5 +1,75 @@
 # API contracts
 
+## Pricing categories
+
+Pricing DTOs return the numeric field `pricingSchemeType`. The values are `1` Entrance, `2` Subscription and `3` Exit. The independent configuration field `priceType` still uses `0` for Entrance collection and `1` for Exit collection.
+
+| Route | Request or filter | Success and result |
+| --- | --- | --- |
+| `POST /api/PricingSchema/create-enter-pricing-schema` | `{"name":"Private Car","salary":20}` | `200`, with `id`, `name`, `salary`, `isEnterPriceSchema` and `pricingSchemeType: 1`. Requires the `Create` permission. The endpoint assigns the category. |
+| `POST /api/PricingSchema/Add` | Subscription or Exit request shown below | `204`. The `Create` permission applies. |
+| `PUT /api/PricingSchema/Update` | Same category fields as creation, plus `id`. For Entrance, send `id`, `name`, `price` and optionally `pricingSchemeType: 1`. | `204`. The `Update` permission applies. |
+| `GET /api/PricingSchema/enter-price-schema-for-selection` | — | `200` array of Entrance objects with `id`, `name`, `salary` and `pricingSchemeType`. |
+| `GET /api/PricingSchema/GetWithoudPagination` | — | `200` array of Subscription objects with `id`, `name` and `pricingSchemeType`. |
+| `GET /api/PricingSchema/GetRepeated` | — | `200` array of valid Exit objects with `id`, `name`, `durationType`, `price`, `totalHours`, `isRepeated` and `pricingSchemeType`. The `Read` permission applies. |
+| `GET /api/PricingSchema/GetAll?pricingSchemeType=2&PageNumber=1&PageSize=10` | Optional category with the existing search, sort and paging parameters | `200`, with `currentPage`, `pageSize`, `totalItems`, `totalPages`, `data`, `hasPreviousPage` and `hasNextPage`. Each item keeps its existing fields and adds `pricingSchemeType`. The `Read` permission applies. |
+| `POST /api/PricingSchema/AddOrder` | `{"orderSchema":[{"pricingSchemaId":"<exit-scheme-guid>","count":1}]}` | `204`. Requires `Create`. Positive input positions must be distinct. The backend stores positions starting at one in the submitted sort order. A scheme can appear at multiple positions. |
+| `GET /api/PricingSchema/GetOrder` | — | `200`, with the existing order item fields and `pricingSchemeType`. The `Read` permission applies. |
+| `POST /api/ParkingConfiguration/Update` | Existing configuration and gate fields. Omit the deprecated `pricingSchemaId`. | `204` in either pricing mode. A submitted `pricingSchemaId` is ignored. |
+| `GET /api/ParkingConfiguration/Get` | — | Existing response with the deprecated `pricingSchemaId: null` and `pricingSchemaName: ""`. |
+| `POST /api/ParkingMemberships/Add` and `PUT /api/ParkingMemberships` | Existing form data with `pricingSchemeId` | The submitted ID must identify a valid Subscription scheme. |
+
+```json
+{"name":"Monthly Subscription","pricingSchemeType":2,"durationType":1,"totalDays":30,"price":500,"startTime":"00:00:00","endTime":"23:59:59"}
+```
+
+```json
+{"name":"First Hour","pricingSchemeType":3,"durationType":2,"totalHours":1,"price":20}
+```
+
+The dedicated Entrance creation response has this shape. The representative ID below stands in for the generated scheme ID.
+
+```json
+{"id":"11111111-1111-1111-1111-111111111111","name":"Visitor","salary":20,"isEnterPriceSchema":true,"pricingSchemeType":1}
+```
+
+An Exit Order using that Entrance scheme returns HTTP `422` with this Problem Details payload. The trace ID varies by request.
+
+```json
+{
+  "type": "about:blank#validation",
+  "title": "Validation Error",
+  "status": 422,
+  "detail": "Select a valid hourly exit pricing scheme for each order position.",
+  "instance": "/api/PricingSchema/AddOrder",
+  "traceId": "<request-trace-id>",
+  "errors": [
+    {
+      "code": "PricingScheme.Exit.Required",
+      "message": "Select a valid hourly exit pricing scheme for each order position.",
+      "type": "Validation",
+      "retryAfter": null
+    }
+  ]
+}
+```
+
+Subscription accepts `durationType: 1` with positive `totalDays`, `2` with positive `totalHours`, or `3` for one calendar year. The time window is required on API writes and must have an end later than its start on the same day. Exit accepts hourly duration with positive `totalHours`. Leave unrelated duration and time fields null or omit them. The Entrance fee is fixed and must remain positive when stored to two decimal places. Subscription and Exit prices can be zero.
+
+For legacy creation, omitted or null `pricingSchemeType` maps a repeated hourly request to Exit and a non-repeated request to Subscription. A dedicated Entrance request always creates Entrance. The general route rejects explicit Entrance. Update always uses the stored category and rejects a different explicit category. The optional legacy flags `isEnterPriceSchema` and `isRepeated` must agree with the category whenever sent. They remain in existing responses.
+
+| Status | Problem Details code or response |
+| --- | --- |
+| `400` | ASP.NET model-binding error for malformed JSON fields and invalid values of the `GetAll` category query parameter. |
+| `401` / `403` | Missing authentication or the required permission. |
+| `404` | `PricingScheme.NotFound` for an unknown membership, order, or update tariff ID. The ticket route retains `PricingSchema.NotFound`. The membership update uses `Membership.NotFound` for an unknown membership ID. |
+| `409` | `PricingScheme.Exit.InvalidConfiguration` for a bad persisted exit tier, `PricingSchema.NotConfigured` when an elapsed stay requires a configured order, or `PricingScheme.Exit.OrderBusy` when a competing writer holds the lock. Retry a busy replacement. |
+| `422` | `Validation.PricingScheme.Type.Invalid`, `Validation.PricingScheme.Type.Mismatch`, `Validation.PricingScheme.Fields.Invalid`, or `Validation.PricingScheme.Price.Invalid` for creation validation. Update errors include `PricingScheme.Type.Immutable`, `PricingScheme.Type.Mismatch`, `PricingScheme.Fields.Invalid` and `PricingScheme.Price.Invalid`. |
+| `422` | `PricingScheme.Subscription.Required` and `PricingScheme.Exit.Required` for incompatible membership and order tariffs. `Validation.PricingScheme.Exit.DuplicatePosition` for duplicate positions. Ticket issuance retains `Configuration.PricingSchema.Missing` for a missing selected ID and `EnterPriceSchema.InvalidForEnterTicket` for a wrong category. |
+| `503` | `PricingScheme.Exit.OrderSaveFailed` or `PricingScheme.Update.Failed` for a database write failure. |
+
+Read the application codes from `errors[].code` in Problem Details. Ordinary Entrance tickets still send the selected `pricingSchemaId` on the ticket itself, and the backend takes the amount from that scheme. Subscriber tickets keep a zero base fee and can incur sanctions.
+
 ## Gate operations
 
 `POST /api/Ticket/ExitTicket` takes the existing `{ "ticketId": "…" }` body. `POST /api/Gate/open` takes `{ "controllerId": "2", "operationType": "Entry", "ticketId": "…" }` or `{ "controllerId": "2", "operationType": "Manual" }`. Ticket-associated exit uses the ticket route. Controller IDs are unsigned 16-bit IDs from the gate's registered control value.

@@ -1,5 +1,6 @@
 ﻿using BuildingBlock.Domain.Specification;
 using NPark.Domain.Entities;
+using NPark.Domain.Enums;
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterPriceSchema
 {
@@ -10,7 +11,7 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterP
             var normalizedName = name.Trim();
 
             AddCriteria(x =>
-                x.IsEnterPriceSchema &&
+                x.Type == PricingSchemeType.Entrance &&
                 x.Name == normalizedName);
         }
     }

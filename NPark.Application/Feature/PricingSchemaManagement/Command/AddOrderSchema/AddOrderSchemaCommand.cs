@@ -2,7 +2,7 @@
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Command.AddOrderSchema
 {
-    public sealed record AddOrderSchemaCommand : ICommand
+    public sealed record AddOrderSchemaCommand : ITransactionalCommand
     {
         public List<AddOrderSchemaDto> OrderSchema { get; init; } = new List<AddOrderSchemaDto>();
     }

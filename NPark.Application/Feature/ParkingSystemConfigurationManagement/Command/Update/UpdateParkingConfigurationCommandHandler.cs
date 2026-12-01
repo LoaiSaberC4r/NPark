@@ -96,10 +96,6 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
             UpdateParkingConfigurationCommand request,
             CancellationToken cancellationToken)
         {
-            var pricingSchemaId = request.PricingSchemaId == Guid.Empty
-                ? null
-                : request.PricingSchemaId;
-
             var gracePeriod = request.gracePeriodMinutes.HasValue
                 ? TimeSpan.FromMinutes(request.gracePeriodMinutes.Value)
                 : (TimeSpan?)null;
@@ -114,7 +110,6 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
                 dateTimeFlag: request.DateTimeFlag,
                 ticketIdFlag: request.TicketIdFlag,
                 feesFlag: request.FeesFlag,
-                pricingSchemaId: pricingSchemaId,
                 gracePeriod: gracePeriod);
 
             await _parkingSystemConfigurationRepository.AddAsync(configuration, cancellationToken);
@@ -163,10 +158,6 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
             UpdateParkingConfigurationCommand request,
             CancellationToken cancellationToken)
         {
-            var pricingSchemaId = request.PricingSchemaId == Guid.Empty
-                ? null
-                : request.PricingSchemaId;
-
             var gracePeriod = request.gracePeriodMinutes.HasValue
                 ? TimeSpan.FromMinutes(request.gracePeriodMinutes.Value)
                 : (TimeSpan?)null;
@@ -181,7 +172,6 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
                 dateTimeFlag: request.DateTimeFlag,
                 ticketIdFlag: request.TicketIdFlag,
                 feesFlag: request.FeesFlag,
-                pricingSchemaId: pricingSchemaId,
                 gracePeriod: gracePeriod);
 
             await _parkingSystemConfigurationRepository.SaveChangesAsync(cancellationToken);

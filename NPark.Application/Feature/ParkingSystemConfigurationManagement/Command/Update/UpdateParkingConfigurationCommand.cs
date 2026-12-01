@@ -19,6 +19,7 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
         public bool TicketIdFlag { get; set; }
         public bool FeesFlag { get; set; }
 
+        // Deprecated. Accepted for compatibility and ignored.
         public Guid? PricingSchemaId { get; set; }
 
         public List<GateInfo> EntryGates { get; set; } = new();

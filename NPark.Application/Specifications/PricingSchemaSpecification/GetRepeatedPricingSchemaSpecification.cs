@@ -8,10 +8,11 @@ namespace NPark.Application.Specifications.PricingSchemaSpecification
     {
         public GetRepeatedPricingSchemaSpecification()
         {
-            AddCriteria(x => x.IsRepeated == true);
+            AddCriteria(PricingScheme.EligibleForExit);
 
             Select(x => new GetRepeatedPricingSchemaQueryResponse
             {
+                PricingSchemeType = x.Type,
                 Id = x.Id,
                 Name = x.Name,
                 DurationType = x.DurationType,

@@ -9,8 +9,10 @@ namespace NPark.Application.Specifications.PricingSchemaSpecification
         public GetOrderSchemaSpecificaiton()
         {
             Include(x => x.PricingScheme);
+            AddOrderBy(x => x.Count);
             Select(x => new GetOrderSchemaQueryResponse
             {
+                PricingSchemeType = x.PricingScheme.Type,
                 Id = x.PricingSchemaId,
                 Name = x.PricingScheme.Name,
                 DurationType = x.PricingScheme.DurationType,

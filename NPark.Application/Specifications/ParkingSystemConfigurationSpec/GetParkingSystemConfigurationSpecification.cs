@@ -12,7 +12,6 @@ namespace NPark.Application.Specifications.ParkingSystemConfigurationSpec
         public GetParkingSystemConfigurationSpecification()
         {
             AddCriteria(x => x.Id == 1);
-            Include(x => x.PricingScheme);
             Include(x => x.ParkingGates);
             Select(x => new GetSystemConfigurationQueryResponse
             {
@@ -31,11 +30,6 @@ namespace NPark.Application.Specifications.ParkingSystemConfigurationSpec
                 gracePeriodMinutes = x.GracePeriod == null
                     ? null
                     : (int)x.GracePeriod.Value.TotalMinutes,
-
-                PricingSchemaId = x.PricingSchemaId,
-                PricingSchemaName = x.PricingScheme == null
-                    ? string.Empty
-                    : x.PricingScheme.Name,
 
                 EntryGates = x.ParkingGates
                     .Where(g => g.GateType == GateType.Entrance)
