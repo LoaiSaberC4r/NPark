@@ -14,13 +14,14 @@ public enum GateTransition { Dispatch, Published, DeliveryUnknown, CheckTimeout,
 
 public sealed record AdvanceGateOperation(Guid OperationId, GateTransition Transition,
     Guid? GateId = null, Guid? ActorId = null, string? Evidence = null) : ITransactionalCommand<GateTransitionResult>;
-public sealed record RecordGateAcknowledgment(GateAck Ack) : ITransactionalCommand<GateTransitionResult>;
+public sealed record RecordGateAcknowledgment(GateAck Ack, DateTime? ReceivedAtUtc = null) : ITransactionalCommand<GateTransitionResult>;
 public sealed record GateTransitionResult(GateOperationResponse? Operation, TicketExitedNotification? Exit = null,
     GateOperationStatus? PreviousStatus = null, bool ControllerReleased = false, bool TicketReleased = false,
-    DateTime? DispatchAttemptDeadlineUtc = null);
+    DateTime? DispatchAttemptDeadlineUtc = null, TicketAddedNotification? Entry = null);
 
 public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessClock clock,
     IOptions<GateOperationOptions> options, GateOperationService operations, ITicketArchiveService archives,
+    EntryCompletionService entries,
     ILogger<GateOperationTransitions> logger)
     : ICommandHandler<AdvanceGateOperation, GateTransitionResult>,
       ICommandHandler<RecordGateAcknowledgment, GateTransitionResult>
@@ -48,6 +49,9 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
             return IgnoreAck(ack, "OperationNotAwaitingAck", operation);
 
         var now = clock.UtcNow;
+        var receivedAt = command.ReceivedAtUtc ?? now;
+        if (receivedAt < started)
+            return IgnoreAck(ack, "OperationNotAwaitingAck", operation);
         if (now >= AckDeadline(operation.PublishedAtUtc ?? started))
         {
             // An in-flight publish owns its reservation until settled. Recovery checks the
@@ -55,12 +59,15 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
             if (operation.Status == GateOperationStatus.Pending)
                 return IgnoreAck(ack, "AckDeadlineExpired", operation);
             operation.MarkUncertain(timeout: true);
+            await entries.RecordOutcomeAsync(operation, now, ct);
             IgnoreAck(ack, "AckDeadlineExpired", operation);
             return Changed(operation, previous);
         }
 
-        return operation.Acknowledge(ack.Status, now)
-            ? Changed(operation, previous) : IgnoreAck(ack, "OperationNotAwaitingAck", operation);
+        if (!operation.Acknowledge(ack.Status, receivedAt))
+            return IgnoreAck(ack, "OperationNotAwaitingAck", operation);
+        await entries.RecordOutcomeAsync(operation, now, ct);
+        return Changed(operation, previous);
     }
 
     public async Task<Result<GateTransitionResult>> Handle(AdvanceGateOperation command, CancellationToken ct)
@@ -82,6 +89,14 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
                 if (now >= dispatchDeadline)
                 {
                     operation.MarkDispatchExpired();
+                    await entries.RecordOutcomeAsync(operation, now, ct);
+                    return Changed(operation, previous);
+                }
+                if (operation.EntryRequestId.HasValue && await AuthorizeGateOperationHandler.ResolveGateAsync(db,
+                    operation.GateId, (ushort)operation.ControllerId, ct) is not { Gate.GateType: GateType.Entrance })
+                {
+                    operation.RejectEntryDispatch();
+                    await entries.RecordOutcomeAsync(operation, now, ct);
                     return Changed(operation, previous);
                 }
                 operation.BeginDispatch(now);
@@ -89,13 +104,17 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
             case GateTransition.Published when operation.Status == GateOperationStatus.Pending &&
                 operation.DispatchStartedAtUtc is DateTime started:
                 if (now >= AckDeadline(started))
+                {
                     operation.MarkUncertain(timeout: false);
+                    await entries.RecordOutcomeAsync(operation, now, ct);
+                }
                 else
                     operation.MarkPublished(now);
                 return Changed(operation, previous);
             case GateTransition.DeliveryUnknown when operation.Status == GateOperationStatus.Pending &&
                 operation.DispatchStartedAtUtc.HasValue:
                 operation.MarkUncertain(timeout: false);
+                await entries.RecordOutcomeAsync(operation, now, ct);
                 return Changed(operation, previous);
             case GateTransition.CheckTimeout when operation.Status is GateOperationStatus.Pending or GateOperationStatus.Published:
                 var attempted = operation.PublishedAtUtc ?? operation.DispatchStartedAtUtc;
@@ -106,10 +125,14 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
                 else if (!attempted.HasValue && now >= dispatchDeadline)
                     operation.MarkDispatchExpired();
                 if (operation.Status != previous.Status)
+                {
+                    await entries.RecordOutcomeAsync(operation, now, ct);
                     return Changed(operation, previous);
+                }
                 break;
             case GateTransition.Complete when operation.Status == GateOperationStatus.Acknowledged:
-                return Changed(operation, previous, await CompleteAsync(operation, now, ct));
+                var (exit, entry) = await CompleteAsync(operation, now, ct);
+                return Changed(operation, previous, exit, entry: entry);
             case GateTransition.ReconcileNonExecution when command.ActorId is Guid actor && !string.IsNullOrWhiteSpace(command.Evidence)
                 && operation.ReconciledAtUtc is null && operation.Status is (GateOperationStatus.TimedOut or GateOperationStatus.Unknown):
                 operation.ReconcileNonExecution(actor, command.Evidence, now);
@@ -118,19 +141,26 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
         return Unchanged();
     }
 
-    private async Task<TicketExitedNotification?> CompleteAsync(GateOperation operation, DateTime now, CancellationToken ct)
+    private async Task<(TicketExitedNotification? Exit, TicketAddedNotification? Entry)> CompleteAsync(
+        GateOperation operation, DateTime now, CancellationToken ct)
     {
         TicketExitedNotification? notification = null;
+        TicketAddedNotification? entry = null;
         if (operation.Type == GateOperationType.Exit)
             notification = await archives.CompleteAsync(operation, ct);
         else if (operation.Type == GateOperationType.Entry)
         {
-            var ticket = await db.Repository<Ticket>().GetByIdAsync(operation.TicketIdSnapshot!.Value, ct)
-                ?? throw new InvalidOperationException("The acknowledged entry ticket is missing.");
-            ticket.ConfirmEntry(DateTime.SpecifyKind(operation.AcknowledgedAtUtc!.Value, DateTimeKind.Utc));
+            if (operation.EntryRequestId.HasValue)
+                entry = await entries.IssueAsync(operation, now, ct);
+            else
+            {
+                var ticket = await db.Repository<Ticket>().GetByIdAsync(operation.TicketIdSnapshot!.Value, ct)
+                    ?? throw new InvalidOperationException("The acknowledged entry ticket is missing.");
+                ticket.ConfirmEntry(DateTime.SpecifyKind(operation.AcknowledgedAtUtc!.Value, DateTimeKind.Utc));
+            }
         }
         operation.Complete(now);
-        return notification;
+        return (notification, entry);
     }
 
     private DateTime AckDeadline(DateTime start) => start.AddSeconds(options.Value.AckTimeoutSeconds);
@@ -140,10 +170,10 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
 
     private Result<GateTransitionResult> Changed(GateOperation operation,
         (GateOperationStatus Status, bool ControllerReserved, bool TicketReserved) previous,
-        TicketExitedNotification? exit = null, DateTime? attemptDeadline = null) =>
+        TicketExitedNotification? exit = null, DateTime? attemptDeadline = null, TicketAddedNotification? entry = null) =>
         Result<GateTransitionResult>.Ok(new(operations.ToResponse(operation), exit, previous.Status,
             previous.ControllerReserved && !operation.ReservedControllerId.HasValue,
-            previous.TicketReserved && !operation.ReservedTicketId.HasValue, attemptDeadline));
+            previous.TicketReserved && !operation.ReservedTicketId.HasValue, attemptDeadline, entry));
 
     private Result<GateTransitionResult> IgnoreAck(GateAck ack, string reason, GateOperation? operation = null)
     {

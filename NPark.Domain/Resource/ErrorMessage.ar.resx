@@ -770,4 +770,16 @@
   <data name="PricingScheme.Update.Failed" xml:space="preserve">
     <value>تعذر حفظ التعريفة.</value>
   </data>
+  <data name="ParkingWorkflow_EntryClientRequestIdRequired" xml:space="preserve"><value>يجب إرسال معرّف طلب دخول غير فارغ.</value></data>
+  <data name="ParkingWorkflow_EntryAttemptRequestIdRequired" xml:space="preserve"><value>يجب إرسال معرّف محاولة دخول غير فارغ.</value></data>
+  <data name="ParkingWorkflow_EntryActorRequired" xml:space="preserve"><value>سجّل الدخول واختر بوابة دخول لإرسال الطلب.</value></data>
+  <data name="ParkingWorkflow_EntryRequestNotFound" xml:space="preserve"><value>طلب الدخول غير موجود.</value></data>
+  <data name="ParkingWorkflow_EntryClientRequestConflict" xml:space="preserve"><value>سبق استخدام معرّف الطلب لإرسال بيانات دخول مختلفة.</value></data>
+  <data name="ParkingWorkflow_EntryAttemptInProgress" xml:space="preserve"><value>هناك محاولة دخول قيد التنفيذ بالفعل.</value></data>
+  <data name="ParkingWorkflow_EntryControllerChanged" xml:space="preserve"><value>وحدة التحكم المعتمدة لم تعد مطابقة للبوابة المسجلة.</value></data>
+  <data name="ParkingWorkflow_EntryResourceReserved" xml:space="preserve"><value>المشترك أو البطاقة أو قراءة اللوحة محجوزة لطلب دخول آخر.</value></data>
+  <data name="ParkingWorkflow_EntryCaptureUnavailable" xml:space="preserve"><value>قراءة اللوحة الأصلية غير متاحة لهذه المحاولة.</value></data>
+  <data name="ParkingWorkflow_EntrySubscriberIdentityMismatch" xml:space="preserve"><value>بطاقة المشترك والمركبة لا تطابقان الاشتراك المؤهل نفسه.</value></data>
+  <data name="ParkingWorkflow_EntryInvalidImage" xml:space="preserve"><value>أرفق صورة صالحة لكل مرفق وصورة ماسح ضوئي.</value></data>
+  <data name="ParkingWorkflow_VisitorCardAlreadyInUse" xml:space="preserve"><value>هذه البطاقة مرتبطة بتذكرة نشطة بالفعل.</value></data>
 </root>

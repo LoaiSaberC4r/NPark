@@ -103,7 +103,8 @@ namespace NPark.Infrastructure.Services
                 + await archivedTicketsQuery.CountAsync(t => t.StartDate >= start && t.StartDate < end, cancellationToken);
             var activeTicketsCount = await liveTicketsQuery.CountAsync(cancellationToken);
             var pendingEntryCount = await liveTicketsQuery.CountAsync(
-                t => t.EntryConfirmationStatus == EntryConfirmationStatus.Pending, cancellationToken);
+                t => t.EntryConfirmationStatus == EntryConfirmationStatus.Pending, cancellationToken) +
+                await _context.PendingEntryRequests.CountAsync(x => x.ResourcesReserved, cancellationToken);
             var unresolvedExitCount = await _context.Set<GateOperation>().CountAsync(o =>
                 o.Type == GateOperationType.Exit && o.ReservedTicketId != null &&
                 o.Status != GateOperationStatus.Acknowledged, cancellationToken);
@@ -128,11 +129,29 @@ namespace NPark.Infrastructure.Services
             // =========================================================
             // 4) TICKET BASE REVENUE DATASET
             // =========================================================
+            var pendingRevenueRows = await (from entry in _context.PendingEntryRequests.AsNoTracking()
+                where entry.Status != EntryRequestStatus.Issued && entry.BaseAmount > 0 &&
+                    entry.PaymentConfirmedAtUtc >= utcStart && entry.PaymentConfirmedAtUtc < utcEnd
+                join collector in _context.Set<User>().AsNoTracking() on entry.SettledBy equals (Guid?)collector.Id into collectors
+                from collector in collectors.DefaultIfEmpty()
+                select new RevenueRow
+                {
+                    SourceId = entry.TicketId,
+                    IsIssued = false,
+                    IsCollected = entry.SettledBy != null,
+                    TicketPrice = entry.BaseAmount,
+                    CollectedBy = entry.SettledBy,
+                    CollectorName = collector == null ? null : collector.Name,
+                    CollectedDate = entry.SettledAt
+                }).ToListAsync(cancellationToken);
+
             var revenueLiveRows = await liveTicketsQuery.Where(t => t.IsCashierCollected &&
                 (t.BasePaymentConfirmedAtUtc != null ? t.BasePaymentConfirmedAtUtc >= utcStart && t.BasePaymentConfirmedAtUtc < utcEnd :
                 t.StartDate >= start && t.StartDate < end))
                 .Select(t => new RevenueRow
                 {
+                    SourceId = t.Id,
+                    IsIssued = true,
                     IsCollected = t.IsCollected,
                     IsSubscriber = t.IsSubscriber,
                     TicketPrice = t.Price,
@@ -147,6 +166,8 @@ namespace NPark.Infrastructure.Services
                 t.StartDate >= start && t.StartDate < end))
                 .Select(t => new RevenueRow
                 {
+                    SourceId = t.Id,
+                    IsIssued = true,
                     IsCollected = t.IsCollected,
                     IsSubscriber = t.IsSubscriber,
                     TicketPrice = t.Price,
@@ -156,8 +177,8 @@ namespace NPark.Infrastructure.Services
                 })
                 .ToListAsync(cancellationToken);
 
-            var revenueRows = revenueLiveRows
-                .Concat(revenueArchiveRows)
+            var revenueRows = revenueArchiveRows.Concat(revenueLiveRows).Concat(pendingRevenueRows)
+                .DistinctBy(x => x.SourceId)
                 .ToList();
 
             // =========================================================
@@ -215,10 +236,10 @@ namespace NPark.Infrastructure.Services
             // 7) MEMBERSHIP / WALK-IN
             // =========================================================
             var membershipTicketsCount = revenueRows
-                .Count(x => x.IsSubscriber);
+                .Count(x => x.IsIssued && x.IsSubscriber);
 
             var walkInTicketsCount = revenueRows
-                .Count(x => !x.IsSubscriber);
+                .Count(x => x.IsIssued && !x.IsSubscriber);
 
             var membershipTicketBaseRevenue = revenueRows
                 .Where(x => x.IsSubscriber)
@@ -628,6 +649,10 @@ namespace NPark.Infrastructure.Services
 
         private sealed class RevenueRow
         {
+            public Guid SourceId { get; init; }
+
+            public bool IsIssued { get; init; }
+
             public bool IsCollected { get; init; }
 
             public bool IsSubscriber { get; init; }

@@ -1,5 +1,11 @@
 # Acknowledged gate protocol
 
+## Entry issuance after Open ACK
+
+New entry requests authorize an operation in the same transaction as durable preparation. The dispatcher sends the existing 16-byte B1 Open frame on `sub/network/{controllerId}` and consumes the existing 13-byte ACK on `ack/network/{controllerId}`. QoS 1, non-retained publication, big-endian encoding and the existing command sequence apply. Issuance requires valid correlation of controller and command ID, an ACK within the configured window and status `00`. Statuses `01`, `02` and `03` release the operation with `GateExecutionFailed`, `GateBusy` or `GateRejected`. The independent parking event storage ACK does not authorize issuance.
+
+`Acknowledged` releases the controller and retains entry-specific reservations. If SQL completion fails, recovery reuses the persisted ACK without sending Open again. The entry retry endpoint starts a fresh attempt after unsuccessful termination. Timeout or unknown delivery can still correspond to physical movement. Correlated success for a pre-upgrade pending ticket confirms the historical ticket through the legacy path.
+
 Existing QR captures continue on `publish/network/{controllerId}`. Gate commands publish binary bytes on `sub/network/{controllerId}`. Controllers respond on `ack/network/{controllerId}`. Use canonical decimal controller IDs 1 through 65535. Multi-byte integers are unsigned big endian on the wire.
 
 | Packet | Offsets inclusive | Meaning |

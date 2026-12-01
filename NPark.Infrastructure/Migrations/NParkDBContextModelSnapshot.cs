@@ -134,6 +134,12 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<DateTime?>("DispatchStartedAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("EntryAttemptKey")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("EntryRequestId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("ErrorCode")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
@@ -201,6 +207,10 @@ namespace NPark.Infrastructure.Migrations
                     b.HasIndex("ReservedTicketId")
                         .IsUnique()
                         .HasFilter("[ReservedTicketId] IS NOT NULL");
+
+                    b.HasIndex("EntryRequestId", "EntryAttemptKey")
+                        .IsUnique()
+                        .HasFilter("[EntryRequestId] IS NOT NULL AND [EntryAttemptKey] IS NOT NULL");
 
                     b.HasIndex("Status", "CreatedAtUtc");
 
@@ -716,6 +726,183 @@ namespace NPark.Infrastructure.Migrations
                     b.HasIndex("PricingSchemaId");
 
                     b.ToTable("ParkingSystemConfigurations", (string)null);
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.PendingEntryAttachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("EntryRequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsScannerPhoto")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EntryRequestId");
+
+                    b.HasIndex("Path")
+                        .IsUnique();
+
+                    b.ToTable("PendingEntryAttachments");
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.PendingEntryRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("BaseAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("CardNumber")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("CardReservationKey")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<Guid?>("ClientRequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("ControllerId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("CurrentOperationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Fingerprint")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<Guid>("GateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("HardwareEventId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("LprCaptureId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("PaymentConfirmedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("PricingMode")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("PricingSchemeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("ResourcesReserved")
+                        .HasColumnType("bit");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<DateTime?>("SettledAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("SettledBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("StartDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("SubscriberId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SubscriberNationalId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("SubscriberVehicleKey")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<Guid>("TicketId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("UniqueGuidPart")
+                        .IsRequired()
+                        .HasColumnType("binary(4)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("VehicleNumber")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CardReservationKey")
+                        .IsUnique()
+                        .HasFilter("[ResourcesReserved] = 1 AND [CardReservationKey] IS NOT NULL");
+
+                    b.HasIndex("ClientRequestId")
+                        .IsUnique()
+                        .HasFilter("[ClientRequestId] IS NOT NULL");
+
+                    b.HasIndex("HardwareEventId")
+                        .IsUnique()
+                        .HasFilter("[HardwareEventId] IS NOT NULL");
+
+                    b.HasIndex("LprCaptureId")
+                        .IsUnique()
+                        .HasFilter("[ResourcesReserved] = 1 AND [LprCaptureId] IS NOT NULL");
+
+                    b.HasIndex("SettledBy");
+
+                    b.HasIndex("SubscriberId")
+                        .IsUnique()
+                        .HasFilter("[ResourcesReserved] = 1 AND [SubscriberId] IS NOT NULL");
+
+                    b.HasIndex("SubscriberNationalId")
+                        .IsUnique()
+                        .HasFilter("[ResourcesReserved] = 1 AND [SubscriberNationalId] IS NOT NULL AND [SubscriberNationalId] <> N''");
+
+                    b.HasIndex("SubscriberVehicleKey")
+                        .IsUnique()
+                        .HasFilter("[ResourcesReserved] = 1 AND [SubscriberVehicleKey] IS NOT NULL");
+
+                    b.HasIndex("TicketId")
+                        .IsUnique();
+
+                    b.HasIndex("UniqueGuidPart")
+                        .IsUnique();
+
+                    b.HasIndex("GateId", "PaymentConfirmedAtUtc");
+
+                    b.HasIndex("UserId", "PaymentConfirmedAtUtc");
+
+                    b.ToTable("PendingEntryRequests", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PendingEntryRequests_Payment", "[BaseAmount] >= 0 AND ([BaseAmount] = 0 OR [PaymentConfirmedAtUtc] IS NOT NULL) AND (([SettledBy] IS NULL AND [SettledAt] IS NULL) OR ([SettledBy] IS NOT NULL AND [SettledAt] IS NOT NULL AND [PaymentConfirmedAtUtc] IS NOT NULL AND [BaseAmount] > 0))");
+
+                            t.HasCheckConstraint("CK_PendingEntryRequests_Source", "([ClientRequestId] IS NOT NULL AND [Fingerprint] IS NOT NULL AND [HardwareEventId] IS NULL) OR ([ClientRequestId] IS NULL AND [Fingerprint] IS NULL AND [HardwareEventId] IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_PendingEntryRequests_State", "[ControllerId] BETWEEN 1 AND 65535 AND [Status] BETWEEN 0 AND 4 AND (([Status] = 0 AND [CurrentOperationId] IS NULL) OR ([Status] <> 0 AND [CurrentOperationId] IS NOT NULL)) AND (([Status] IN (1, 2) AND [ResourcesReserved] = 1) OR ([Status] NOT IN (1, 2) AND [ResourcesReserved] = 0)) AND (([Status] = 4 AND [CompletedAtUtc] IS NOT NULL) OR ([Status] <> 4 AND [CompletedAtUtc] IS NULL))");
+                        });
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.Permission", b =>
@@ -1571,6 +1758,14 @@ namespace NPark.Infrastructure.Migrations
                     b.ToTable("TicketExceedTransactionSanctions", (string)null);
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.GateOperation", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.PendingEntryRequest", null)
+                        .WithMany()
+                        .HasForeignKey("EntryRequestId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.OrderPricingSchema", b =>
                 {
                     b.HasOne("NPark.Domain.Entities.PricingScheme", "PricingScheme")
@@ -1643,6 +1838,40 @@ namespace NPark.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("PricingScheme");
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.PendingEntryAttachment", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.PendingEntryRequest", null)
+                        .WithMany()
+                        .HasForeignKey("EntryRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.PendingEntryRequest", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.ParkingGate", null)
+                        .WithMany()
+                        .HasForeignKey("GateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.ParkingHardwareEvent", null)
+                        .WithMany()
+                        .HasForeignKey("HardwareEventId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("SettledBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.RolePermission", b =>

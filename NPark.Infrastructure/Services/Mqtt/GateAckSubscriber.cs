@@ -31,7 +31,7 @@ internal sealed class GateAckSubscriptionState
 
 internal sealed class GateAckSubscriber(IServiceScopeFactory scopes, IOptions<MqttOptions> brokerOptions,
     IOptions<GateOperationOptions> gateOptions, GateAckSubscriptionState subscription,
-    IGateOperationDispatcher dispatcher, ILogger<GateAckSubscriber> logger) : BackgroundService
+    IGateOperationDispatcher dispatcher, TimeProvider time, ILogger<GateAckSubscriber> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -129,6 +129,7 @@ internal sealed class GateAckSubscriber(IServiceScopeFactory scopes, IOptions<Mq
 
     private async Task ReceiveAsync(MqttApplicationMessageReceivedEventArgs args, CancellationToken ct)
     {
+        var receivedAt = time.GetUtcNow().UtcDateTime;
         var message = args.ApplicationMessage;
         var payload = message.PayloadSegment;
         logger.LogInformation("Hardware ACK received. Topic={Topic}, PayloadHex={PayloadHex}, PayloadLength={PayloadLength}",
@@ -150,7 +151,7 @@ internal sealed class GateAckSubscriber(IServiceScopeFactory scopes, IOptions<Mq
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
-                var result = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new RecordGateAcknowledgment(ack), ct);
+                var result = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new RecordGateAcknowledgment(ack, receivedAt), ct);
                 if (result.IsSuccess)
                     change = result.Value;
                 else

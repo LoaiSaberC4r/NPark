@@ -23,16 +23,21 @@ Reference checkout reviewed locally at `1bc959325350a05054a80c4924e26e8d6a277009
 
 ## Monitoring and new attempts
 
-1. Generate a `requestId` UUID when the operator explicitly requests entry, exit, or manual opening. Keep the UUID and body across transport retries of that action. Use a new UUID for a subsequent explicit action.
+1. Generate a `requestId` UUID for exit, manual opening or confirmation of a historical pending ticket. Keep the UUID and body across transport retries. New issuance uses the entry request contract below.
 2. Follow the operation ID returned by the backend. Poll or refresh it with `GET /api/Gate/operations/{operationId}`. Treat SignalR events and reconnects as prompts to refresh. Disable the same ticket action while it is `Pending`, `Published`, or `Acknowledged`.
 3. Show success when the status is `Completed`. On `Failed`, `TimedOut`, or `Unknown`, stop polling the attempt as active, show the reason, and re-enable the normal action when eligible. For an exit ACK timeout, Arabic copy can be “لم يتم تأكيد فتح البوابة. لم يتم تسجيل خروج التذكرة. يمكنك المحاولة مرة أخرى.” An uncertain delivery can still have moved the physical relay.
-4. For a fresh exit attempt, refresh the existing ticket's eligibility and submit `ExitTicket` again only on operator action. Reuse the existing ticket for entry and keep its payment and QR code. Use the normal manual-open control for a new manual attempt. The retry route is for database completion of `Acknowledged` operations. Supervisors may add an audit annotation independently of the operator flow.
+4. For a fresh exit attempt, refresh eligibility and submit `ExitTicket` again on operator action. Use the manual-open control for a new manual attempt. The gate retry route is for database completion of `Acknowledged` operations. Supervisors may add an audit annotation independently.
 
 ## Entry
 
-- In `src/app/Feature/Entry-Component/ticket-component.ts`, save the `ticketId` from both normal and subscriber `AddTicket` responses before the existing printing or gate flow. Print the existing QR payload.
-- For the ticket gate action, send `{ controllerId, ticketId, operationType: 'Entry' }`. Show issued and entry pending while waiting. Show entry confirmed when status is `Completed`. If the operation fails or times out, retain the original ticket and payment. On refresh, recover the operation by its ticket ID and controller.
-- Use `{ controllerId, operationType: 'Manual' }` only for the independent operator manual-open control.
+1. In `ticket-component.ts`, create a `clientRequestId` UUID on the first submission. Include it in the existing multipart form with the operator's fields and images. Keep the UUID and exact payload across transport retries. Keep the `entryRequestId` and status URL once the server responds, scoped to the authenticated user and gate.
+2. Remove the follow-up `Gate/open` call from new visitor and subscriber issuance. Handle `202` and read `Location`. Poll `GET /api/Ticket/EntryRequests/{entryRequestId}` during `Pending`, `Published` or `Acknowledged`. Use `entryStatus`, `ticketIssued`, `paymentConfirmed` and `paidAmount` to display independent entry and payment states. Keep `commandId` as a string.
+3. Restore state from HTTP after refresh or reconnect. If the initial HTTP response was lost, replay the original multipart body under the same UUID, including the original file content. Use gate-scoped `GateOperationStatusChanged.entryRequestId` to prompt a refresh. Deduplicate `TicketAdded` by ticket ID and refresh the active ticket list after completion.
+4. When `ticketIssued` is true, use the final `ticketId`, `createdAt`, `validExitDate`, `price`, `ticketInfo`, `qrCode`, `isCashierCollected` and `entryConfirmationStatus`. Print the returned visitor QR as needed. A subscriber response has an empty `qrCode`, its existing ticket info and zero base fee.
+5. On `Failed`, `TimedOut` or `Unknown`, show the localized reason and retained payment. Verify the lane before another physical attempt. Use `POST /api/Ticket/EntryRequests/{entryRequestId}/Attempts` with a new `{ "attemptRequestId": "<uuid>" }` on operator action. Repeat the same attempt UUID if that HTTP response is lost. Preserve the paid amount throughout. The gate retry control remains for database completion after ACK.
+6. Keep the legacy ticket action for historical pending tickets and the separate manual-open control. In unsettled entrance payment reports, show `pendingEntryPayments` alongside ticket rows and use `totalUncollectedAmount` for the cash total.
+
+Angular acceptance should cover multipart replay and conflicting keys, unauthorized and wrong-gate access, HTTP 202 without printable data, refresh and reconnect during every pending stage, terminal attempts with retained payments, a new command on deliberate retry, stable final QR, subscriber zero-fee entry and automatic `TicketAdded`. Check English and Arabic errors. The current Angular client expects immediate ticket issuance and a separate open call. Roll out compatible entry UI and backend together. See the [entry API contract](API_CONTRACT_CHANGES.md#ack-based-ticket-issuance).
 
 ## Exit
 
@@ -55,6 +60,6 @@ Reference checkout reviewed locally at `1bc959325350a05054a80c4924e26e8d6a277009
 
 The Angular change starts from `3e78f72e6200a5a24ac3245a08d2dd6b4c65f2cc`. Gate operation normalization recognizes `LockCardButton` and numeric value 4, preserves Manual as 3, and treats Failed, TimedOut, and Unknown as terminal. Lock records are excluded from entry completion and do not enter the cashier's Open flow.
 
-The existing LPR membership check, subscriber AddTicket, manual visitor AddTicket, printing, and operator Open flow continue at their existing entry points. The automatic visitor flow uses the existing authenticated dashboard hub. The entry screen refreshes its same-gate ticket list on automatic `TicketAdded`, completed automatic Entry status, and reconnect. These notifications do not invoke AddTicket, Open, printing, or the cashier's interactive pending-entry state. The backend still requires the correlated Open ACK before it confirms entry.
+The automatic visitor flow uses the existing authenticated dashboard hub. Refresh the same-gate ticket list on automatic `TicketAdded`, completed automatic entry status and reconnect. Use `entryRequestId` to inspect the corresponding status. Leave cashier submission and printing actions under operator control. The backend sends `TicketAdded` after issuing the ticket from a correlated successful Open ACK.
 
 Automatic visitor tickets may have a null vehicle number. Use the existing ticket ID for the list refresh. Treat the initial issuance and later entry confirmation as separate events.

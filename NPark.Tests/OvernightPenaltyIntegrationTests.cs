@@ -19,7 +19,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
     public async Task OverdueAndSubscriberEligibilityDoesNotDependOnConfigurationOrCatalogAvailability()
     {
         var time = new ManualParkingTime(new DateTimeOffset(2026, 11, 24, 10, 0, 0, TimeSpan.Zero));
-        await using var fixture = await Fixture.StartAsync(time, seedCatalog: false, includeObsoleteSettings: true);
+        await using var fixture = await Fixture.StartAsync(time, seedCatalog: false, includeObsoleteSettings: true, recoveryIntervalSeconds: 60);
         var data = await fixture.SeedAsync();
         var oldDate = DateOnly.FromDateTime(data.StartDate);
 
@@ -63,16 +63,11 @@ public sealed partial class ParkingWorkflowIntegrationTests
         time.Advance(TimeSpan.FromDays(-1));
         var issued = await fixture.SendAsync(new AddTicketCommand
         {
-            IsSubscriber = true, CardNumber = "test-card-1", VehicleNumber = "TEST MEMBER"
+            ClientRequestId = Guid.NewGuid(), IsSubscriber = true, CardNumber = "test-card-1", VehicleNumber = "TEST MEMBER"
         }, data.EntryGate, data.EntryCashier, "EntranceCashier");
         issued.ThrowIfFailed();
-        Assert.Equal(0, issued.Value.Price);
-        await using (var db = fixture.OpenDb())
-        {
-            var memberTicket = await db.Set<Ticket>().SingleAsync(x => x.Id == issued.Value.TicketId);
-            memberTicket.ConfirmEntry(fixture.Clock.UtcNow);
-            await db.SaveChangesAsync();
-        }
+        var memberTicket = await AcknowledgeEntryInDatabaseAsync(fixture, data, issued.Value);
+        Assert.Equal(0, memberTicket.Price);
 
         time.Advance(TimeSpan.FromDays(1));
         var quote = await fixture.SendAsync(new CalculateSalaryForSubscriberCommand
@@ -88,7 +83,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
 
         var renewed = await fixture.PayAsync(Payment(data, sanction.Id, 15, "subscriber") with
         {
-            TicketId = issued.Value.TicketId
+            TicketId = memberTicket.TicketId!.Value
         }, data);
         renewed.ThrowIfFailed();
         Assert.Equal(fixture.Clock.BusinessDate, renewed.Value.ValidExitDate);

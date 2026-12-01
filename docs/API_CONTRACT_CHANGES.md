@@ -1,5 +1,75 @@
 # API contracts
 
+## ACK-based ticket issuance
+
+| Route | Input | Successful response |
+| --- | --- | --- |
+| `POST /api/Ticket/AddTicket` | `multipart/form-data` with a non-empty UUID `clientRequestId`, `vehicleNumber`, `isSubscriber`, `cardNumber`, `pricingSchemaId`, repeated `ticketsImages` and optional `scannerPhoto` as applicable | `202` plus `Location` while pending or acknowledged. `200` on replay of a finished attempt, including failed attempts. |
+| `GET /api/Ticket/EntryRequests/{entryRequestId}` | Entry request UUID | `200` with the current status and the committed result if issued. |
+| `POST /api/Ticket/EntryRequests/{entryRequestId}/Attempts` | JSON `{"attemptRequestId":"<uuid>"}` | `202` plus `Location` for an ongoing attempt or acknowledged completion. `200` for a finished attempt or an issued request. |
+
+All three routes require JWT authentication, `GenerateTicket` and a gate claim. Manual reads and retries require the original gate and operator. Automatic reads and explicit retries are available to operators with `GenerateTicket` at the originating gate. The server always resolves the controller from the registered gate. Required scanner photos and vehicle data depend on the gate. Entrance Pricing requires an Entrance `pricingSchemaId` for visitors. The server uses its stored amount. Subscribers can identify the membership by card or vehicle, and when both are supplied they must agree.
+
+```json
+{
+  "entryRequestId": "11111111-1111-1111-1111-111111111111",
+  "operationId": "22222222-2222-2222-2222-222222222222",
+  "commandId": "101",
+  "status": "Pending",
+  "entryStatus": "InProgress",
+  "isAutomatic": false,
+  "isSubscriber": false,
+  "ticketIssued": false,
+  "paymentConfirmed": true,
+  "paidAmount": 20,
+  "retryAllowed": false,
+  "reasonCode": null,
+  "reasonMessage": null,
+  "validExitDate": null,
+  "entryConfirmationStatus": null,
+  "isCashierCollected": null,
+  "qrCode": null,
+  "ticketId": null,
+  "createdAt": null,
+  "price": null,
+  "ticketInfo": null
+}
+```
+
+`Location: /api/Ticket/EntryRequests/11111111-1111-1111-1111-111111111111` identifies the resource. The response may carry an absolute URL. Reuse `clientRequestId` with the exact fields and uploads after a lost response. A completed response keeps the status and payment fields and provides the original issuance data:
+
+```json
+{
+  "status": "Completed",
+  "entryStatus": "Issued",
+  "ticketIssued": true,
+  "ticketId": "75a714a3-3333-3333-3333-333333333333",
+  "createdAt": "2026-12-01T23:59:59",
+  "validExitDate": "2026-12-01",
+  "price": 20,
+  "entryConfirmationStatus": "Confirmed",
+  "ticketInfo": "75A714A3C3",
+  "qrCode": "<base64 PNG>",
+  "isCashierCollected": true,
+  "retryAllowed": false
+}
+```
+
+Subscribers have an eight-character `ticketInfo`, an empty `qrCode`, zero price and `isCashierCollected: true`. Exit Pricing visitors start at zero with `paymentConfirmed: false` and `isCashierCollected: false`. A terminal timeout example keeps `ticketIssued: false`, `ticketId: null` and `qrCode: null`, with `status: "TimedOut"`, `entryStatus: "AttemptFailed"`, `retryAllowed: true`, `reasonCode: "GateAckTimeout"` and the original `paymentConfirmed` and `paidAmount`. Use a new `attemptRequestId` for each deliberate retry. Replay the same attempt UUID after a transport failure. The entry retry endpoint returns the current state for acknowledged and issued requests. The separate gate retry endpoint continues to retry database completion of acknowledged gate operations.
+
+| HTTP status | Examples |
+| --- | --- |
+| `400` | Malformed request or UUID rejected by model binding. |
+| `401`, `403` | Missing or invalid JWT, missing permission, or no authenticated actor/gate context. |
+| `404` | `EntryRequestNotFound` for missing requests or mismatched entry ownership or gate, `PricingSchema.NotFound`, `Subscriber.Card.NotFound`. |
+| `409` | `EntryClientRequestConflict`, `EntryAttemptInProgress`, `EntryResourceReserved`, `EntryControllerChanged`, `EntryCaptureUnavailable`, `EntrySubscriberIdentityMismatch`, `GateOperationPending`, `EntryNotAuthorized`. |
+| `422` | `Validation.EntryClientRequestIdRequired`, `EntryAttemptRequestIdRequired`, `EntryInvalidImage`, `ScannerPhoto.RequiredForScannerGate`, `VehicleNumber.RequiredForLPR`, `Configuration.PricingSchema.Missing`, `EnterPriceSchema.InvalidForEnterTicket` or expired subscriber eligibility. |
+| `503` | `Database.Unavailable`. Replay with the same request identity after service recovers. |
+
+Terminal operation reason codes include `GateExecutionFailed`, `GateBusy`, `GateRejected`, `GateDispatchTimeout`, `GateAckTimeout`, `GateDeliveryUnknown` and `EntryControllerChanged`. Render `reasonMessage` or localized Problem Details messages for the selected language. The new issuance flow never calls `Gate/open` from the client. The existing Entry call remains available for pre-upgrade pending tickets. Manual gate opening is a separate operator action. `GateOperationStatusChanged` adds `entryRequestId` and leaves `ticketId` null for new entry attempts until completion. `TicketAdded` includes `entryRequestId` and the automatic indicator.
+
+Financial responses expose `pendingEntryPayments`; the supervisor collections report also exposes `settledPendingEntryPayments` and their totals while issuance is unresolved. The uncollected entrance response includes `totalPaymentCount` and `totalUncollectedAmount`, which include pending payments. Collection line details for payments settled before issuance use `source: "PendingEntryPayment"` and an empty `ticketUniqueCode`. The source ID is a financial reference and cannot be used to admit or exit a vehicle.
+
 ## Pricing categories
 
 Pricing DTOs return the numeric field `pricingSchemeType`. The values are `1` Entrance, `2` Subscription and `3` Exit. The independent configuration field `priceType` still uses `0` for Entrance collection and `1` for Exit collection.
@@ -185,6 +255,6 @@ A successful first renewal returns these fields.
 
 - `POST /api/lpr-signalr/vehicle-detected` keeps its existing input and response. The `lprVehicleDetected` event on `/hubs/lpr` still contains `gateId` and `vehicleNumber`, including for exit gates and non-subscribers. If LPR persistence fails, the API logs the degraded capture and still notifies when possible. With B2 enabled, eligible detections with the registered payload `lprIp` wait for the bounded Lock outcome before notification. Gate lookup and Lock eligibility work the same way for direct and relayed requests. An unregistered `lprIp` still returns HTTP 404 with `LPR_IP_NOT_FOUND`.
 - Existing endpoint authorization and request contracts remain in effect. The public `POST /api/Gate/open` still accepts the existing public operation choices. Gate operation responses and history can now include the string `LockCardButton` for a ticketless internal action. Persisted operation values are Entry 1, Exit 2, Manual 3, and LockCardButton 4. `commandId` remains a decimal string.
-- Automatic visitor commands use existing Entry status and currently authorized gate history. Their responses and gate-scoped `GateOperationStatusChanged` events include `isAutomaticVisitorEntry: true`. An automatic ticket's gate-scoped `TicketAdded` has `isAutomatic: true`, the existing ticket identity, and its initial data. Manual issuance and its existing dashboard event still use their established contract.
+- Automatic visitor commands and gate-scoped `GateOperationStatusChanged` events include `isAutomaticVisitorEntry: true` and the entry request ID. An issued ticket's gate-scoped `TicketAdded` includes its ticket identity, initial data and the automatic indicator.
 - The backend issues a normal unpaid visitor ticket under Exit Pricing, with the hardware UID, actor, entrance gate, original receipt's Cairo business date, and the latest capture at or before receipt from that gate and controller. If the latest capture was already claimed, the ticket uses only the card. The optional `LprCapture:MaxMatchingAgeSeconds` is disabled by default. Infrequent camera reads can leave a stale latest plate. Independent cashier and hardware visits may create two tickets where existing rules permit it.
-- Under Entrance Pricing or when required scanner data, a valid actor, or an eligible controller is unavailable, the event is stored and acknowledged and issuance is rejected. A storage ACK and ticket creation carry no entry confirmation. Only correlated B1 success completes a pending ticket. Terminal failures preserve the ticket and release the controller without automatic retransmission.
+- Under Entrance Pricing or when required scanner data, a valid actor, or an eligible controller is unavailable, the event is stored and acknowledged and issuance is rejected. Only correlated B1 success authorizes ticket creation. Terminal failures preserve the event and release the controller without automatic retransmission.

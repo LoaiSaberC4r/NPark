@@ -768,4 +768,16 @@
   <data name="PricingScheme.Update.Failed" xml:space="preserve">
     <value>The pricing scheme could not be saved.</value>
   </data>
+  <data name="ParkingWorkflow_EntryClientRequestIdRequired" xml:space="preserve"><value>A non-empty client request ID is required.</value></data>
+  <data name="ParkingWorkflow_EntryAttemptRequestIdRequired" xml:space="preserve"><value>A non-empty attempt request ID is required.</value></data>
+  <data name="ParkingWorkflow_EntryActorRequired" xml:space="preserve"><value>Select an entrance gate and sign in to request entry.</value></data>
+  <data name="ParkingWorkflow_EntryRequestNotFound" xml:space="preserve"><value>Entry request not found.</value></data>
+  <data name="ParkingWorkflow_EntryClientRequestConflict" xml:space="preserve"><value>This client request ID was already used for a different entry submission.</value></data>
+  <data name="ParkingWorkflow_EntryAttemptInProgress" xml:space="preserve"><value>An entry attempt is already in progress.</value></data>
+  <data name="ParkingWorkflow_EntryControllerChanged" xml:space="preserve"><value>The authorized entrance controller no longer matches the registered gate.</value></data>
+  <data name="ParkingWorkflow_EntryResourceReserved" xml:space="preserve"><value>The subscriber, card or plate capture is reserved by another entry request.</value></data>
+  <data name="ParkingWorkflow_EntryCaptureUnavailable" xml:space="preserve"><value>The original plate capture is unavailable for this entry attempt.</value></data>
+  <data name="ParkingWorkflow_EntrySubscriberIdentityMismatch" xml:space="preserve"><value>The subscriber card and vehicle do not identify the same eligible membership.</value></data>
+  <data name="ParkingWorkflow_EntryInvalidImage" xml:space="preserve"><value>Upload a valid image for each ticket attachment and scanner photo.</value></data>
+  <data name="ParkingWorkflow_VisitorCardAlreadyInUse" xml:space="preserve"><value>This card is already assigned to an active ticket.</value></data>
 </root>

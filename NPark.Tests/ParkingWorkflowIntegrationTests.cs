@@ -341,23 +341,22 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             otherSupervisor = additionalSupervisor.Id;
         }
 
-        var issued = await fixture.SendAsync(new AddTicketCommand { VehicleNumber = "NP TEST 2" },
+        var issued = await fixture.SendAsync(new AddTicketCommand { ClientRequestId = Guid.NewGuid(), VehicleNumber = "NP TEST 2" },
             seeded.EntryGate, seeded.EntryCashier, "EntranceCashier");
         issued.ThrowIfFailed();
-        ticketId = issued.Value.TicketId;
-        Assert.Equal("Pending", issued.Value.EntryConfirmationStatus);
-        Assert.Equal(businessDate, issued.Value.ValidExitDate);
-        Assert.NotEmpty(issued.Value.QrCode);
-
-        var refused = await fixture.SendAsync(new ExitTicketCommand { TicketId = ticketId },
-            seeded.ExitGate, seeded.ExitCashier, "ExitCashier");
-        Assert.Contains(refused.Errors, e => e.Code == "EntryNotConfirmed");
-        var entry = await fixture.SendAsync(new OpenGateCommand
-            { ControllerId = "54320", TicketId = ticketId, OperationType = "Entry" },
-            seeded.EntryGate, seeded.EntryCashier, "EntranceCashier");
-        entry.ThrowIfFailed();
+        Assert.Null(issued.Value.TicketId);
+        Assert.Null(issued.Value.QrCode);
+        await using (var before = fixture.OpenDb())
+            Assert.False(await before.Set<Ticket>().AnyAsync(x => x.VehicleNumber == "NP TEST 2"));
         await CompleteGateAsync(simulator, await frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(12)));
-        await fixture.WaitForStatusAsync(entry.Value.OperationId, GateOperationStatus.Completed);
+        await fixture.WaitForStatusAsync(issued.Value.OperationId, GateOperationStatus.Completed);
+        var entered = await fixture.SendAsync(new GetEntryRequest(issued.Value.EntryRequestId),
+            seeded.EntryGate, seeded.EntryCashier, "EntranceCashier");
+        entered.ThrowIfFailed();
+        ticketId = entered.Value.TicketId!.Value;
+        Assert.Equal("Confirmed", entered.Value.EntryConfirmationStatus);
+        Assert.Equal(businessDate, entered.Value.ValidExitDate);
+        Assert.NotEmpty(entered.Value.QrCode!);
         time.Advance(TimeSpan.FromMinutes(1));
 
         var unquoted = await fixture.SendAsync(new ColletByCachierCommand { TicketId = ticketId },
@@ -727,7 +726,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         public Task NotifyTicketAddedAsync(TicketAddedNotification payload)
         {
             Added.Enqueue(payload);
-            return Task.CompletedTask;
+            return fail ? Task.FromException(new InvalidOperationException("Injected TicketAdded notification failure")) : Task.CompletedTask;
         }
         public Task NotifyTicketExitedAsync(TicketExitedNotification payload)
         {
