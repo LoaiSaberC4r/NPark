@@ -17,6 +17,7 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Query.G
         public bool DateTimeFlag { get; set; }
         public bool TicketIdFlag { get; set; }
         public bool FeesFlag { get; set; }
+        // Deprecated fields retained for existing clients.
         public Guid? PricingSchemaId { get; set; }
         public string PricingSchemaName { get; set; } = string.Empty;
         public List<GateInfo> EntryGates { get; set; } = new();

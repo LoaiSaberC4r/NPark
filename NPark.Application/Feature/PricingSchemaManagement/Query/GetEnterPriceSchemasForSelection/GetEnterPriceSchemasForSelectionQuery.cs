@@ -1,4 +1,6 @@
-﻿using BuildingBlock.Application.Abstraction;
+﻿using NPark.Domain.Enums;
+
+using BuildingBlock.Application.Abstraction;
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetEnterPriceSchemasForSelection
 {
@@ -7,6 +9,7 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetEnterPriceS
 
     public sealed record GetEnterPriceSchemasForSelectionResponse
     {
+        public PricingSchemeType PricingSchemeType { get; init; }
         public Guid Id { get; init; }
         public string Name { get; init; } = string.Empty;
         public decimal Salary { get; init; }

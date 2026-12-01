@@ -4,6 +4,7 @@ using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.PricingSchemaManagement;
 using NPark.Application.Services;
 using NPark.Application.Specifications.OrderPriceSchemaSpecification;
 using NPark.Application.Specifications.ParkingSystemConfigurationSpec;
@@ -26,7 +27,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalary
             if (ticket.EndDate.HasValue)
                 return Result<CalculateSalaryCommandResponse>.Fail(TicketExitEligibilityService.AsError("TicketAlreadyExited"));
 
-            if (!ticket.IsCashierCollected)
+            if (!ticket.IsSubscriber && !ticket.IsCashierCollected)
             {
                 if (await TicketExitEligibilityService.FindReservationAsync(db, ticket.Id, ct) is { })
                     return Result<CalculateSalaryCommandResponse>.Fail(TicketExitEligibilityService.AsError("GateOperationPending"));
@@ -38,13 +39,23 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalary
                         new Error("Configuration.NotFound", ErrorMessage.Configuration_NotFound, ErrorType.NotFound));
                 if ((ticket.PricingModeSnapshot ?? configuration.PriceType) == PriceType.Exit)
                 {
+                    var order = await schemas.ListWithSpecAsync(new OrderPriceSchemaSpec(), ct);
+                    if (order.Any(item => item.Count <= 0 || item.PricingScheme?.CanPriceExit() != true)
+                        || order.Select(item => item.Count).Distinct().Count() != order.Count)
+                    {
+                        logger.LogWarning("The configured exit pricing order contains invalid tiers.");
+                        return Result<CalculateSalaryCommandResponse>.Fail(new Error("PricingScheme.Exit.InvalidConfiguration",
+                            PricingSchemeRules.Message("PricingScheme.Exit.InvalidConfiguration"), ErrorType.Conflict));
+                    }
+
                     var duration = clock.LocalNow - ticket.StartDate;
-                    decimal? price = IsWithinGracePeriod(duration, configuration.GracePeriod) ? 0 :
-                        await CalculateTotalSalaryAsync(duration, ct);
-                    if (price is null)
+                    if (duration <= TimeSpan.Zero || IsWithinGracePeriod(duration, configuration.GracePeriod))
+                        ticket.SetPrice(0m);
+                    else if (order.Count == 0)
                         return Result<CalculateSalaryCommandResponse>.Fail(new Error("PricingSchema.NotConfigured",
                             ErrorMessage.PricingSchema_NotFound, ErrorType.Conflict));
-                    ticket.SetPrice(price.Value);
+                    else
+                        ticket.SetPrice(CalculateTotalSalary(duration, order));
                 }
             }
 
@@ -57,108 +68,25 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalary
                 CalculateSalaryCommandResponse.From(ticket, assessment, selection.Value.Sum(x => x.Amount)));
         }
 
-        private async Task<decimal?> CalculateTotalSalaryAsync(
-    TimeSpan duration,
-    CancellationToken cancellationToken)
+        private static decimal CalculateTotalSalary(TimeSpan remaining, IReadOnlyList<OrderPricingSchema> order)
         {
-            if (duration <= TimeSpan.Zero)
-            {
-                return 0m;
-            }
-
-            var orderPricingSchemas = await schemas
-                .ListWithSpecAsync(new OrderPriceSchemaSpec(), cancellationToken);
-
-            if (orderPricingSchemas is null || !orderPricingSchemas.Any())
-            {
-                logger.LogWarning("No order pricing schemas found while calculating salary.");
-                return null;
-            }
-
-            var orderedSchemas = orderPricingSchemas
-                .Where(o => o?.PricingScheme?.TotalHours is not null &&
-                            o.PricingScheme.TotalHours > 0)
-                .OrderBy(o => o.Count) // ترتيب الشرائح
-                .ToList();
-
-            if (!orderedSchemas.Any())
-            {
-                logger.LogWarning("No valid pricing schemas (with TotalHours > 0) found.");
-                return null;
-            }
-
             decimal totalSalary = 0m;
-            var remaining = duration;
-
-            // لو فيه شريحة واحدة بس → نكرر نفس الشريحة لحد ما الـ duration يخلص
-            if (orderedSchemas.Count == 1)
+            for (var i = 0; i < order.Count - 1 && remaining > TimeSpan.Zero; i++)
             {
-                var single = orderedSchemas[0];
-                var hours = single.PricingScheme.TotalHours!.Value;
-                var salary = single.PricingScheme.Salary;
-
-                if (hours <= 0)
-                {
-                    logger.LogWarning("Single pricing schema has non-positive TotalHours.");
-                    return 0m;
-                }
-
-                var slotsCount = (int)Math.Ceiling(remaining.TotalHours / hours);
-                totalSalary += slotsCount * salary;
-
-                return totalSalary;
+                var scheme = order[i].PricingScheme;
+                remaining -= TimeSpan.FromHours(scheme.TotalHours!.Value);
+                totalSalary += scheme.Salary;
             }
 
-            // 1) نطبق كل الشرائح ما عدا آخر شريحة مرة واحدة بالترتيب
-            for (var i = 0; i < orderedSchemas.Count - 1 && remaining > TimeSpan.Zero; i++)
-            {
-                var schema = orderedSchemas[i];
-
-                var hours = schema.PricingScheme.TotalHours!.Value;
-                var salary = schema.PricingScheme.Salary;
-
-                var slot = TimeSpan.FromHours(hours);
-
-                remaining -= slot;
-                totalSalary += salary;
-            }
-
-            // لو غطينا المدة كلها في الشرائح الأولى → خلاص
             if (remaining <= TimeSpan.Zero)
-            {
                 return totalSalary;
-            }
 
-            // 2) آخر شريحة: تتكرر لحد ما الـ remaining يخلص
-            var lastSchema = orderedSchemas[^1];
-            var lastHours = lastSchema.PricingScheme.TotalHours!.Value;
-            var lastSalary = lastSchema.PricingScheme.Salary;
-
-            if (lastHours <= 0)
-            {
-                logger.LogWarning("Last pricing schema has non-positive TotalHours.");
-                return totalSalary;
-            }
-
-            var remainingHours = remaining.TotalHours;
-
-            // عدد مرات تكرار آخر شريحة
-            var lastSlotsCount = (int)Math.Ceiling(remainingHours / lastHours);
-
-            totalSalary += lastSlotsCount * lastSalary;
-
-            return totalSalary;
+            var final = order[^1].PricingScheme;
+            var finalSlots = (int)Math.Ceiling(remaining.TotalHours / final.TotalHours!.Value);
+            return totalSalary + finalSlots * final.Salary;
         }
 
-        private static bool IsWithinGracePeriod(TimeSpan duration, TimeSpan? gracePeriod)
-        {
-            // لو مفيش GracePeriod اعتبره مفيش إعفاء
-            if (gracePeriod is null) return false;
-
-            // لو StartDate في المستقبل لأي سبب، متحسبش فلوس
-            if (duration <= TimeSpan.Zero) return true;
-
-            return duration <= gracePeriod.Value;
-        }
+        private static bool IsWithinGracePeriod(TimeSpan duration, TimeSpan? gracePeriod) =>
+            gracePeriod is { } grace && duration <= grace;
     }
 }

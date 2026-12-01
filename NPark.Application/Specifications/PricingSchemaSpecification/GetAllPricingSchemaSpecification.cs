@@ -12,17 +12,23 @@ namespace NPark.Application.Specifications.PricingSchemaSpecification
             {
                 AddCriteria(x => x.Name.Contains(request.SearchText));
             }
+            if (request.PricingSchemeType is { } type)
+                AddCriteria(x => x.Type == type);
+
             ApplyPaging(request.PageNumber, request.PageSize);
             if (request.OrderSort == BuildingBlock.Domain.Enums.OrderSort.Newest)
             {
                 AddOrderByDescending(x => x.CreatedOnUtc);
+                AddOrderByDescending(x => x.Id);
             }
             else
             {
                 AddOrderBy(x => x.CreatedOnUtc);
+                AddOrderBy(x => x.Id);
             }
             Select(x => new GetAllPricingSchemaQueryResponse
             {
+                PricingSchemeType = x.Type,
                 Id = x.Id,
                 Name = x.Name,
                 DurationType = x.DurationType,

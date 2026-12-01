@@ -1,5 +1,6 @@
 ﻿using BuildingBlock.Domain.Specification;
 using NPark.Domain.Entities;
+using NPark.Domain.Enums;
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetEnterPriceSchemasForSelection
 {
@@ -8,10 +9,11 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetEnterPriceS
     {
         public GetEnterPriceSchemasForSelectionSpec()
         {
-            AddCriteria(x => x.IsEnterPriceSchema);
+            AddCriteria(x => x.Type == PricingSchemeType.Entrance);
 
             Select(x => new GetEnterPriceSchemasForSelectionResponse
             {
+                PricingSchemeType = x.Type,
                 Id = x.Id,
                 Name = x.Name,
                 Salary = x.Salary

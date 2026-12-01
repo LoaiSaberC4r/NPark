@@ -737,4 +737,37 @@
   <data name="ParkingWorkflow_Sanction.InvalidAmount" xml:space="preserve">
     <value>إحدى الغرامات المختارة لها مبلغ غير صالح.</value>
   </data>
+  <data name="PricingScheme.Type.Invalid" xml:space="preserve">
+    <value>اختر فئة تسعير مدعومة لهذه العملية.</value>
+  </data>
+  <data name="PricingScheme.Type.Mismatch" xml:space="preserve">
+    <value>تتعارض حقول التسعير القديمة مع فئة التسعير.</value>
+  </data>
+  <data name="PricingScheme.Type.Immutable" xml:space="preserve">
+    <value>لا يمكن تغيير فئة التسعير. أنشئ تعريفة جديدة للفئة الأخرى.</value>
+  </data>
+  <data name="PricingScheme.Fields.Invalid" xml:space="preserve">
+    <value>أدخل مدة وأوقات صالحة لفئة التسعير.</value>
+  </data>
+  <data name="PricingScheme.Subscription.Required" xml:space="preserve">
+    <value>اختر تعريفة اشتراك صالحة.</value>
+  </data>
+  <data name="PricingScheme.Exit.Required" xml:space="preserve">
+    <value>اختر تعريفة خروج بالساعة لكل ترتيب.</value>
+  </data>
+  <data name="PricingScheme.Exit.InvalidConfiguration" xml:space="preserve">
+    <value>ترتيب تعريفة الخروج يحتوي على شرائح غير صالحة.</value>
+  </data>
+  <data name="PricingScheme.Exit.OrderBusy" xml:space="preserve">
+    <value>هناك عملية أخرى تقوم بتحديث ترتيب تعريفة الخروج. أعد المحاولة.</value>
+  </data>
+  <data name="PricingScheme.Exit.DuplicatePosition" xml:space="preserve">
+    <value>يجب ألا تتكرر مواقع ترتيب تعريفة الخروج.</value>
+  </data>
+  <data name="PricingScheme.Exit.OrderSaveFailed" xml:space="preserve">
+    <value>تعذر حفظ ترتيب تعريفة الخروج.</value>
+  </data>
+  <data name="PricingScheme.Update.Failed" xml:space="preserve">
+    <value>تعذر حفظ التعريفة.</value>
+  </data>
 </root>

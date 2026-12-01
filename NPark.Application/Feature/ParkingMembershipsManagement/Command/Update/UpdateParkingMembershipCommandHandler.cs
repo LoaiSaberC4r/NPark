@@ -5,10 +5,10 @@ using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.PricingSchemaManagement;
 using NPark.Application.Shared.Dto;
 using NPark.Application.Specifications.ParkingMembershipSpecification;
 using NPark.Domain.Entities;
-using NPark.Domain.Enums;
 using NPark.Domain.FileNames;
 using NPark.Domain.Resource;
 
@@ -65,6 +65,9 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
                         Type: ErrorType.NotFound));
                 }
 
+                if (!pricing.IsSubscriptionPlan())
+                    return Result.Fail(PricingSchemeRules.SubscriptionRequired());
+
                 // 3) Uniqueness checks (exclude same record)
                 var phoneExists = await _parkingRepo.IsExistAsync(
                     x => x.Phone == request.Phone && x.Id != request.Id, ct);
@@ -90,7 +93,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
 
                 // 4) Calculate end date (renew from NOW)
                 var now = DateTime.UtcNow;
-                var endDate = CalculateEndDate(now, pricing);
+                var endDate = pricing.CalculateSubscriptionEndDate(now);
 
                 // 5) Update fields
                 membership.UpdateName(request.Name);
@@ -98,7 +101,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
                 membership.UpdateNationalId(request.NationalId);
                 membership.UpdateVehicleNumber(request.VehicleNumber);
                 membership.UpdateCardNumber(request.CardNumber);
-                membership.UpdatePricingSchemeId(request.PricingSchemeId);
+                membership.AssignPricingScheme(pricing);
                 membership.UpdateEndDate(endDate);
 
                 // 6) Remove attachments
@@ -149,17 +152,6 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
                     Message: "حدث خطأ غير متوقع أثناء تعديل الاشتراك (Unexpected error while updating membership).",
                     Type: ErrorType.Infrastructure));
             }
-        }
-
-        private static DateTime CalculateEndDate(DateTime nowUtc, PricingScheme pricing)
-        {
-            return pricing.DurationType switch
-            {
-                DurationType.Days => nowUtc.AddDays(pricing.TotalDays ?? 0),
-                DurationType.Hours => nowUtc.AddHours(pricing.TotalHours ?? 0),
-                DurationType.Years => nowUtc.AddYears(1),
-                _ => nowUtc
-            };
         }
 
         private async Task SafeAuditAsync(ParkingMemberships membership, PricingScheme pricing, CancellationToken ct)

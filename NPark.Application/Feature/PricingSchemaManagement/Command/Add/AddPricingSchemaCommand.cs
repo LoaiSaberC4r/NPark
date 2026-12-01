@@ -10,8 +10,13 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.Add
         public TimeSpan? StartTime { get; init; }
         public TimeSpan? EndTime { get; init; }
         public decimal Price { get; init; }
-        public bool IsRepeated { get; init; }
+        public PricingSchemeType? PricingSchemeType { get; init; }
+        public bool? IsEnterPriceSchema { get; init; }
+        public bool? IsRepeated { get; init; }
         public int? TotalDays { get; init; }
         public int? TotalHours { get; init; }
+
+        internal PricingSchemeType ResolveType() => PricingSchemeType
+            ?? (IsRepeated == true ? Domain.Enums.PricingSchemeType.Exit : Domain.Enums.PricingSchemeType.Subscription);
     }
 }

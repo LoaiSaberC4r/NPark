@@ -34,7 +34,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var sanction = Sanction.Create("Any available sanction", "", 15);
         await using (var db = fixture.OpenDb())
         {
-            var scheme = PricingScheme.CreateEnterPriceSchema("Test subscription", 20);
+            var scheme = PricingScheme.CreateSubscription("Test subscription", DurationType.Days, null, null, 20, 30, null);
             var unpaid = Ticket.Create(data.StartDate, 20, data.EntryGate, data.EntryCashier, oldDate, PriceType.Enter);
             unpaid.ConfirmEntry(fixture.Clock.UtcNow.AddDays(-1));
             unpaid.SetVehicleNumber("TEST UNPAID");
@@ -46,7 +46,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             db.AddRange(scheme, unpaid, future, sanction);
             await db.SaveChangesAsync();
             db.Add(ParkingMemberships.Create("Test member", "123456", "subscriber-1", "TEST MEMBER",
-                "test-card-1", scheme.Id, data.StartDate.AddDays(-1), data.StartDate.AddDays(10)));
+                "test-card-1", scheme, data.StartDate.AddDays(-1), data.StartDate.AddDays(10)));
             await db.SaveChangesAsync();
         }
 

@@ -9,6 +9,7 @@ namespace NPark.Application.Specifications.OrderPriceSchemaSpecification
         {
             Include(x => x.PricingScheme);
             AddOrderBy(x => x.Count);
+            UseNoTracking();
         }
     }
 }

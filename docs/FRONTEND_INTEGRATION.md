@@ -1,5 +1,16 @@
 # Angular integration
 
+## Pricing separation handoff
+
+1. Remove the tariff selector, its required validator, and the lookup call from Admin Parking Configuration. The existing Admin Configuration and registration services both call `GetWithoudPagination`. Continue that call from registration and membership editing for subscription options. Preserve the independent parking `priceType`, grace, gates, capacity, printer and camera inputs.
+2. Display the category in the pricing admin list. Send numeric `pricingSchemeType` with `GetAll` before pagination. Use `totalItems` from the filtered response. Reset to page 1 when the category changes.
+3. Route Entrance creation to `create-enter-pricing-schema` with `name` and `salary`. Route Subscription and Exit creation to `Add` using the numeric category and matching fields. Subscription uses Hours, Days or one calendar year, with a same-day window. Exit uses only a positive hourly duration. For edits, select the form from the stored category, show it as read-only, and use a new pricing scheme when another category is needed.
+4. Use `enter-price-schema-for-selection` for the cashier's per-ticket Entrance choice. For an ordinary visitor in Entrance mode, send the selected `pricingSchemaId` on the ticket. In Exit mode, issue the ordinary visitor ticket with a zero initial unpaid amount. Keep subscriber entry independent of the tariff selector in both modes. Keep the existing sanction and overnight payment flow.
+5. Use `GetRepeated` for Exit Order selection. Send positive distinct positions to `AddOrder`. If a concurrent save returns `409`, refresh `GetOrder` before retrying. Surface invalid tariff or configuration errors to the operator. Keep the most recently loaded order visible if a replacement fails.
+6. Read `pricingSchemeType` in creation, selection, order and administrative response models. Remove independent editing of `isEnterPriceSchema` and `isRepeated`. Existing Angular general-pricing payloads map by their repeated flag when they omit the new category. The old repeated toggle can now cause an edit to fail when it would change category. Ensure the dedicated Entrance create call carries an authenticated token with the `Create` permission.
+
+Frontend acceptance should cover both configuration pricing modes without the global field, all three category-specific create/edit forms, attempts to convert an existing tariff, filtered admin pagination, category-specific option sources, attempted submission of an incompatible ID, preserved exit ordering after a failed save, and zero-base subscriber tickets with applicable sanctions collected independently. Check `400` model-binding handling, `401`/ `403` access denial, `404` missing IDs, `409` exit conflicts, and `422` validation. See the request examples and error codes in the [pricing API contract](API_CONTRACT_CHANGES.md#pricing-categories).
+
 Reference checkout reviewed locally at `1bc959325350a05054a80c4924e26e8d6a277009`. The Angular project sits outside the backend workspace. This handoff is required before release.
 
 ## Shared contracts

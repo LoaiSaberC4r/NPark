@@ -8,7 +8,6 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
         public ParkingMembershipByIdForUpdateSpec(Guid id)
         {
             AddCriteria(x => x.Id == id);
-            Include(x => x.PricingScheme);
             Include(x => x.Attachments);
         }
     }

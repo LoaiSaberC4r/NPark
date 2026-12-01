@@ -235,14 +235,14 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
 
             if (configuration.PriceType == PriceType.Enter)
             {
-                if (request.PricingSchemaId is null)
+                if (request.PricingSchemaId is null || request.PricingSchemaId == Guid.Empty)
                 {
-                    _logger.LogWarning("Configuration has PriceType=Enter but no PricingSchemaId.");
+                    _logger.LogWarning("An entrance visitor ticket was requested without a pricing scheme.");
 
                     return Result<AddTicketCommandResponse>.Fail(
                         new Error(
                             Code: "Configuration.PricingSchema.Missing",
-                            Message: ErrorMessage.PricingSchemaNotConfiguredForEnterPriceType,
+                            Message: ErrorMessage.PricingSchemeId,
                             Type: ErrorType.Validation));
                 }
 
@@ -261,7 +261,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
                             Message: ErrorMessage.PricingSchema_NotFound,
                             Type: ErrorType.NotFound));
                 }
-                if (!pricingScheme.IsEnterPriceSchema)
+                if (pricingScheme.Type != PricingSchemeType.Entrance)
                 {
                     _logger.LogWarning(
                         "Invalid pricing scheme for enter ticket. PricingSchemaId={PricingSchemaId}",

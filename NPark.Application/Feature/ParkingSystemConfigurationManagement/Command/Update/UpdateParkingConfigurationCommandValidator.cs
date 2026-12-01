@@ -1,7 +1,4 @@
-﻿using BuildingBlock.Application.Repositories;
-using FluentValidation;
-using NPark.Domain.Entities;
-using NPark.Domain.Enums;
+﻿using FluentValidation;
 using NPark.Domain.Resource;
 using System.Net;
 
@@ -12,14 +9,8 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
     {
         private const int PrinterNameMaxLength = 250;
 
-        private readonly IGenericRepository<PricingScheme> _pricingSchemeRepository;
-
-        public UpdateParkingConfigurationCommandValidator(
-            IGenericRepository<PricingScheme> pricingSchemeRepository)
+        public UpdateParkingConfigurationCommandValidator()
         {
-            _pricingSchemeRepository = pricingSchemeRepository
-                ?? throw new ArgumentNullException(nameof(pricingSchemeRepository));
-
             RuleFor(x => x.EntryGatesCount)
                 .GreaterThanOrEqualTo(1)
                 .WithMessage(ErrorMessage.Invalid_EntryGatesCount);
@@ -44,19 +35,6 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
                 .GreaterThan(0)
                 .When(x => x.AllowedParkingSlots.HasValue)
                 .WithMessage(ErrorMessage.Invalid_AllowedParkingSlots);
-
-            When(x => x.PriceType == PriceType.Enter, () =>
-            {
-                RuleFor(x => x.PricingSchemaId)
-                    .Cascade(CascadeMode.Stop)
-                    .NotNull()
-                    .NotEqual(Guid.Empty)
-                    .WithMessage(ErrorMessage.PricingSchemaId_RequiredWhenEnter)
-                    .MustAsync(async (id, token) =>
-                        id.HasValue &&
-                        await _pricingSchemeRepository.IsExistAsync(p => p.Id == id.Value, token))
-                    .WithMessage(ErrorMessage.PricingSchema_NotFound);
-            });
 
             RuleFor(x => x.EntryGatesCount)
                 .Equal(x => x.EntryGates.Count)

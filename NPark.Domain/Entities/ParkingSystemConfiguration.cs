@@ -39,7 +39,6 @@ namespace NPark.Domain.Entities
             bool dateTimeFlag,
             bool ticketIdFlag,
             bool feesFlag,
-            Guid? pricingSchemaId,
             TimeSpan? gracePeriod)
         {
             return new ParkingSystemConfiguration
@@ -53,8 +52,7 @@ namespace NPark.Domain.Entities
                 DateTimeFlag = dateTimeFlag,
                 TicketIdFlag = ticketIdFlag,
                 FeesFlag = feesFlag,
-                GracePeriod = gracePeriod,
-                PricingSchemaId = pricingSchemaId
+                GracePeriod = gracePeriod
             };
         }
 
@@ -68,7 +66,6 @@ namespace NPark.Domain.Entities
             bool dateTimeFlag,
             bool ticketIdFlag,
             bool feesFlag,
-            Guid? pricingSchemaId,
             TimeSpan? gracePeriod)
         {
             EntryGatesCount = entryGatesCount;
@@ -81,7 +78,8 @@ namespace NPark.Domain.Entities
             TicketIdFlag = ticketIdFlag;
             FeesFlag = feesFlag;
             GracePeriod = gracePeriod;
-            PricingSchemaId = pricingSchemaId;
+            PricingSchemaId = null;
+            PricingScheme = null;
         }
 
         public void AddParkingGate(ParkingGate parkingGate)

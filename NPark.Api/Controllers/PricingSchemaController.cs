@@ -88,6 +88,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("Create")]
         [HttpPost("create-enter-pricing-schema")]
         public async Task<IActionResult> CreateEnterPricingSchema(
            [FromBody] CreateEnterPriceSchemaRequest request,

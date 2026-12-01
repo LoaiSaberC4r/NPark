@@ -365,9 +365,15 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Count")
+                        .IsUnique();
+
                     b.HasIndex("PricingSchemaId");
 
-                    b.ToTable("OrderPricingSchemas", (string)null);
+                    b.ToTable("OrderPricingSchemas", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_OrderPricingSchemas_PositivePosition", "[Count] > 0");
+                        });
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.OvernightPenaltyCoverage", b =>
@@ -786,13 +792,24 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<int?>("TotalHours")
                         .HasColumnType("int");
 
+                    b.Property<int>("Type")
+                        .HasColumnType("int")
+                        .HasColumnName("PricingSchemeType");
+
                     b.HasKey("Id");
 
                     b.HasIndex("IsEnterPriceSchema");
 
                     b.HasIndex("IsRepeated");
 
-                    b.ToTable("PricingSchemes", (string)null);
+                    b.HasIndex("Type");
+
+                    b.ToTable("PricingSchemes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PricingSchemes_CategoryFields", "([PricingSchemeType] = 1 AND [IsEnterPriceSchema] = 1 AND [IsRepeated] = 0\r\n    AND [Salary] > 0 AND [DurationType] = 1 AND [TotalDays] IS NOT NULL AND [TotalDays] = 1\r\n    AND [TotalHours] IS NULL AND [StartTime] IS NULL AND [EndTime] IS NULL)\r\nOR ([PricingSchemeType] = 2 AND [IsEnterPriceSchema] = 0 AND [IsRepeated] = 0 AND [Salary] >= 0\r\n    AND (([DurationType] = 1 AND [TotalDays] IS NOT NULL AND [TotalDays] > 0 AND [TotalHours] IS NULL)\r\n      OR ([DurationType] = 2 AND [TotalHours] IS NOT NULL AND [TotalHours] > 0 AND [TotalDays] IS NULL)\r\n      OR ([DurationType] = 3 AND ([TotalDays] IS NULL OR [TotalDays] > 0) AND [TotalHours] IS NULL))\r\n    AND (([StartTime] IS NULL AND [EndTime] IS NULL)\r\n      OR ([StartTime] IS NOT NULL AND [EndTime] IS NOT NULL AND [EndTime] > [StartTime])))\r\nOR ([PricingSchemeType] = 3 AND [IsEnterPriceSchema] = 0 AND [IsRepeated] = 1\r\n    AND [Salary] >= 0 AND [DurationType] = 2 AND [TotalHours] IS NOT NULL AND [TotalHours] > 0\r\n    AND [TotalDays] IS NULL AND [StartTime] IS NULL AND [EndTime] IS NULL)");
+
+                            t.HasCheckConstraint("CK_PricingSchemes_Type", "[PricingSchemeType] IN (1, 2, 3)");
+                        });
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.Role", b =>

@@ -1,52 +1,38 @@
 ﻿using BuildingBlock.Application.Repositories;
 using FluentValidation;
+using FluentValidation.Results;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
-namespace NPark.Application.Feature.PricingSchemaManagement.Command.Add
+namespace NPark.Application.Feature.PricingSchemaManagement.Command.Add;
+
+public sealed class AddPricingSchemaCommandValidation : AbstractValidator<AddPricingSchemaCommand>
 {
-    public class AddPricingSchemaCommandValidation : AbstractValidator<AddPricingSchemaCommand>
+    public AddPricingSchemaCommandValidation(IGenericRepository<PricingScheme> repository)
     {
-        private IGenericRepository<PricingScheme> _repository;
+        RuleFor(x => x.Name)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty().WithMessage(ErrorMessage.IsRequired)
+            .Must(name => name.Trim().Length <= 100).WithMessage(ErrorMessage.EnterPriceSchema_Name_MaxLength)
+            .MustAsync(async (name, ct) => !await repository.IsExistAsync(p => p.Name == name.Trim(), ct))
+            .WithMessage(ErrorMessage.PricingSchemaNameExist);
 
-        public AddPricingSchemaCommandValidation(IGenericRepository<PricingScheme> repository)
+        RuleFor(x => x.PricingSchemeType).Custom((_, context) =>
         {
-            _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+            var request = context.InstanceToValidate;
+            var type = request.ResolveType();
+            if (type == PricingSchemeType.Entrance)
+            {
+                context.AddFailure(new ValidationFailure(nameof(request.PricingSchemeType),
+                    PricingSchemeRules.Message("PricingScheme.Type.Invalid")) { ErrorCode = "PricingScheme.Type.Invalid" });
+                return;
+            }
 
-            RuleFor(x => x.Name)
-                .MustAsync(async (name, token) =>
-                    !await _repository.IsExistAsync(p => p.Name == name, token))
-                .WithMessage(ErrorMessage.PricingSchemaNameExist);
-            RuleFor(x => x.DurationType).IsInEnum().WithMessage(ErrorMessage.IsRequired);
-            RuleFor(x => x.StartTime).NotEmpty().WithMessage(ErrorMessage.IsRequired).When(x => !x.IsRepeated);
-            RuleFor(x => x.EndTime).NotEmpty().WithMessage(ErrorMessage.IsRequired).When(x => !x.IsRepeated);
-            RuleFor(x => x.Price).GreaterThanOrEqualTo(0).WithMessage(ErrorMessage.InvalidPrice);
-            RuleFor(x => x.IsRepeated).NotNull().WithMessage(ErrorMessage.IsRequired);
-
-            // Ensure EndTime is not before StartTime
-            RuleFor(x => x.EndTime)
-                .GreaterThan(x => x.StartTime)
-                .WithMessage(ErrorMessage.Invalid_EndTime)
-                .When(x => !x.IsRepeated);
-
-            // Ensure IsRepeated is not true when DurationType is Days
-            RuleFor(x => x.IsRepeated)
-                .Must((command, isRepeated) => !(isRepeated && command.DurationType == DurationType.Days))
-                .WithMessage(ErrorMessage.Conflict_IsRepeated);
-
-            // Ensure TotalDays is required and greater than zero when DurationType is Days
-            RuleFor(x => x.TotalDays)
-                .NotEmpty().When(x => x.DurationType == DurationType.Days)
-                .WithMessage(ErrorMessage.TotalDay_Require)
-                .GreaterThan(0).When(x => x.DurationType == DurationType.Days)
-                .WithMessage(ErrorMessage.Invalid_TotalDays);
-            // Ensure TotalHours is required and greater than zero when DurationType is Hours
-            RuleFor(x => x.TotalHours)
-    .NotEmpty().When(x => x.DurationType == DurationType.Hours)
-    .WithMessage(ErrorMessage.TotalHour_Require)
-    .GreaterThan(0).When(x => x.DurationType == DurationType.Hours)
-    .WithMessage(ErrorMessage.Invalid_TotalHour);
-        }
+            var error = PricingSchemeRules.ValidateWrite(type, request.IsEnterPriceSchema, request.IsRepeated,
+                request.DurationType, request.TotalDays, request.TotalHours, request.StartTime, request.EndTime, request.Price);
+            if (error is not null)
+                context.AddFailure(new ValidationFailure(nameof(request.PricingSchemeType), error.Message) { ErrorCode = error.Code });
+        });
     }
 }

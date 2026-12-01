@@ -21,17 +21,22 @@ namespace NPark.Domain.Entities
         private ParkingMemberships()
         { }
 
-        public static ParkingMemberships Create(string name, string phone, string nationalId, string vehicleNumber, string cardNumber, Guid pricingSchemeId, DateTime createdAt, DateTime endDate) => new ParkingMemberships()
+        public static ParkingMemberships Create(string name, string phone, string nationalId, string vehicleNumber,
+            string cardNumber, PricingScheme pricingScheme, DateTime createdAt, DateTime endDate)
         {
-            Name = name,
-            Phone = phone,
-            NationalId = nationalId,
-            VehicleNumber = vehicleNumber,
-            CardNumber = cardNumber,
-            PricingSchemeId = pricingSchemeId,
-            CreatedAt = createdAt,
-            EndDate = endDate
-        };
+            var membership = new ParkingMemberships
+            {
+                Name = name,
+                Phone = phone,
+                NationalId = nationalId,
+                VehicleNumber = vehicleNumber,
+                CardNumber = cardNumber,
+                CreatedAt = createdAt,
+                EndDate = endDate
+            };
+            membership.AssignPricingScheme(pricingScheme);
+            return membership;
+        }
 
         public void UpdateEndDate(DateTime endDate) => EndDate = endDate;
 
@@ -52,7 +57,14 @@ namespace NPark.Domain.Entities
 
         public void UpdateCardNumber(string cardNumber) => CardNumber = cardNumber;
 
-        public void UpdatePricingSchemeId(Guid pricingSchemeId) => PricingSchemeId = pricingSchemeId;
+        public void AssignPricingScheme(PricingScheme pricingScheme)
+        {
+            if (!pricingScheme.IsSubscriptionPlan())
+                throw new ArgumentException("A valid subscription pricing scheme is required.", nameof(pricingScheme));
+
+            PricingScheme = pricingScheme;
+            PricingSchemeId = pricingScheme.Id;
+        }
 
         public void UpdateName(string name) => Name = name;
 

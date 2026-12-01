@@ -331,12 +331,12 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         {
             var configuration = await seedDb.Set<ParkingSystemConfiguration>().SingleAsync();
             configuration.Update(1, 1, 100, PriceType.Exit, VehiclePassengerData.ScannerId,
-                PrintType.QrCode, true, true, true, null, null);
-            var scheme = PricingScheme.Create("Test exit hourly", DurationType.Hours, null, null, true, 20, null, 1);
+                PrintType.QrCode, true, true, true, null);
+            var scheme = PricingScheme.CreateExit("Test exit hourly", 20, 1);
             var additionalSupervisor = Fixture.NewUser("test-supervisor-2", SystemRoles.SupervisorRoleId);
             seedDb.AddRange(scheme, additionalSupervisor);
             await seedDb.SaveChangesAsync();
-            seedDb.Add(OrderPricingSchema.Create(scheme.Id, 1));
+            seedDb.Add(OrderPricingSchema.Create(scheme, 1));
             await seedDb.SaveChangesAsync();
             otherSupervisor = additionalSupervisor.Id;
         }
@@ -627,7 +627,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         {
             await using var db = OpenDb();
             var configuration = ParkingSystemConfiguration.Create(1, 1, 100, PriceType.Enter,
-                VehiclePassengerData.ScannerId, PrintType.QrCode, true, true, true, null, null);
+                VehiclePassengerData.ScannerId, PrintType.QrCode, true, true, true, null);
             db.Add(configuration);
             await db.SaveChangesAsync();
             var entry = ParkingGate.Create(1, GateType.Entrance, configuration.Id, controlIp: "54320");

@@ -2,6 +2,7 @@
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using BuildingBlock.Domain.SharedDto;
+using Microsoft.EntityFrameworkCore;
 using NPark.Application.Specifications.PricingSchemaSpecification;
 using NPark.Domain.Entities;
 
@@ -18,10 +19,14 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetAll
 
         public async Task<Result<Pagination<GetAllPricingSchemaQueryResponse>>> Handle(GetAllPricingSchemaQuery request, CancellationToken cancellationToken)
         {
+            if (request.PricingSchemeType is { } type && !Enum.IsDefined(type))
+                return Result<Pagination<GetAllPricingSchemaQueryResponse>>.Fail(Error.Validation(
+                    "PricingScheme.Type.Invalid", PricingSchemeRules.Message("PricingScheme.Type.Invalid")));
+
             var spec = new GetAllPricingSchemaSpecification(request);
             var result = _repo.GetWithSpec(spec);
             var response = new Pagination<GetAllPricingSchemaQueryResponse>
-                (request.PageNumber, request.PageSize, result.count, result.data.ToList());
+                (request.PageNumber, request.PageSize, result.count, await result.data.ToListAsync(cancellationToken));
             return Result<Pagination<GetAllPricingSchemaQueryResponse>>.Ok(response);
         }
     }
