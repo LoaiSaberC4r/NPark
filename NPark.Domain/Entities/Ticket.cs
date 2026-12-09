@@ -45,11 +45,15 @@ namespace NPark.Domain.Entities
         { }
 
         public static Ticket Create(DateTime startDate, decimal price, Guid gateId, Guid userId,
+            DateOnly businessDate, PriceType pricingMode) =>
+            Create(Guid.NewGuid(), startDate, price, gateId, userId, businessDate, pricingMode);
+
+        internal static Ticket Create(Guid id, DateTime startDate, decimal price, Guid gateId, Guid userId,
             DateOnly businessDate, PriceType pricingMode)
         {
             var ticket = new Ticket()
             {
-                Id = Guid.NewGuid(),
+                Id = id,
                 StartDate = startDate,
                 ValidExitDate = businessDate,
                 PricingModeSnapshot = pricingMode,
@@ -133,7 +137,7 @@ namespace NPark.Domain.Entities
             CollectedDate = DateTime.Now;
         }
 
-        private static byte[] GetGuidUniquePart(Guid guid)
+        internal static byte[] GetGuidUniquePart(Guid guid)
         {
             var first8 = guid.ToString("N").AsSpan(0, 8);
             var value = int.Parse(first8, NumberStyles.HexNumber);

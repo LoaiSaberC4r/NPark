@@ -43,6 +43,9 @@ namespace NPark.Application.Bootstrap
             services.AddScoped<GateOperationService>();
             services.AddScoped<SubscriberEligibilityService>();
             services.AddScoped<TicketIssuanceService>();
+            services.AddScoped<EntryPreparationService>();
+            services.AddScoped<EntryCompletionService>();
+            services.AddScoped<EntryRequestReader>();
             services.AddScoped<IFinancialSettlementService, FinancialSettlementService>();
             services.AddScoped<SettlementAudit>();
             services.AddFluentValidation();

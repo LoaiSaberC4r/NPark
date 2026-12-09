@@ -4,7 +4,11 @@ using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.TicketsManagement.Command.CollectEnterTickets;
+using NPark.Application.Services;
+using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
+using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterTickets
@@ -18,6 +22,7 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
         private readonly IGenericRepository<Ticket> _ticketRepository;
         private readonly IGenericRepository<TicketArchive> _ticketArchiveRepository;
         private readonly IGenericRepository<ParkingGate> _parkingGateRepository;
+        private readonly IUnitOfWork _db;
         private readonly ITokenReader _tokenReader;
         private readonly IHttpContextAccessor _httpContextAccessor;
         private readonly ILogger<GetUncollectedEnterTicketsQueryHandler> _logger;
@@ -28,8 +33,9 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
             IGenericRepository<ParkingGate> parkingGateRepository,
             ITokenReader tokenReader,
             IHttpContextAccessor httpContextAccessor,
-            ILogger<GetUncollectedEnterTicketsQueryHandler> logger)
+            ILogger<GetUncollectedEnterTicketsQueryHandler> logger, IUnitOfWork db)
         {
+            _db = db;
             _ticketRepository = ticketRepository
                 ?? throw new ArgumentNullException(nameof(ticketRepository));
 
@@ -87,6 +93,10 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
                 var liveTicketsSpec = new UncollectedEnterTicketsByGateSpec(gateId);
                 var archivedTicketsSpec = new UncollectedArchivedEnterTicketsByGateSpec(gateId);
 
+                var pending = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.GateId == gateId &&
+                    x.PaymentConfirmedAtUtc != null && x.BaseAmount > 0 && x.SettledBy == null && x.Status != EntryRequestStatus.Issued),
+                    cancellationToken);
+
                 var liveTickets = await _ticketRepository
                     .ListWithSpecAsync(liveTicketsSpec, cancellationToken);
 
@@ -125,17 +135,20 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
                         ExitGateId = t.ExitGateId == Guid.Empty ? null : t.ExitGateId
                     });
 
-                var tickets = liveTicketDetails
-                    .Concat(archivedTicketDetails)
+                var archivedDetails = archivedTicketDetails.ToList();
+                var archivedIds = archivedDetails.Select(x => x.TicketId).ToHashSet();
+                var tickets = liveTicketDetails.Where(x => !archivedIds.Contains(x.TicketId)).Concat(archivedDetails)
                     .OrderByDescending(t => t.StartDate)
                     .ToList();
+                var ticketIds = tickets.Select(x => x.TicketId).ToHashSet();
 
                 var response = new GetUncollectedEnterTicketsResponse
                 {
                     GateId = gateId,
                     TotalTicketsCount = tickets.Count,
                     TotalOriginalPrice = tickets.Sum(t => t.OriginalPrice),
-                    Tickets = tickets
+                    Tickets = tickets,
+                    PendingEntryPayments = pending.Where(x => !ticketIds.Contains(x.TicketId)).Select(EntryPaymentSummary.From).ToArray()
                 };
 
                 return Result<GetUncollectedEnterTicketsResponse>.Ok(response);

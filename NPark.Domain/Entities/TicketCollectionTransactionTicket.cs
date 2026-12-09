@@ -119,6 +119,11 @@ namespace NPark.Domain.Entities
                     : ticketArchive.ExitGateId);
         }
 
+        public static TicketCollectionTransactionTicket CreateFromPendingEntry(Guid transactionId, PendingEntryRequest entry) =>
+            Create(transactionId, entry.UserId, entry.TicketId, TicketCollectionItemSource.PendingEntryPayment,
+                entry.TicketId, string.Empty, entry.StartDate, null,
+                entry.BaseAmount, 0, entry.BaseAmount, entry.VehicleNumber, entry.CardNumber, false, null, entry.GateId, null);
+
         public static TicketCollectionTransactionTicket CreateFromExceedTransaction(
             Guid transactionId,
             TicketExceedTransaction exceedTransaction)
@@ -173,7 +178,7 @@ namespace NPark.Domain.Entities
             if (ticketIdSnapshot == Guid.Empty)
                 throw new ArgumentException("Ticket snapshot id is required.", nameof(ticketIdSnapshot));
 
-            if (string.IsNullOrWhiteSpace(ticketUniqueCode))
+            if (source != TicketCollectionItemSource.PendingEntryPayment && string.IsNullOrWhiteSpace(ticketUniqueCode))
                 throw new ArgumentException("Ticket unique code is required.", nameof(ticketUniqueCode));
 
             if (originalPrice < 0)

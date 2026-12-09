@@ -41,7 +41,8 @@ internal sealed class LprCaptureArchiveService(IServiceScopeFactory scopes, IOpt
         var db = scope.ServiceProvider.GetRequiredService<NParkDBContext>();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var captures = await db.LprCaptures.OrderBy(x => x.CapturedAtUtc).ThenBy(x => x.Id)
-            .Where(x => x.CapturedAtUtc < cutoff).Take(batchSize).ToListAsync(ct);
+            .Where(x => x.CapturedAtUtc < cutoff && !db.PendingEntryRequests.Any(e => e.ResourcesReserved && e.LprCaptureId == x.Id))
+            .Take(batchSize).ToListAsync(ct);
         if (captures.Count == 0)
             return 0;
 

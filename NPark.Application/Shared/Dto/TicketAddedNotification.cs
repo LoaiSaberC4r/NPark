@@ -2,6 +2,7 @@
 {
     public sealed record TicketAddedNotification
     {
+        public Guid? EntryRequestId { get; init; }
         public Guid TicketId { get; init; }
         public Guid GateId { get; init; }
         public DateTime StartDate { get; init; }

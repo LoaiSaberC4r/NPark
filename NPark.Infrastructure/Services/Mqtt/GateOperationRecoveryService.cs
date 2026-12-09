@@ -277,6 +277,6 @@ internal sealed class GateOperationRecoveryService(IServiceScopeFactory scopes, 
             message, operation.OperationId, operation.CommandId, operation.ControllerId, operation.TicketId, operation.GateId,
             operation.OperationType, change.PreviousStatus, operation.Status, operation.ReasonCode, change.ControllerReleased,
             change.TicketReleased, operation.AckStatusCode);
-        await notifications.NotifyAsync(operation, change.Exit);
+        await notifications.NotifyAsync(operation, change.Exit, change.Entry);
     }
 }

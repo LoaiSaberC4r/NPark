@@ -1,5 +1,7 @@
 ﻿using BuildingBlock.Application.Abstraction;
 
+using NPark.Application.Shared.Dto;
+
 namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterTickets
 {
     public sealed record GetUncollectedEnterTicketsQuery
@@ -15,6 +17,9 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
         public decimal TotalOriginalPrice { get; init; }
 
         public List<UncollectedEnterTicketDetails> Tickets { get; init; } = new();
+        public IReadOnlyList<EntryPaymentSummary> PendingEntryPayments { get; init; } = [];
+        public int TotalPaymentCount => TotalTicketsCount + PendingEntryPayments.Count;
+        public decimal TotalUncollectedAmount => TotalOriginalPrice + PendingEntryPayments.Sum(x => x.Amount);
     }
 
     public sealed record UncollectedEnterTicketDetails

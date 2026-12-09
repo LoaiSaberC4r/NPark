@@ -22,6 +22,7 @@ public sealed record GateOperationResponse(
 {
     public string? ReasonMessage => ReasonCode is null ? null : WorkflowMessages.Get(ReasonCode);
     public bool IsAutomaticVisitorEntry { get; init; }
+    public Guid? EntryRequestId { get; init; }
     public string CompletionMode { get; init; } = nameof(GateOperationCompletionMode.Hardware);
 }
 
@@ -160,7 +161,9 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
     {
         var completedExit = operation.Type == GateOperationType.Exit && operation.Status == GateOperationStatus.Completed;
         var hardware = operation.CompletionMode == GateOperationCompletionMode.Hardware;
-        return new GateOperationResponse(operation.Id, operation.TicketIdSnapshot, operation.GateId,
+        var visibleTicket = !operation.EntryRequestId.HasValue || operation.Status == GateOperationStatus.Completed
+            ? operation.TicketIdSnapshot : null;
+        return new GateOperationResponse(operation.Id, visibleTicket, operation.GateId,
             operation.CommandId.ToString(CultureInfo.InvariantCulture), operation.ControllerId,
             operation.Type.ToString(), operation.Status.ToString(), hardware && operation.AckStatusCode == 0,
             completedExit, completedExit, AsUtc(operation.AcknowledgedAtUtc), AsUtc(operation.PublishedAtUtc),
@@ -171,6 +174,7 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
                 (ulong)operation.CommandId)) : string.Empty)
         {
             IsAutomaticVisitorEntry = operation.IsAutomaticVisitorEntry,
+            EntryRequestId = operation.EntryRequestId,
             CompletionMode = operation.CompletionMode.ToString()
         };
     }
@@ -227,7 +231,8 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
             var prior = await TicketExitEligibilityService.FindReservationAsync(db, ticketId, ct)
                 ?? await FindCompletedAsync(db, ticketId, command.Type, ct);
             if (prior is not null)
-                return hardware is not null ? Fail("EntryNotAuthorized") :
+                return hardware is not null || command.Type == GateOperationType.Entry && prior.EntryRequestId.HasValue
+                    ? Fail("EntryNotAuthorized") :
                     CheckPrior(prior, gate.Id, numeric, command.Type, command.HasRequestId, logger);
 
             var ticket = await db.Repository<Ticket>().GetByIdAsync(ticketId, ct);
@@ -301,6 +306,29 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
             attemptIds.Contains(x.Id) && x.Type == GateOperationType.LockCardButton), ct);
     }
 
+    internal static async Task<Result<GateOperation>> AuthorizePendingEntryAsync(IUnitOfWork db,
+        PendingEntryRequest entry, ParkingGate gate, ushort controller, DateTime now, CancellationToken ct,
+        Guid? attemptKey = null)
+    {
+        if (entry.Status is not (EntryRequestStatus.Prepared or EntryRequestStatus.AttemptFailed) ||
+            gate.GateType != GateType.Entrance || entry.GateId != gate.Id || entry.ControllerId != controller ||
+            entry.UserId == Guid.Empty || entry.TicketId == Guid.Empty ||
+            entry.PricingMode == PriceType.Enter && entry.SubscriberId is null && entry.PaymentConfirmedAtUtc is null ||
+            await db.AnyWithSpecAsync(new Matching<Ticket>(x => x.Id == entry.TicketId), ct) ||
+            await db.AnyWithSpecAsync(new Matching<TicketArchive>(x => x.Id == entry.TicketId), ct))
+            return Result<GateOperation>.Fail(TicketExitEligibilityService.AsError("EntryNotAuthorized"));
+        if (await FindControllerReservationAsync(db, controller, ct) is not null ||
+            await TicketExitEligibilityService.FindReservationAsync(db, entry.TicketId, ct) is not null)
+            return Result<GateOperation>.Fail(TicketExitEligibilityService.AsError("GateOperationPending"));
+
+        var operation = new GateOperation(attemptKey is null && entry.HardwareEventId is Guid eventId ? eventId : Guid.NewGuid(),
+            entry.TicketId, gate.Id, entry.UserId, controller, GateOperationType.Entry, now,
+            isAutomaticVisitorEntry: entry.HardwareEventId.HasValue, entryRequestId: entry.Id, entryAttemptKey: attemptKey);
+        entry.BeginAttempt(operation.Id);
+        await db.Repository<GateOperation>().AddAsync(operation, ct);
+        return Result<GateOperation>.Ok(operation);
+    }
+
     internal static Task<GateOperation?> FindControllerReservationAsync(IUnitOfWork db, ushort controller, CancellationToken ct) =>
         db.FirstOrDefaultWithSpecAsync(new Matching<GateOperation>(x => x.ReservedControllerId == controller &&
             (x.Status == GateOperationStatus.Pending || x.Status == GateOperationStatus.Published)), ct);
@@ -310,7 +338,7 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
             x.Type == type && x.Status == GateOperationStatus.Completed), ct);
 
     internal static Result<GateAuthorization> CheckReplay(GateOperation prior, AuthorizeGateOperation request) =>
-        prior.TicketIdSnapshot == request.TicketId && prior.GateId == request.GateId && prior.UserId == request.UserId &&
+        prior.EntryRequestId is null && prior.TicketIdSnapshot == request.TicketId && prior.GateId == request.GateId && prior.UserId == request.UserId &&
         prior.Type == request.Type && prior.IsAutomaticVisitorEntry == request.HardwareEntry &&
         (!request.Controller.HasValue || prior.ControllerId == request.Controller.Value)
             ? Result<GateAuthorization>.Ok(new(prior.Id)) : Fail("GateRequestIdConflict");
@@ -345,6 +373,8 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
     internal static Result<GateAuthorization> CheckPrior(GateOperation prior, Guid gateId, ushort controller, GateOperationType type,
         bool hasRequestId, ILogger logger)
     {
+        if (type == GateOperationType.Entry && prior.EntryRequestId.HasValue)
+            return Fail("EntryNotAuthorized");
         var sameRequest = prior.GateId == gateId && prior.Type == type;
         if (sameRequest && prior.Status == GateOperationStatus.Completed)
             return Result<GateAuthorization>.Ok(new(prior.Id));

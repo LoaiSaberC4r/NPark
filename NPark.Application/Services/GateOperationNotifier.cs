@@ -7,7 +7,7 @@ namespace NPark.Application.Services;
 
 public sealed class GateOperationNotifier(IServiceScopeFactory scopes, ILogger<GateOperationNotifier> logger)
 {
-    public async Task NotifyAsync(GateOperationResponse operation, TicketExitedNotification? exit)
+    public async Task NotifyAsync(GateOperationResponse operation, TicketExitedNotification? exit, TicketAddedNotification? entry = null)
     {
         try
         {
@@ -15,7 +15,8 @@ public sealed class GateOperationNotifier(IServiceScopeFactory scopes, ILogger<G
             var realtime = scope.ServiceProvider.GetRequiredService<IRealtimeNotifier>();
             var gateStatus = realtime.NotifyGateOperationAsync(operation);
             var ticketStatus = exit is null ? Task.CompletedTask : realtime.NotifyTicketExitedAsync(exit);
-            await Task.WhenAll(gateStatus, ticketStatus).WaitAsync(TimeSpan.FromSeconds(1));
+            var ticketAdded = entry is null ? Task.CompletedTask : realtime.NotifyTicketAddedAsync(entry);
+            await Task.WhenAll(gateStatus, ticketStatus, ticketAdded).WaitAsync(TimeSpan.FromSeconds(1));
         }
         catch (Exception error)
         {

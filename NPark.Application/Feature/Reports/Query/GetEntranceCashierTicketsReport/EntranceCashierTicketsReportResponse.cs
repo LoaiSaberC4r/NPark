@@ -4,6 +4,8 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
+using NPark.Application.Shared.Dto;
+
 namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsReport
 {
     public sealed record EntranceCashierTicketsReportResponse
@@ -26,6 +28,7 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
 
         public IReadOnlyList<EntranceCashierOutsideTicketResponse> OutsideParkTickets { get; init; }
             = Array.Empty<EntranceCashierOutsideTicketResponse>();
+        public IReadOnlyList<EntryPaymentSummary> PendingEntryPayments { get; init; } = [];
     }
 
     public sealed record EntranceCashierTicketsReportSummaryResponse

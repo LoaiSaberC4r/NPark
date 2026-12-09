@@ -86,6 +86,17 @@ internal sealed class FinancialSettlementService(IUnitOfWork db, IHttpContextAcc
             var utcEnd = clock.ToUtc(dayEnd);
             var daily = kind == SettlementKind.Daily;
             var enter = mode == PriceType.Enter;
+            if (enter)
+            {
+                var pending = await db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.GateId == gateId &&
+                    x.PaymentConfirmedAtUtc != null && x.BaseAmount > 0 && x.SettledBy == null && x.Status != EntryRequestStatus.Issued &&
+                    (!daily || x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd)), ct);
+                foreach (var entry in pending)
+                {
+                    transaction.AddTicket(TicketCollectionTransactionTicket.CreateFromPendingEntry(transaction.Id, entry));
+                    entry.Settle(collectorId, paidAt);
+                }
+            }
             var live = enter
                 ? await db.ListWithSpecAsync(new UncollectedEnterTicketsByGateSpec(gateId), ct)
                 : await db.ListWithSpecAsync(new Matching<Ticket>(t => t.BasePaymentGateId == gateId &&
