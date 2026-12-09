@@ -1,8 +1,11 @@
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using LinqKit;
 using NPark.Application.Feature.TicketsManagement.Command.Add;
+using NPark.Application.Specifications;
 using NPark.Domain.Entities;
 using NPark.Domain.Resource;
+using NPark.Domain.Shared;
 
 namespace NPark.Application.Services;
 
@@ -12,10 +15,10 @@ public sealed class SubscriberEligibilityService(IUnitOfWork db)
         string? cardNumber, string? vehicleNumber, DateTime businessTime, CancellationToken ct)
     {
         var card = cardNumber?.Trim();
-        var vehicle = vehicleNumber?.Trim().Replace(" ", "");
-        var matches = await db.ListWithSpecAsync(new Matching<ParkingMemberships>(x =>
-            (!string.IsNullOrEmpty(card) && x.CardNumber == card) ||
-            (!string.IsNullOrEmpty(vehicle) && x.VehicleNumber.Trim().Replace(" ", "") == vehicle), 2), ct);
+        var vehicle = VehicleNumberNormalizer.NormalizeForComparison(vehicleNumber);
+        var matchesIdentity = VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, vehicleNumber)
+            .Or(x => !string.IsNullOrEmpty(card) && x.CardNumber == card);
+        var matches = await db.ListWithSpecAsync(new Matching<ParkingMemberships>(matchesIdentity, 2), ct);
         if (matches.Count > 1)
             return Result<ParkingMemberships>.Fail(new Error("EntrySubscriberIdentityMismatch",
                 WorkflowMessages.Get("EntrySubscriberIdentityMismatch"), ErrorType.Conflict));
@@ -24,8 +27,7 @@ public sealed class SubscriberEligibilityService(IUnitOfWork db)
             return Result<ParkingMemberships>.Fail(
                 new Error("Subscriber.Card.NotFound", "المشترك غير موجود ", ErrorType.NotFound));
         if ((!string.IsNullOrEmpty(card) && !string.Equals(card, subscriber.CardNumber, StringComparison.OrdinalIgnoreCase)) ||
-            (!string.IsNullOrEmpty(vehicle) && !string.Equals(vehicle, subscriber.VehicleNumber.Trim().Replace(" ", ""),
-                StringComparison.OrdinalIgnoreCase)))
+            (vehicle.Length != 0 && vehicle != VehicleNumberNormalizer.NormalizeForComparison(subscriber.VehicleNumber)))
             return Result<ParkingMemberships>.Fail(new Error("EntrySubscriberIdentityMismatch",
                 WorkflowMessages.Get("EntrySubscriberIdentityMismatch"), ErrorType.Conflict));
 
@@ -43,13 +45,11 @@ public sealed class SubscriberEligibilityService(IUnitOfWork db)
 
     public async Task<bool> CanLockForVehicleAsync(string vehicleNumber, DateTime businessTime, CancellationToken ct)
     {
-        // Use the existing membership plate comparison without allowing a blank card to match.
-        var normalized = vehicleNumber.Trim().Replace(" ", "");
-        if (normalized.Length == 0)
+        if (string.IsNullOrWhiteSpace(vehicleNumber))
             return false;
 
-        var memberships = await db.ListWithSpecAsync(new Matching<ParkingMemberships>(
-            x => x.VehicleNumber.Trim().Replace(" ", "") == normalized, 2), ct);
+        var matchesVehicle = VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, vehicleNumber);
+        var memberships = await db.ListWithSpecAsync(new Matching<ParkingMemberships>(matchesVehicle, 2), ct);
         if (memberships.Count != 1)
             return false;
 

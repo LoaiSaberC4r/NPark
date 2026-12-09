@@ -1,6 +1,8 @@
 ﻿using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using LinqKit;
+using NPark.Application.Specifications;
 using NPark.Domain.Entities;
 
 namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShipExist
@@ -21,10 +23,9 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShi
         {
             var searchValue = request.SearchValue.Trim();
 
-            var exists = await _repository.IsExistAsync(
-    x => x.VehicleNumber.Trim().Replace(" ", "") == searchValue.Trim().Replace(" ", "") ||
-         x.CardNumber.Trim() == searchValue,
-    cancellationToken);
+            var matches = VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, searchValue)
+                .Or(x => x.CardNumber.Trim() == searchValue);
+            var exists = await _repository.IsExistAsync(matches, cancellationToken);
 
             return Result<MemberShipExistQueryResponse>.Ok(new MemberShipExistQueryResponse
             {

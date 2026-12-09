@@ -50,7 +50,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
                 match = "CardNumber";
                 if (candidates.Count == 0)
                 {
-                    candidates = await db.ListWithSpecAsync(new TicketByVehicleNumberSpecification(text), ct);
+                    candidates = await db.ListWithSpecAsync(new TicketByVehicleNumberSpecification(request.Text), ct);
                     match = "VehicleNumber";
                 }
                 if (candidates.Count > 1)

@@ -1,6 +1,9 @@
 ﻿using BuildingBlock.Domain.Specification;
 using NPark.Application.Feature.TicketsManagement.Query.ReportTickets;
 using NPark.Domain.Entities;
+using LinqKit;
+using NPark.Application.Specifications;
+using System.Linq.Expressions;
 using NPark.Domain.FileNames;
 
 namespace NPark.Application.Specifications.TicketSpecification
@@ -63,7 +66,7 @@ namespace NPark.Application.Specifications.TicketSpecification
             var dateStart = search.SearchDate;
             var dateEndExclusive = search.SearchDate?.AddDays(1);
 
-            AddCriteria(x =>
+            Expression<Func<Ticket, bool>> otherMatches = x =>
                 // -----------------------------
                 // Ticket Id / Guid Fields
                 // -----------------------------
@@ -74,7 +77,6 @@ namespace NPark.Application.Specifications.TicketSpecification
                 // -----------------------------
                 // Text Fields
                 // -----------------------------
-                (!string.IsNullOrEmpty(x.VehicleNumber) && x.VehicleNumber.Contains(term)) ||
                 (!string.IsNullOrEmpty(x.UniqueCode) && x.UniqueCode.Contains(term)) ||
                 (!string.IsNullOrEmpty(x.CardNumber) && x.CardNumber.Contains(term)) ||
                 (!string.IsNullOrEmpty(x.SubscriberNationalId) && x.SubscriberNationalId.Contains(term)) ||
@@ -124,8 +126,8 @@ namespace NPark.Application.Specifications.TicketSpecification
                 (dateStart.HasValue &&
                     x.CollectedDate.HasValue &&
                     x.CollectedDate.Value >= dateStart.Value &&
-                    x.CollectedDate.Value < dateEndExclusive!.Value)
-            );
+                    x.CollectedDate.Value < dateEndExclusive!.Value);
+            AddCriteria(VehicleNumberComparison.Contains<Ticket>(x => x.VehicleNumber, term).Or(otherMatches));
         }
     }
 }

@@ -2,6 +2,7 @@
 using NPark.Application.Feature.ParkingMembershipsManagement.Query.GetAll;
 using NPark.Domain.Entities;
 using NPark.Domain.FileNames;
+using LinqKit;
 
 namespace NPark.Application.Specifications.ParkingMembershipSpecification
 {
@@ -14,12 +15,9 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
             UseSingleQuery();
             if (request.SearchText != null)
             {
-                AddCriteria(x => x.Name.Contains(request.SearchText) ||
-                x.VehicleNumber.Contains(request.SearchText) ||
-                x.Phone.Contains(request.SearchText) ||
-                x.NationalId.Contains(request.SearchText)
-
-                );
+                var plateMatches = VehicleNumberComparison.Contains<ParkingMemberships>(x => x.VehicleNumber, request.SearchText);
+                AddCriteria(plateMatches.Or(x => x.Name.Contains(request.SearchText) ||
+                    x.Phone.Contains(request.SearchText) || x.NationalId.Contains(request.SearchText)));
             }
             ApplyPaging(request.PageNumber, request.PageSize);
             if (request.OrderSort == BuildingBlock.Domain.Enums.OrderSort.Newest)

@@ -1,4 +1,5 @@
 ﻿using BuildingBlock.Domain.Specification;
+using NPark.Application.Specifications;
 using NPark.Domain.Entities;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
@@ -7,11 +8,8 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
     {
         public TicketByVehicleNumberSpecification(string vehicleNumber)
         {
-            AddCriteria(t =>
-                t.VehicleNumber != null &&
-                t.VehicleNumber.Trim().Replace(" ", "") == vehicleNumber.Trim().Replace(" ", "")
-
-                && t.EndDate == null);
+            AddCriteria(VehicleNumberComparison.Exact<Ticket>(t => t.VehicleNumber, vehicleNumber));
+            AddCriteria(t => t.EndDate == null);
 
             AddOrderByDescending(t => t.StartDate);
         }

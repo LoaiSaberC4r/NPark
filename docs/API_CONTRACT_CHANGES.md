@@ -1,5 +1,13 @@
 # API contracts
 
+## NPARK-LPR-001 vehicle numbers
+
+`POST /api/lpr-signalr/vehicle-detected` and the existing `lprVehicleDetected` SignalR event return the same display value in `vehicleNumber`. Examples include `أبج 123` → `أ ب ج 123`, `abc123` → `a b c 123` and `أبج١٢٣` → `أ ب ج ١٢٣`. Formatting separates individual Unicode letters and contiguous decimal digit groups. It removes whitespace, punctuation and unsupported symbols while retaining letter case, digit representation and character order. `LprCapture.VehicleNumber` stores the original request value.
+
+Vehicle identity ignores Unicode whitespace and folds English ASCII letter case. Punctuation, digit systems, Arabic letter differences and character order remain significant. An empty comparison key matches no plate. The dedicated membership route and the vehicle predicate in the general membership route both use exact identity matching. Membership existence still includes expired memberships. Entry eligibility and B2 authorization check validity and ambiguity separately. Both exit validation routes use exact plate matching with the established QR and card precedence in free-text exit validation. Vehicle predicates in search and reporting continue to use literal substring matching.
+
+SQL Server applies the same character mapping through parameterized EF Core queries using `TRANSLATE`, `REPLACE` and expression-level `Latin1_General_100_BIN2` collation. Database and column collations retain their existing settings. The LPR response and event are presentation data. For the known Angular integration issue involving punctuated reads, see the [LPR frontend review](FRONTEND_INTEGRATION.md#npark-lpr-001-vehicle-numbers).
+
 ## ACK-based ticket issuance
 
 | Route | Input | Successful response |

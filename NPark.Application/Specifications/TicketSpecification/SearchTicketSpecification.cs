@@ -3,6 +3,7 @@ using BuildingBlock.Domain.SharedDto;
 using BuildingBlock.Domain.Specification;
 using NPark.Application.Feature.TicketsManagement.Query.GetTicketForEntryGate;
 using NPark.Domain.Entities;
+using LinqKit;
 
 namespace NPark.Application.Specifications.TicketSpecification
 {
@@ -16,9 +17,11 @@ namespace NPark.Application.Specifications.TicketSpecification
             AddCriteria(t => t.CreatedOnUtc >= start && t.CreatedOnUtc < end);
 
             if (!string.IsNullOrEmpty(searchParameters.SearchText))
-                AddCriteria(t => (t.VehicleNumber != null && t.VehicleNumber.Contains(searchParameters.SearchText)) ||
-                t.UniqueCode.Contains(searchParameters.SearchText) ||
-                (t.CardNumber != null && t.CardNumber.Contains(searchParameters.SearchText)));
+            {
+                var plateMatches = VehicleNumberComparison.Contains<Ticket>(t => t.VehicleNumber, searchParameters.SearchText);
+                AddCriteria(plateMatches.Or(t => t.UniqueCode.Contains(searchParameters.SearchText) ||
+                    (t.CardNumber != null && t.CardNumber.Contains(searchParameters.SearchText))));
+            }
 
             if (searchParameters.OrderSort == OrderSort.Newest)
             {

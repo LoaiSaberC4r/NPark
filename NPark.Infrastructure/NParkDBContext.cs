@@ -1,6 +1,7 @@
 using BuildingBlock.Infrastracture.Extensions;
 using Microsoft.EntityFrameworkCore;
 using NPark.Domain.Entities;
+using NPark.Infrastructure.Configuration;
 
 namespace NPark.Infrastructure
 {
@@ -18,6 +19,7 @@ namespace NPark.Infrastructure
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.HasSequence<long>("GateCommandIds").StartsAt(1).HasMin(1).HasMax(long.MaxValue);
+            modelBuilder.MapVehicleNumberComparison();
             modelBuilder.ApplySoftDeleteQueryFilter();
             modelBuilder.ApplyConfigurationsFromAssembly(typeof(NParkDBContext).Assembly);
         }

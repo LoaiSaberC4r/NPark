@@ -232,7 +232,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
     }
 
     [SqlFact]
-    public async Task SubscriberReservationIsExclusiveAcrossGatesAndRetryRechecksEligibility()
+    public async Task VehicleNumberSubscriberReservationIsExclusiveAcrossGatesAndRetryRechecksEligibility()
     {
         var time = EntranceTime();
         await using var fixture = await Fixture.StartAsync(time, brokerPort: 1, recoveryIntervalSeconds: 60);
@@ -244,7 +244,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             var gate = ParkingGate.Create(3, GateType.Entrance, (await db.Set<ParkingSystemConfiguration>().SingleAsync()).Id,
                 controlIp: "54322");
             var pricing = PricingScheme.CreateSubscription("Entry membership", DurationType.Days, null, null, 30, 10, null);
-            var subscriber = ParkingMemberships.Create("Subscriber", "100", "12345", "CAR 1", "9234", pricing,
+            var subscriber = ParkingMemberships.Create("Subscriber", "100", "12345", "CAR\t1", "9234", pricing,
                 fixture.Clock.LocalNow.AddDays(-1), fixture.Clock.LocalNow.AddMinutes(1));
             db.AddRange(gate, subscriber);
             await db.SaveChangesAsync();
@@ -252,11 +252,19 @@ public sealed partial class ParkingWorkflowIntegrationTests
             membership = subscriber.Id;
         }
         var request = new AddTicketCommand { ClientRequestId = Guid.NewGuid(), IsSubscriber = true, CardNumber = "9234", VehicleNumber = "CAR1" };
-        var candidates = new[] { (Gate: seed.EntryGate, Request: request), (Gate: otherGate, Request: request with { ClientRequestId = Guid.NewGuid() }) };
+        var candidates = new[]
+        {
+            (Gate: seed.EntryGate, Request: request),
+            (Gate: otherGate, Request: request with { ClientRequestId = Guid.NewGuid(), VehicleNumber = "c\u00A0a r1" })
+        };
         var results = await Task.WhenAll(candidates.Select(x => fixture.SendAsync(x.Request, x.Gate, seed.EntryCashier, "EntranceCashier")));
         var won = Assert.Single(results, x => x.IsSuccess).Value;
         var winner = candidates[Array.FindIndex(results, x => x.IsSuccess)].Gate;
         var controller = winner == seed.EntryGate ? EntranceController : (ushort)54322;
+        var winningRequest = Assert.Single(candidates, x => x.Gate == winner).Request;
+        var replay = await fixture.SendAsync(winningRequest with { VehicleNumber = "C A R 1" },
+            winner, seed.EntryCashier, "EntranceCashier");
+        Assert.Contains(replay.Errors, x => x.Code == "EntryClientRequestConflict");
 
         var dispatch = await fixture.SendAsync(new AdvanceGateOperation(won.OperationId, GateTransition.Dispatch),
             winner, seed.EntryCashier, "EntranceCashier");

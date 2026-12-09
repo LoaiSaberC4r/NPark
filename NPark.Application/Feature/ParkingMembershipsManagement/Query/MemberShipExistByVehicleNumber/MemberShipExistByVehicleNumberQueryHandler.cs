@@ -19,7 +19,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShi
         {
             var spec = new MemberShipExistByVehicleNumberSpec(request.VehicleNumber);
 
-            var exists = await _repository.IsExistAsync(x => x.VehicleNumber == request.VehicleNumber, cancellationToken);
+            var exists = await _repository.AnyWithSpecAsync(spec, cancellationToken);
             var response = new MemberShipExistByVehicleNumberQueryResponse
             {
                 IsExist = exists

@@ -2,6 +2,32 @@
 
 The solution targets .NET 8 and uses the existing EF Core SQL Server stack. Verification used a local SQL Server Express instance with disposable databases and a dedicated loopback Mosquitto listener. No production database or physical gate was used.
 
+## NPARK-LPR-001 vehicle numbers
+
+Baseline `master` at `5073c8d3efc1d41486d4cfe60473c027f3e80ac1` includes PR #10. Verification used .NET runtime `8.0.34`, EF tooling `9.0.10`, SQL Server Express `16.0.1000.6`, SQL Server LocalDB `17.0.4025.3` and independent loopback MQTT listeners. The existing fixtures provision disposable databases using `NPARK_TEST_SQL` and connect to the test brokers using `NPARK_TEST_MQTT_PORT`.
+
+| Check | Result |
+| --- | --- |
+| `dotnet restore NPark.sln` | Passed with existing NuGet warnings. |
+| `dotnet build NPark.sln --no-restore --configuration Release --disable-build-servers -m:2` | Passed with 17 warnings and 0 errors on the final incremental build. The first build failed in MSBuild's framework and asset resolution. Disabling build servers resolved the toolchain failure. |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~VehicleNumber"` | 37 passed on SQL Server 2022 and loopback MQTT, 0 failed and 0 skipped. This includes 31 unit cases and 6 integration cases. |
+| `dotnet test NPark.sln --no-build --configuration Release --logger "console;verbosity=normal"` | The initial full run returned 133 passed and 1 failed. A shared test helper attempted to parse the relay fixture's status-only response as JSON. The display assertion now uses a helper local to the direct-API test. |
+| Complete regression rerun against the corrected Release build | 134 passed, 0 failed and 0 skipped across four disjoint filters. The focused group ran 38 cases including the relay regression. The other groups ran 35, 37 and 24 cases on separate loopback MQTT listeners. All 31 unit cases passed again after an assertion-order analyzer fix. |
+| `dotnet ef migrations has-pending-model-changes` against the Release build | No pending model changes. |
+| Read-only reservation preflight against a temporary SQL Server table | Detected one equivalent plate group containing two simulated legacy reservations. Distinct letter and digit-system fixtures were excluded. |
+| `git diff --check` | Passed. |
+
+The remaining build warnings include dependency advisories `NU1902` and `NU1903`, Serilog.Expressions resolution `NU1603`, and existing compiler and analyzer diagnostics. SQL integration exercised parameterized exact and substring predicates against nullable legacy values, all supported whitespace characters, English letter case, Arabic letters, digit systems, literal LIKE metacharacters, control characters and empty terms. The tests also verified membership route agreement, expiry, ambiguity, at-park subscriber conflicts, exit lookup precedence, active and archived search, and report totals.
+
+MQTT and entry regression cases exercised identical API and SignalR display values, raw capture preservation, active and expired subscriber eligibility, punctuation-bearing captures, duplicate windows across both key formats, gate and controller isolation, concurrent reservations, exact-payload replay and ACK-based issuance. Angular review was source-only. No Angular build, physical controller test or production reservation preflight ran within the backend task. See [frontend rollout considerations](FRONTEND_INTEGRATION.md#npark-lpr-001-vehicle-numbers).
+
+| Acceptance criteria | Evidence |
+| --- | --- |
+| AC-01 through AC-08 | Unit and LPR integration tests verified display spacing, digit grouping, Arabic and English input, whitespace and case matching, and the original raw capture. |
+| AC-09 through AC-11 | SQL and API tests verified membership, active-ticket and pending-entry checks, concurrent reservations, and exit ambiguity and eligibility. |
+| AC-12 through AC-14 | Active and archived searches matched legacy storage variations. SQL verification confirmed server-side comparison and compatibility with legacy capture and reservation keys. |
+| AC-15 through AC-18 | API and MQTT fixtures exercised existing contracts. The corrected regression run passed all financial, gate and ACK workflows. Test writes were limited to disposable databases and loopback brokers. |
+
 ## ACK-based ticket issuance
 
 The implementation uses SDK `10.0.401`, runtime `8.0.31` and EF tooling `9.0.10`. Tests use a disposable SQL Server Express database per fixture and an isolated MQTT listener bound to `127.0.0.1`. The final generated idempotent upgrade script was applied twice from pricing migration `20261201132947_SeparatePricingSchemeTypes`. Both `sqlcmd -b -I` runs returned `0` and verified the expected migration and unique indexes. The first script trial with the SQLCMD default `QUOTED_IDENTIFIER OFF` failed creating a filtered index. The deployment procedure records the required session setting.

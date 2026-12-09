@@ -1,6 +1,8 @@
 ﻿using BuildingBlock.Domain.Enums;
 using BuildingBlock.Domain.Specification;
 using NPark.Domain.Entities;
+using LinqKit;
+using NPark.Application.Specifications;
 
 namespace NPark.Application.Feature.TicketsManagement.Query.SearchTicket
 {
@@ -23,24 +25,15 @@ namespace NPark.Application.Feature.TicketsManagement.Query.SearchTicket
             if (!string.IsNullOrWhiteSpace(query.SearchText))
             {
                 var searchText = query.SearchText.Trim();
-                var compactSearchText = searchText.Replace(" ", string.Empty);
-
-                AddCriteria(x =>
-                    (x.VehicleNumber != null &&
-                        (
-                            x.VehicleNumber.Contains(searchText) ||
-                            x.VehicleNumber.Replace(" ", string.Empty).Contains(compactSearchText)
-                        )
-                    )
-                    ||
+                var plateMatches = VehicleNumberComparison.Contains<Ticket>(x => x.VehicleNumber, searchText);
+                AddCriteria(plateMatches.Or(x =>
                     (x.SubscriberNationalId != null &&
                         x.SubscriberNationalId.Contains(searchText))
                     ||
                     (x.CardNumber != null &&
                         x.CardNumber.Contains(searchText))
                     ||
-                    x.UniqueCode.Contains(searchText)
-                );
+                    x.UniqueCode.Contains(searchText)));
             }
 
             if (query.OrderSort == OrderSort.Oldest)

@@ -1,4 +1,6 @@
 ﻿using BuildingBlock.Domain.Specification;
+using LinqKit;
+using NPark.Application.Specifications;
 using NPark.Domain.Entities;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.Add
@@ -10,14 +12,11 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
             string? subscriberNationalId,
             string? vehicleNumber)
         {
-            AddCriteria(x =>
-                x.IsSubscriber &&
-                x.EndDate == null &&
-                (
-                    (!string.IsNullOrWhiteSpace(cardNumber) && x.CardNumber == cardNumber) ||
-                    (!string.IsNullOrWhiteSpace(subscriberNationalId) && x.SubscriberNationalId == subscriberNationalId) ||
-                    (!string.IsNullOrWhiteSpace(vehicleNumber) && x.VehicleNumber == vehicleNumber)
-                ));
+            var matchesIdentity = VehicleNumberComparison.Exact<Ticket>(x => x.VehicleNumber, vehicleNumber)
+                .Or(x => (!string.IsNullOrWhiteSpace(cardNumber) && x.CardNumber == cardNumber) ||
+                         (!string.IsNullOrWhiteSpace(subscriberNationalId) && x.SubscriberNationalId == subscriberNationalId));
+            AddCriteria(x => x.IsSubscriber && x.EndDate == null);
+            AddCriteria(matchesIdentity);
         }
     }
 }

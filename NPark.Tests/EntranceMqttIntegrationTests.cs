@@ -27,10 +27,14 @@ public sealed partial class ParkingWorkflowIntegrationTests
     private const string ExitCamera = "127.0.0.22";
 
     [SqlBrokerFact]
-    public async Task SubscriberLockUsesOneTicketlessOperationAndKeepsTheExistingEntryFlow()
+    public async Task VehicleNumberDisplayAndLegacyCaptureDedupPreserveSubscriberLockAndAckIssuance()
     {
+        const ushort secondController = 54322;
+        const string secondCamera = "127.0.0.23";
         var time = EntranceTime();
-        await using var fixture = await Fixture.StartAsync(time, entranceSettings: EntranceSettings());
+        var settings = EntranceSettings();
+        settings["SubscriberButtonLock:SupportedControllerIds:1"] = secondController.ToString();
+        await using var fixture = await Fixture.StartAsync(time, entranceSettings: settings);
         var seed = await fixture.SeedAsync(sameDay: true);
         await ConfigureEntranceAsync(fixture, seed);
         await using (var db = fixture.OpenDb())
@@ -58,20 +62,23 @@ public sealed partial class ParkingWorkflowIntegrationTests
             new { controllerId = EntranceController.ToString(), operationType = "LockCardButton" });
         Assert.False(forbidden.IsSuccessStatusCode);
 
-        await DetectAsync(cashier, EntranceCamera, "VISITOR");
+        var visitor = await DetectWithDisplayAsync(EntranceCamera, "أبج 123");
+        Assert.Equal("أ ب ج 123", visitor.VehicleNumber);
         await DetectAsync(cashier, EntranceCamera, "OLD 101");
         await DetectAsync(cashier, ExitCamera, "SUB 101");
-        Assert.Equal(3, fixture.Notifications.Lpr.Count);
+        Assert.Equal("S U B 101", (await DetectWithDisplayAsync(EntranceCamera, "S-UB101")).VehicleNumber);
+        Assert.Equal(4, fixture.Notifications.Lpr.Count);
         Assert.False(commands.Reader.TryRead(out _));
 
-        var detection = DetectAsync(cashier, EntranceCamera, " SUB 101 ");
-        var duplicate = DetectAsync(cashier, EntranceCamera, "SUB101");
+        const string raw = " sub\t\u00A0101 ";
+        var detection = DetectWithDisplayAsync(EntranceCamera, raw);
         var lockFrame = await ReadFrameAsync(commands.Reader);
+        var duplicate = DetectWithDisplayAsync(EntranceCamera, "SU B101");
         Assert.Equal($"sub/network/{EntranceController}", lockFrame.Topic);
         var lockCommand = BinaryPrimitives.ReadUInt64BigEndian(lockFrame.PayloadSegment.AsSpan()[3..11]);
         Assert.Equal(GatePacketCodec.EncodeLock(EntranceController, lockCommand), lockFrame.PayloadSegment.ToArray());
-        Assert.Equal(3, fixture.Notifications.Lpr.Count);
-        await WaitForAsync(fixture, db => db.LprCaptures.CountAsync(), count => count == 5);
+        Assert.Equal(4, fixture.Notifications.Lpr.Count);
+        await WaitForAsync(fixture, db => db.LprCaptures.CountAsync(), count => count == 6);
         await using (var db = fixture.OpenDb())
         {
             var capture = await db.LprCaptures.SingleAsync(x => x.GateId == seed.ExitGate);
@@ -84,10 +91,46 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var lockOperation = await WaitForAsync(fixture, db => db.Set<GateOperation>().FirstOrDefaultAsync(),
             operation => operation?.Status == GateOperationStatus.Published);
         await PublishAckAsync(simulator, $"ack/network/{EntranceController}", MakeAck(lockFrame));
-        await Task.WhenAll(detection, duplicate);
-        Assert.Equal(5, fixture.Notifications.Lpr.Count);
+        var responses = await Task.WhenAll(detection, duplicate);
+        Assert.Equal("s u b 101", responses[0].VehicleNumber);
+        Assert.Equal("S U B 101", responses[1].VehicleNumber);
+        Assert.Contains((seed.EntryGate, visitor.VehicleNumber), fixture.Notifications.Lpr);
+        Assert.All(responses, result => Assert.Contains((seed.EntryGate, result.VehicleNumber), fixture.Notifications.Lpr));
+        Assert.Equal(6, fixture.Notifications.Lpr.Count);
         await fixture.WaitForStatusAsync(lockOperation!.Id, GateOperationStatus.Completed);
+        await using (var db = fixture.OpenDb())
+        {
+            var capture = (await db.LprCaptures.FindAsync(lockOperation.Id))!;
+            Assert.Equal(raw, capture.VehicleNumber);
+            Assert.Equal("SUB101", capture.NormalizedVehicleNumber);
+            db.Entry(capture).Property(x => x.NormalizedVehicleNumber).CurrentValue = raw.Trim().Replace(" ", "").ToUpperInvariant();
+            await db.SaveChangesAsync();
+        }
+        await DetectAsync(cashier, EntranceCamera, "SUB101");
         Assert.False(commands.Reader.TryRead(out _));
+
+        Guid otherGate;
+        await using (var db = fixture.OpenDb())
+        {
+            var original = (await db.Set<ParkingGate>().FindAsync(seed.EntryGate))!;
+            original.SetControlIp(secondController.ToString());
+            await db.SaveChangesAsync();
+            var gate = ParkingGate.Create(3, GateType.Entrance, original.ParkingSystemConfigurationId,
+                controlIp: EntranceController.ToString());
+            db.Add(gate);
+            db.Entry(gate).Property(x => x.LprIp).CurrentValue = secondCamera;
+            await db.SaveChangesAsync();
+            otherGate = gate.Id;
+        }
+        await AssertIndependentLockAsync(EntranceCamera, seed.EntryGate, secondController);
+        await AssertIndependentLockAsync(secondCamera, otherGate, EntranceController);
+        await using (var db = fixture.OpenDb())
+        {
+            (await db.Set<ParkingGate>().FindAsync(otherGate))!.SetControlIp("54323");
+            await db.SaveChangesAsync();
+            (await db.Set<ParkingGate>().FindAsync(seed.EntryGate))!.SetControlIp(EntranceController.ToString());
+            await db.SaveChangesAsync();
+        }
 
         var ticket = await fixture.SendAsync(new AddTicketCommand
             { ClientRequestId = Guid.NewGuid(), IsSubscriber = true, VehicleNumber = "SUB101", CardNumber = "11223344" },
@@ -115,8 +158,31 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var issued = await verify.Set<Ticket>().SingleAsync(x => x.CardNumber == "11223344");
         Assert.Equal((true, "11223344", 0m, EntryConfirmationStatus.Confirmed),
             (issued.IsSubscriber, issued.CardNumber, issued.Price, issued.EntryConfirmationStatus));
-        Assert.Equal(2, await verify.Set<GateOperation>().CountAsync());
+        Assert.Equal(4, await verify.Set<GateOperation>().CountAsync());
         Assert.All(await verify.Set<GateOperation>().ToListAsync(), op => Assert.Null(op.ReservedControllerId));
+
+        async Task<LprVehicleDetectedCommandResponse> DetectWithDisplayAsync(string camera, string vehicle)
+        {
+            using var response = await cashier.PostAsJsonAsync("/api/lpr-signalr/vehicle-detected",
+                new LprVehicleDetectedCommand { LprIp = camera, VehicleNumber = vehicle });
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return (await response.Content.ReadFromJsonAsync<LprVehicleDetectedCommandResponse>())!;
+        }
+
+        async Task AssertIndependentLockAsync(string camera, Guid gate, ushort controller)
+        {
+            var pending = DetectWithDisplayAsync(camera, "SU\tB101");
+            var frame = await ReadFrameAsync(commands.Reader);
+            var commandId = BinaryPrimitives.ReadUInt64BigEndian(frame.PayloadSegment.AsSpan()[3..11]);
+            Assert.Equal(GatePacketCodec.EncodeLock(controller, commandId), frame.PayloadSegment.ToArray());
+            var operation = await WaitForAsync(fixture,
+                db => db.Set<GateOperation>().SingleOrDefaultAsync(x => x.CommandId == (long)commandId),
+                op => op?.Status is GateOperationStatus.Published);
+            Assert.Equal(gate, operation!.GateId);
+            await PublishAckAsync(simulator, $"ack/network/{controller}", MakeAck(frame));
+            Assert.Equal(gate, (await pending).GateId);
+            await fixture.WaitForStatusAsync(operation.Id, GateOperationStatus.Completed);
+        }
     }
 
     [SqlBrokerFact]

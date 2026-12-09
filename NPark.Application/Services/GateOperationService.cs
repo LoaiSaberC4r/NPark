@@ -2,12 +2,14 @@ using System.Globalization;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using LinqKit;
 using MediatR;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NPark.Application.Options;
 using NPark.Application.Shared.Dto;
+using NPark.Application.Specifications;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 
@@ -295,15 +297,16 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
         return Result<GateAuthorization>.Ok(new(command.OperationId, Created: true));
     }
 
-    internal static async Task<GateOperation?> FindRecentLockAsync(IUnitOfWork db, LprCapture capture,
+    internal static Task<GateOperation?> FindRecentLockAsync(IUnitOfWork db, LprCapture capture,
         DateTime cutoff, CancellationToken ct)
     {
-        var attempts = await db.ListWithSpecAsync(new Matching<LprCapture>(x => x.GateId == capture.GateId &&
-            x.ControllerId == capture.ControllerId && x.NormalizedVehicleNumber == capture.NormalizedVehicleNumber &&
-            x.CapturedAtUtc >= cutoff), ct);
-        var attemptIds = attempts.Select(x => x.Id).ToArray();
-        return await db.FirstOrDefaultWithSpecAsync(new Matching<GateOperation>(x =>
-            attemptIds.Contains(x.Id) && x.Type == GateOperationType.LockCardButton), ct);
+        // Use the raw value so captures written with the old key format still deduplicate.
+        var matches = VehicleNumberComparison.Exact<LprCapture>(x => x.VehicleNumber, capture.VehicleNumber)
+            .And(x => x.GateId == capture.GateId && x.ControllerId == capture.ControllerId && x.CapturedAtUtc >= cutoff);
+        var (captures, _) = db.GetWithSpec(new Matching<LprCapture>(matches));
+        var attemptIds = captures.Select(x => x.Id);
+        return db.FirstOrDefaultWithSpecAsync(new Matching<GateOperation>(x =>
+            x.Type == GateOperationType.LockCardButton && attemptIds.Contains(x.Id)), ct);
     }
 
     internal static async Task<Result<GateOperation>> AuthorizePendingEntryAsync(IUnitOfWork db,

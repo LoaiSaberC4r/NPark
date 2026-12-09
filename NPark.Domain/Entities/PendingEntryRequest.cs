@@ -1,4 +1,6 @@
+using System.Globalization;
 using NPark.Domain.Enums;
+using NPark.Domain.Shared;
 
 namespace NPark.Domain.Entities;
 
@@ -31,7 +33,7 @@ public sealed class PendingEntryRequest
         VehicleNumber = subscriber?.VehicleNumber ?? (string.IsNullOrWhiteSpace(vehicleNumber) ? null : vehicleNumber);
         CardNumber = subscriber?.CardNumber ?? cardNumber;
         CardReservationKey = Normalize(CardNumber);
-        SubscriberVehicleKey = subscriber is null ? null : Normalize(subscriber.VehicleNumber.Replace(" ", ""));
+        SubscriberVehicleKey = CreateSubscriberVehicleKey();
         HardwareEventId = hardwareEventId;
         LprCaptureId = lprCaptureId;
         if (subscriber is null && pricingMode == PriceType.Enter)
@@ -73,6 +75,7 @@ public sealed class PendingEntryRequest
         if (Status is not (EntryRequestStatus.Prepared or EntryRequestStatus.AttemptFailed))
             throw new InvalidOperationException("This entry request cannot start a physical attempt.");
         CurrentOperationId = operationId;
+        SubscriberVehicleKey = CreateSubscriberVehicleKey();
         Status = EntryRequestStatus.InProgress;
         ResourcesReserved = true;
     }
@@ -139,6 +142,21 @@ public sealed class PendingEntryRequest
     }
 
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToUpperInvariant();
+
+    private string? CreateSubscriberVehicleKey()
+    {
+        if (!SubscriberId.HasValue)
+            return null;
+
+        var key = VehicleNumberNormalizer.NormalizeForComparison(VehicleNumber);
+        if (key.Length == 0)
+            return null;
+
+        // Encode each UTF-16 code unit for the existing collated unique index. The prefix alone
+        // exceeds the 20-character membership plate limit, so it cannot overlap a legacy key.
+        return "NPARKVEHICLENORMALIZED1" +
+            string.Concat(key.Select(character => ((int)character).ToString("X4", CultureInfo.InvariantCulture)));
+    }
 }
 
 public sealed class PendingEntryAttachment(Guid id, Guid entryRequestId, string path, bool isScannerPhoto)

@@ -1,12 +1,15 @@
 ﻿using BuildingBlock.Domain.Specification;
 
+using NPark.Application.Specifications;
+using NPark.Domain.Entities;
+
 namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShipExistByVehicleNumber
 {
-    internal sealed class MemberShipExistByVehicleNumberSpec : Specification<Domain.Entities.ParkingMemberships>
+    internal sealed class MemberShipExistByVehicleNumberSpec : Specification<ParkingMemberships>
     {
         public MemberShipExistByVehicleNumberSpec(string vehicleNumber)
         {
-            AddCriteria(t => t.VehicleNumber.Trim() == vehicleNumber.Trim());
+            AddCriteria(VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, vehicleNumber));
         }
     }
 }

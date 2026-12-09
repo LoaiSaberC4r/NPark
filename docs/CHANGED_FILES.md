@@ -1,5 +1,57 @@
 # File inventory
 
+## NPARK-LPR-001 vehicle numbers
+
+| File or entry point | Change and reason |
+| --- | --- |
+| `VehicleNumberNormalizer.cs` | Shared display and comparison methods preserve distinct identities while giving clients consistent spacing. |
+| `VehicleNumberComparison.cs`, `VehicleNumberComparisonConfiguration.cs`, `NParkDBContext.cs` | Compose reusable exact and substring predicates and translate stored values with SQL Server built-ins and a binary collation. |
+| `LprVehicleDetectedCommandHandler.cs`, `LprCapture.cs`, `GateOperationService.cs` | Display the formatted value through HTTP and SignalR, store raw data and match recent captures across legacy and new key formats. `LprCaptureArchive.cs` continues copying the raw and persisted derived fields. |
+| `MemberShipExistByVehicleNumberQueryHandler.cs`, `MemberShipExistByVehicleNumberSpec.cs`, `MemberShipExistQueryHandler.cs`, `GetCardSummaryByIdSpec.cs` | Use exact plate matching. The dedicated handler now executes its specification. The general lookup and summary retain their card predicates. |
+| `SubscriberEligibilityService.cs`, `GetActiveSubscriberTicketSpec.cs` | Share the plate comparison across entry preparation, explicit retry and B2 eligibility. Preserve validity checks, ambiguity rejection and card and national ID conflict checks. |
+| `PendingEntryRequest.cs`, `EntryPreparationService.cs` | Use a collation-safe encoded key for new reservations and fresh attempts. Legacy raw snapshots support conflict checks inside the serializable preparation transaction. |
+| `TicketByVehicleNumberSpecification.cs`, `ValidateExitByTextCommandHandler.cs` | Apply exact matching in both exit routes and pass the original text into the plate fallback. QR and card lookup keep their original preprocessing and precedence. |
+| `SearchTicketSpecification.cs`, `SearchTicketArchiveSpecification.cs`, `SearchTicketQuerySpecification.cs`, `GetTicketDetailsSpecification.cs`, `GetParkingMembershipWithPriceSchemaSpec.cs` | Apply normalized substring matching to the plate predicates for active tickets, archives, admin ticket details and membership lists. |
+| `TicketReportSpec.cs`, `ActiveTicketReportSpec.cs`, `ArchivedTicketReportSpec.cs` | Apply normalized substring matching to the vehicle field. The audit found only vehicle projections in the cashier and supervisor collection reports and transaction records. |
+| `VehicleNumberNormalizerTests.cs`, `VehicleNumberIntegrationTests.cs`, `EntranceMqttIntegrationTests.cs`, `AcknowledgedEntryIntegrationTests.cs` | Exercise Unicode and punctuation, SQL translation, API lookup, ambiguity, reporting, legacy keys, MQTT isolation, concurrency and the ACK lifecycle. |
+| `API_CONTRACT_CHANGES.md`, `FRONTEND_INTEGRATION.md`, `TEST_RESULTS.md`, `CHANGED_FILES.md` | Record compatibility, verification and deployment considerations. |
+
+### Deployment and existing data
+
+There is no schema or data migration. Membership, ticket, and report queries read the original plate columns. Recent LPR matching uses the raw plate within the existing gate, controller and duplicate-window predicates. Existing captures and archives retain the old key values, and new captures store the shared comparison key.
+
+The reservation index retains its existing filter, uniqueness and column length. New subscriber reservation keys use a fixed ASCII prefix longer than the legacy 20-character membership plate limit, followed by four hex digits per normalized UTF-16 code unit. This keeps distinct identities separate under the index's existing collation. The original reservation plate is used to detect equivalent legacy reservations even when their persisted keys differ. The serializable transaction, existing unique indexes, and row versions continue to protect payment, subscriber, card, capture, and ticket identity. A legacy failed request gets the new derived key when a fresh attempt starts. Reserved legacy rows remain in place.
+
+Use a coordinated cutover for the entry-writing instances so they all apply the same conflict checks. Before reverting to an older build, allow outstanding entry attempts and the configured capture duplicate window to complete through the normal workflow. The query requires SQL Server 2017 or later for `TRANSLATE`. The schema snapshot and `Database:ApplyMigrationsOnStartup` remain applicable. [SQL Server TRANSLATE documentation](https://learn.microsoft.com/en-us/sql/t-sql/functions/translate-transact-sql).
+
+To inspect pre-existing equivalent active reservations, run this read-only preflight in the approved environment. Review any returned counts with operations before rollout. Existing conflicts are neither merged nor released.
+
+```sql
+DECLARE @Whitespace nvarchar(25) =
+    NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(32) +
+    NCHAR(133) + NCHAR(160) + NCHAR(5760) +
+    NCHAR(8192) + NCHAR(8193) + NCHAR(8194) + NCHAR(8195) + NCHAR(8196) + NCHAR(8197) +
+    NCHAR(8198) + NCHAR(8199) + NCHAR(8200) + NCHAR(8201) + NCHAR(8202) +
+    NCHAR(8232) + NCHAR(8233) + NCHAR(8239) + NCHAR(8287) + NCHAR(12288);
+
+WITH ReservedPlates AS (
+    SELECT REPLACE(TRANSLATE([VehicleNumber] COLLATE Latin1_General_100_BIN2,
+        N'abcdefghijklmnopqrstuvwxyz' + @Whitespace,
+        N'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + REPLICATE(N' ', 25)),
+        N' ', N'') COLLATE Latin1_General_100_BIN2 AS PlateKey
+    FROM dbo.PendingEntryRequests
+    WHERE ResourcesReserved = 1 AND SubscriberId IS NOT NULL
+), DuplicatePlates AS (
+    SELECT COUNT_BIG(*) AS Reservations
+    FROM ReservedPlates
+    WHERE PlateKey <> N''
+    GROUP BY PlateKey
+    HAVING COUNT_BIG(*) > 1
+)
+SELECT COUNT_BIG(*) AS ConflictingPlateGroups, COALESCE(SUM(Reservations), 0) AS ReservationsInConflict
+FROM DuplicatePlates;
+```
+
 ## ACK-based ticket issuance
 
 | File | Change | Reason |

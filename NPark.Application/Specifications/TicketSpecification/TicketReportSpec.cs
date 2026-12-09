@@ -2,6 +2,7 @@
 using NPark.Application.Feature.TicketsManagement.Query.ReportTickets;
 using NPark.Domain.Entities;
 using NPark.Domain.FileNames;
+using LinqKit;
 
 namespace NPark.Application.Specifications.TicketSpecification
 {
@@ -23,9 +24,8 @@ namespace NPark.Application.Specifications.TicketSpecification
             {
                 var searchTerm = request.SearchTerm.Trim();
 
-                AddCriteria(x =>
-                    (x.VehicleNumber != null && x.VehicleNumber.Contains(searchTerm)) ||
-                    (x.UserCollector != null && x.UserCollector.Name.Contains(searchTerm)));
+                var plateMatches = VehicleNumberComparison.Contains<TicketArchive>(x => x.VehicleNumber, searchTerm);
+                AddCriteria(plateMatches.Or(x => x.UserCollector != null && x.UserCollector.Name.Contains(searchTerm)));
             }
 
             Select(x => new ReportTicketsResponse

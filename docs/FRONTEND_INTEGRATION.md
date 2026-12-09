@@ -1,5 +1,13 @@
 # Angular integration
 
+## NPARK-LPR-001 vehicle numbers
+
+Reviewed the local Angular checkout at `3e78f72e6200a5a24ac3245a08d2dd6b4c65f2cc` and its existing working changes. `membership-card.service.ts` sends the expected parameters and reads the existing boolean response from both membership routes. The LPR entry flow in `ticket-component.ts` accepts spaced display values for ordinary Arabic and English plates. The backend continues to require the original AddTicket payload for transport replay.
+
+**Release follow-up for automatic subscriber entry.** The Angular event handler sends the displayed plate through the automatic membership check and may submit a subscriber entry. An OCR read such as `S-UB101` can display as `S U B 101`, so the client can lose the punctuation before sending a separate identity request. The backend uses the raw capture for B2 and is unable to infer that a subsequent text-only submission came from a lossy display value. Coordinate the frontend rollout so the auto-entry path uses an authoritative identity source or requires operator confirmation. The Angular checkout received no edits and was reviewed through source inspection.
+
+`membership-card.service.ts` also strips zero-width format characters in its dedicated route wrapper. Those characters remain significant in backend matching. The unused `loadSubscriberCardThenCreateTicket` helper calls `GetCardSummary` with `VehicleNumber`, but the existing summary query accepts `CardNumber`. The active LPR flow checks membership and submits the plate directly.
+
 ## Pricing separation handoff
 
 1. Remove the tariff selector, its required validator, and the lookup call from Admin Parking Configuration. The existing Admin Configuration and registration services both call `GetWithoudPagination`. Continue that call from registration and membership editing for subscription options. Preserve the independent parking `priceType`, grace, gates, capacity, printer and camera inputs.

@@ -1,5 +1,7 @@
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using LinqKit;
+using NPark.Application.Specifications;
 using NPark.Domain.Entities;
 
 namespace NPark.Application.Services;
@@ -28,12 +30,18 @@ internal sealed class EntryPreparationService(IUnitOfWork db, ParkingBusinessClo
             x.EndDate == null && x.CardNumber != null && x.CardNumber.Trim().ToUpper() == card), ct))
             return Result<GateOperation>.Fail(TicketExitEligibilityService.AsError("VisitorCardAlreadyInUse"));
 
-        if (await db.AnyWithSpecAsync(new Matching<PendingEntryRequest>(x => x.ResourcesReserved && x.Id != entry.Id &&
-            (entry.CardReservationKey != null && x.CardReservationKey == entry.CardReservationKey ||
-             entry.SubscriberId != null && (x.SubscriberId == entry.SubscriberId ||
-                entry.SubscriberNationalId != null && entry.SubscriberNationalId != "" && x.SubscriberNationalId == entry.SubscriberNationalId ||
-                entry.SubscriberVehicleKey != null && x.SubscriberVehicleKey == entry.SubscriberVehicleKey) ||
-             entry.LprCaptureId != null && x.LprCaptureId == entry.LprCaptureId)), ct))
+        // Existing reservations can carry a legacy key. Compare their stored plate inside
+        // the serializable preparation transaction before writing the new unique key.
+        var plate = entry.SubscriberId.HasValue ? entry.VehicleNumber : null;
+        var conflicts = VehicleNumberComparison.Exact<PendingEntryRequest>(x => x.VehicleNumber, plate)
+            .And(x => x.SubscriberId != null)
+            .Or(x => entry.CardReservationKey != null && x.CardReservationKey == entry.CardReservationKey ||
+                     entry.SubscriberId != null && (x.SubscriberId == entry.SubscriberId ||
+                        entry.SubscriberNationalId != null && entry.SubscriberNationalId != "" &&
+                        x.SubscriberNationalId == entry.SubscriberNationalId) ||
+                     entry.LprCaptureId != null && x.LprCaptureId == entry.LprCaptureId)
+            .And(x => x.ResourcesReserved && x.Id != entry.Id);
+        if (await db.AnyWithSpecAsync(new Matching<PendingEntryRequest>(conflicts), ct))
             return Result<GateOperation>.Fail(TicketExitEligibilityService.AsError("EntryResourceReserved"));
 
         return await AuthorizeGateOperationHandler.AuthorizePendingEntryAsync(db, entry, gate, controller, clock.UtcNow, ct, attemptKey);

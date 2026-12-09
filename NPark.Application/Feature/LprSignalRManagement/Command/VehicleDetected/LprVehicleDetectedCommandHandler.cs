@@ -9,6 +9,7 @@ using NPark.Application.Services;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
+using NPark.Domain.Shared;
 
 namespace NPark.Application.Feature.LprSignalRManagement.Command.VehicleDetected;
 
@@ -27,7 +28,7 @@ internal sealed class LprVehicleDetectedCommandHandler(
     {
         var receivedAtUtc = clock.UtcNow;
         var lprIp = request.LprIp.Trim();
-        var vehicleNumber = request.VehicleNumber.Trim();
+        var vehicleNumber = VehicleNumberNormalizer.NormalizeForDisplay(request.VehicleNumber);
         var gate = await db.Repository<ParkingGate>().GetByPropertyAsync(
             x => x.LprIp != null && x.LprIp == lprIp, ct);
         if (gate is null)

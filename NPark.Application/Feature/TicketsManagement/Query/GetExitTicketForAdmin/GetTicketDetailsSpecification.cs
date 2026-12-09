@@ -2,6 +2,8 @@
 using BuildingBlock.Domain.Specification;
 using NPark.Application.Feature.TicketsManagement.Query.GetTicketDetails;
 using NPark.Domain.Entities;
+using LinqKit;
+using NPark.Application.Specifications;
 
 namespace NPark.Application.Feature.TicketsManagement.Query.GetExitTicketForAdmin
 {
@@ -16,11 +18,11 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetExitTicketForAdmi
             {
                 var searchText = request.SearchText.Trim();
 
-                AddCriteria(x =>
+                var plateMatches = VehicleNumberComparison.Contains<Ticket>(x => x.VehicleNumber, searchText);
+                AddCriteria(plateMatches.Or(x =>
                     x.UniqueCode.Contains(searchText) ||
-                    (x.VehicleNumber != null && x.VehicleNumber.Contains(searchText)) ||
                     (x.CardNumber != null && x.CardNumber.Contains(searchText)) ||
-                    (x.SubscriberNationalId != null && x.SubscriberNationalId.Contains(searchText)));
+                    (x.SubscriberNationalId != null && x.SubscriberNationalId.Contains(searchText))));
             }
 
             if (request.FromDate.HasValue)

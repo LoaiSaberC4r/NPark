@@ -1,3 +1,5 @@
+using NPark.Domain.Shared;
+
 namespace NPark.Domain.Entities;
 
 public sealed class LprCapture
@@ -11,7 +13,7 @@ public sealed class LprCapture
         ControllerId = controllerId;
         LprIp = lprIp;
         VehicleNumber = vehicleNumber;
-        NormalizedVehicleNumber = vehicleNumber.Trim().Replace(" ", "").ToUpperInvariant();
+        NormalizedVehicleNumber = VehicleNumberNormalizer.NormalizeForComparison(vehicleNumber);
         CapturedAtUtc = capturedAtUtc;
     }
 
