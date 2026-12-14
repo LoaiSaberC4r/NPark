@@ -6,9 +6,9 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
 {
     public class GetInactiveMembershipSpecification : Specification<ParkingMemberships, GetInactiveMembershipQueryResponse>
     {
-        public GetInactiveMembershipSpecification()
+        public GetInactiveMembershipSpecification(DateTime now)
         {
-            AddCriteria(p => p.EndDate < DateTime.Now);
+            AddCriteria(p => p.EndDate <= now);
             Select(p => new GetInactiveMembershipQueryResponse
             {
                 Id = p.Id,

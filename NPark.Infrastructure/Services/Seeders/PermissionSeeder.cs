@@ -19,6 +19,11 @@ namespace NPark.Infrastructure.Services.Seeders
         public static readonly Guid DeletePermissionId = new("42a3a074-d2c4-459d-bec9-cd6e29b7b38f");
         public static readonly Guid CollectTicketsPermissionId = new("55555555-5555-5555-5555-555555555555");
 
+        public static readonly Guid RenewMembershipsId = new("423cf78c-c539-40f2-b9ff-f17eb6a9ff22");
+        public static readonly Guid ReadMembershipHistoryId = new("43d70859-c011-43aa-862b-46d558a9ee02");
+        public static readonly Guid SettleMembershipsId = new("5d3c7ca1-94c0-42e9-ae3a-e69916bc4296");
+        public static readonly Guid ViewMembershipFinanceId = new("8bac382a-f375-4e90-a299-efec933aa268");
+
         // Parking domain Permissions الجديدة
         public static readonly Guid GenerateTicketPermissionId = new("33333333-3333-3333-3333-333333333333");
 
@@ -57,6 +62,10 @@ namespace NPark.Infrastructure.Services.Seeders
             await AddIfNotExists(GetTicketsPermissionId, "GetTickets", "عرض التذاكر", "Retrieve parking tickets");
             // Add CollectTickets Permission
             await AddIfNotExists(CollectTicketsPermissionId, "CollectTickets", "جمع التذاكر", "Permission to collect tickets from the system");
+            await AddIfNotExists(RenewMembershipsId, "RenewMemberships", "تجديد الاشتراكات", "Confirm membership renewals");
+            await AddIfNotExists(ReadMembershipHistoryId, "ReadMembershipHistory", "سجل الاشتراكات", "View membership history");
+            await AddIfNotExists(SettleMembershipsId, "SettleMemberships", "تسوية الاشتراكات", "Settle membership payments within the current scope");
+            await AddIfNotExists(ViewMembershipFinanceId, "ViewMembershipFinance", "تقارير الاشتراكات", "View system-wide membership financial reports");
             if (toInsert.Count == 0)
             {
                 _logger.LogInformation("All permissions already exist. Skipping PermissionSeeder.");

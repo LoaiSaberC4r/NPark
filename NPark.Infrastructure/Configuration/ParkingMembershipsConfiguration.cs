@@ -17,7 +17,8 @@ namespace NPark.Infrastructure.Configuration
             builder.Property(x => x.VehicleNumber).IsRequired().HasMaxLength(20);
             builder.Property(x => x.CardNumber).IsRequired();
             builder.Property(x => x.CreatedAt).IsRequired();
-            builder.Property(x => x.EndDate).IsRequired();
+            builder.Property(x => x.EndDate).IsRequired().IsConcurrencyToken();
+            builder.Property(x => x.ModifiedOnUtc).IsConcurrencyToken();
             builder.HasOne(x => x.PricingScheme)
                    .WithMany(x => x.ParkingMemberships)
                    .HasForeignKey(x => x.PricingSchemeId)

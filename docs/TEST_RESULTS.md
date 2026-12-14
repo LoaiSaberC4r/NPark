@@ -1,5 +1,70 @@
 # Verification
 
+## Membership lifecycle and finance · 14 December 2026
+
+| Verification | Observed result |
+|---|---|
+| Reviewed baseline | Clean `master` at `50ebb5b102765ea701233225ac75ba1d8ea398a3`. Recent local history includes PRs #10 and #9. The checkout's origin uses NileTronixRepositories/NPark. The reviewed hash matches the supplied baseline. |
+| Baseline Release suite | 134 passed, 0 failed, 0 skipped. Baseline incremental build had 14 warnings and no errors. |
+| Feature Release build | 0 errors, 71 warnings on a non-incremental solution build. No package updates. |
+| Discovery and regression | 150 discovered, 150 distinct TRX test IDs, 150 passed, 0 failed, 0 skipped. All 134 existing cases ran, with the pricing membership fixture adapted to the new confirmation and profile contract. 16 new cases passed. |
+| SQL Server | LocalDB 17.0.4025.3, dedicated instance, isolated databases and loopback Mosquitto on 38921–38924. No production connections or physical controller verification. |
+| Migration | Idempotent delta from `20261201143440_AddAcknowledgedEntryTicketIssuance` applied twice with representative legacy rows. The saved SQL artifact also ran twice through `sqlcmd -b -I` on a separate disposable baseline. Both passes returned the target migration and zero history, payments and settlements. |
+| Model and startup | EF Core 9.0.10 reported no pending changes. Verified the final generated SQL against the supplied artifact ignoring trailing whitespace. Startup tests verified enabled, disabled, missing and overridden settings, seeding order, up-to-date startup, cancellation and connection failure. |
+
+The host used SDK 11.0.101 to build the existing net8.0 solution and runtime 8.0.34 for tests. Set `NPARK_TEST_SQL` only to an isolated SQL Server with disposable database privileges. Set `NPARK_TEST_MQTT_PORT` to an independent loopback listener with a successful test publish. The standard single-listener invocation is suitable for a sequential run.
+
+```powershell
+git rev-parse HEAD
+git status --short
+git log -5 --oneline
+dotnet --info
+dotnet restore NPark.sln
+dotnet build NPark.sln --no-restore --configuration Release
+dotnet build NPark.sln --no-restore --configuration Release --no-incremental
+dotnet test NPark.sln --configuration Release --no-build --list-tests
+dotnet test NPark.sln --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build
+```
+
+The unfiltered command ran on the baseline. The feature run used the same solution command with four disjoint `--filter` values and TRX logging, one broker per process. Distribute the discovered `ParkingWorkflowIntegrationTests` methods in order by zero-based index modulo four. Include the classes below in the corresponding group. The group counts sum to the discovery count. No group skipped SQL or MQTT cases. The final clean build also passed all 16 new cases in a dedicated rerun with `dotnet test NPark.sln --configuration Release --no-build --filter "FullyQualifiedName~NPark.Tests.Membership|FullyQualifiedName~ParkingWorkflowIntegrationTests.Membership"`.
+
+| Group | Other test classes | Passed |
+|---|---|---|
+| 0 | DatabaseStartupTests, GateProtocolTests | 49 |
+| 1 | LegacyMigrationTests, ParkingEventProtocolTests, MembershipLifecycleTests | 34 |
+| 2 | PricingSchemeMigrationTests, PricingSchemeDomainTests | 24 |
+| 3 | VehicleNumberNormalizerTests, MembershipMigrationTests | 43 |
+
+### Evidence by behavior
+
+| Cases | What the tests exercised |
+|---|---|
+| `MembershipLifecycleTests` (8) | Active, expired and boundary renewals, days, hours, calendar years, identity and attachment preservation, paid and free snapshots, Cairo 23-hour and 25-hour reporting days. |
+| `MembershipMultipartAuthorizationProfileHistoryAndLostResponseAcrossRestart` | Multipart add and profile-only edit, attachment replacement/removal, changed payload, authenticated identity, anonymous and unauthorized calls, restart after accepted creation and renewal, price change and cross-employee replay. |
+| `MembershipLegacyEditExpiredBoundaryEarlyPlanSwitchAndFreeRenewal` | Legacy incompatible plan, expired phone edit, zero-price creation and renewal, exact end in active/inactive lists, early switch from days to annual with full charge. |
+| `MembershipValidationStalePriceAndDurationAtomicRollbackAndDatabaseGuards` | Missing UUID, payment confirmation or quote, changed price and changed duration, duplicate identity, forced payment rejection on create and renew, batch line failure, duplicate payment index, direct mutation, deletion and reversal rejection. |
+| `MembershipConcurrentRetriesStaleConfirmationsAndSettlementHaveSingleWinners` | Three concurrent creates, duplicate and distinct concurrent renewal requests, profile edit racing renewal, concurrent handover of identical funds and mixed settled/unsettled rejection. |
+| `MembershipSettlementChecksScopeTotalSelectionAndImmutableReplay` | Filtered and paged totals, preview, stale IDs, non-supervisor and missing permission, wrong scope, wrong employee, missing and duplicate IDs, total mismatch, full batch, reversed-order replay, different supervisor and snapshot stability after name changes. |
+| `MembershipOfficePaymentsNeverRequireAFabricatedGateOrLeakAcrossScopes` | Gate-free JWT, office handover, cross-gate rejection and cross-operation UUID conflict. |
+| `MembershipRevenueUsesCairoPaymentDateAndSeparatesLaterSettlement` | 20 ticket + 25 subscriber sanction + 500 creation + 500 renewal = 1,045. Across midnight the payment-day dashboard stayed at 1,025 excluding the previous day's 20. Collected 500 and pending 525 reconciled. The settlement day had no new fee revenue. Checked history, employee, supervisor and revenue endpoints. |
+| `MembershipUpgradeTwicePreservesLegacyMembersAndParkingLedger` | Old active and expired records, plan, card, attachment, active and archived ticket prices, UTC confirmations, row versions, sanction, supervisor collection and detail IDs. Verified 12 restrictive FKs and three triggers, empty new tables and consistent model. |
+| Existing suite | ACK issuance and retry, entry and exit pricing, eligibility, LPR normalization, simulated hardware and software exits, MQTT correlation, timeout recovery, sanctions and overnight renewal, supervisor settlement, ticket archival, migration and reports. |
+
+Focused runs exposed a settlement replay failure while EF materialized a fixed-size collection. A mutable backing list fixed it. The repeated HTTP response then matched the original and passed in the full run. A later verification rebuild overlapped a still-running testhost and hit MSB3021/MSB3027 file locks. The clean rebuild after the process ended succeeded. No known failing test remains. HTTP replay after a lost response was simulated by retry and restart. An actual network break during SQL commit was not injected.
+
+### Existing build warnings
+
+The solution reports NU1603 because Serilog.Expressions 3.4.2 resolves to 4.0.0. Dependency advisories from restore remain open. No dependencies were upgraded in this task.
+
+| Package | NuGet advisory output |
+|---|---|
+| MailKit 4.14.1 | NU1902 moderate GHSA-9j88-vvj5-vhgr |
+| MimeKit 4.14.0 | NU1902 moderate GHSA-g7hc-96xr-gvvx |
+| SixLabors.ImageSharp 3.1.12 | NU1902 moderate GHSA-gwg2-r3hj-4w44, GHSA-wmxv-xphr-5c9g. NU1903 high GHSA-j3p4-wp97-rph4, GHSA-j9gm-c75j-xc9q, GHSA-jjfr-hcj7-qf5w and GHSA-v76p-62qx-wwq2. |
+
+Additional solution warnings were CA1416, CS0168, CS0618, CS0649, CS4014, CS8602, CS8618, CS8619, CS8714, CS8981, SYSLIB0053 and xUnit2031. Review package risk independently before activation.
+
 The solution targets .NET 8 and uses the existing EF Core SQL Server stack. Verification used a local SQL Server Express instance with disposable databases and a dedicated loopback Mosquitto listener. No production database or physical gate was used.
 
 ## NPARK-LPR-001 vehicle numbers

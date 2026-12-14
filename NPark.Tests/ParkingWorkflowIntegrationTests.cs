@@ -548,13 +548,13 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             await host.StartAsync();
         }
 
-        public async Task<HttpClient> CreateHttpClientAsync(Guid gateId, Guid userId)
+        public async Task<HttpClient> CreateHttpClientAsync(Guid? gateId, Guid userId)
         {
             await using var db = OpenDb();
             await using var scope = host.Services.CreateAsyncScope();
             var provider = scope.ServiceProvider.GetRequiredService<IJwtProvider>();
             var token = await provider.Generate(await db.Set<User>().SingleAsync(x => x.Id == userId),
-                await db.Set<ParkingGate>().SingleAsync(x => x.Id == gateId));
+                gateId.HasValue ? await db.Set<ParkingGate>().SingleAsync(x => x.Id == gateId) : null);
             return new HttpClient
             {
                 BaseAddress = new Uri(Assert.Single(host.Urls)),
@@ -578,11 +578,13 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
                 [verification.GenerateComplexByte5FromGuid(ticket.UniqueGuidPart)]).ToArray());
         }
 
-        public async Task<T> SendAsync<T>(IRequest<T> request, Guid gate, Guid user, string role)
+        public async Task<T> SendAsync<T>(IRequest<T> request, Guid gate, Guid user, string role, params string[] permissions)
         {
             await using var scope = host.Services.CreateAsyncScope();
             var http = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
             http.HttpContext = Context(gate, user, role);
+            foreach (var permission in permissions)
+                ((ClaimsIdentity)http.HttpContext.User.Identity!).AddClaim(new Claim(JwtClaimTypesCustom.Permission, permission));
             try { return await scope.ServiceProvider.GetRequiredService<ISender>().Send(request); }
             finally { http.HttpContext = null; }
         }

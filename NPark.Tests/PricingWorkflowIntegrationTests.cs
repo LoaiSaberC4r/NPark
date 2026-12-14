@@ -128,20 +128,22 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var (entrance, subscription, exit) = await SeedPricingAsync(fixture);
         var register = new AddParkingMembershipCommand
         {
+            RequestId = Guid.NewGuid(), PaymentConfirmed = true, ExpectedAmount = 500,
+            ExpectedDurationType = DurationType.Days, ExpectedDurationValue = 30,
             Name = "Member", NationalId = "10000000000001", Phone = "01000000000",
             VehicleNumber = "SUB 1", CardNumber = "test-subscription"
         };
         foreach (var scheme in new[] { entrance, exit })
         {
             var rejected = await fixture.SendAsync(register with { PricingSchemeId = scheme.Id },
-                data.EntryGate, data.Supervisor, "Supervisor");
+                data.EntryGate, data.Supervisor, "Supervisor", "Create");
             Assert.Contains(rejected.Errors, error => error.Code == "PricingScheme.Subscription.Required");
         }
 
         await using var db = fixture.OpenDb();
         Assert.Empty(await db.Set<ParkingMemberships>().ToListAsync());
-        (await fixture.SendAsync(register with { PricingSchemeId = subscription.Id },
-            data.EntryGate, data.Supervisor, "Supervisor")).ThrowIfFailure();
+        Assert.True((await fixture.SendAsync(register with { PricingSchemeId = subscription.Id },
+            data.EntryGate, data.Supervisor, "Supervisor", "Create")).IsSuccess);
 
         var stored = await db.Set<ParkingMemberships>().SingleAsync();
         Assert.Equal(subscription.Id, stored.PricingSchemeId);
@@ -157,15 +159,15 @@ public sealed partial class ParkingWorkflowIntegrationTests
         foreach (var scheme in new[] { entrance, exit })
         {
             var rejected = await fixture.SendAsync(update with { PricingSchemeId = scheme.Id },
-                data.EntryGate, data.Supervisor, "Supervisor");
-            Assert.Contains(rejected.Errors, error => error.Code == "PricingScheme.Subscription.Required");
+                data.EntryGate, data.Supervisor, "Supervisor", "Update");
+            Assert.Contains(rejected.Errors, error => error.Code == "Membership.PlanChangeRequiresRenewal");
         }
         var after = await db.Set<ParkingMemberships>().AsNoTracking().Include(member => member.Attachments).SingleAsync();
         Assert.Equal((stored.Id, stored.Name, stored.EndDate, subscription.Id),
             (after.Id, after.Name, after.EndDate, after.PricingSchemeId));
         Assert.Equal(attachment.Id, Assert.Single(after.Attachments).Id);
         (await fixture.SendAsync(update with { PricingSchemeId = subscription.Id, RemoveAttachmentIds = null },
-            data.EntryGate, data.Supervisor, "Supervisor")).ThrowIfFailure();
+            data.EntryGate, data.Supervisor, "Supervisor", "Update")).ThrowIfFailure();
         Assert.Equal("Changed", (await db.Set<ParkingMemberships>().AsNoTracking().SingleAsync()).Name);
     }
 

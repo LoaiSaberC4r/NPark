@@ -323,6 +323,250 @@ namespace NPark.Infrastructure.Migrations
                     b.ToTable("LprCapturesArchive", (string)null);
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Action")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("DurationType")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DurationValue")
+                        .HasColumnType("int");
+
+                    b.Property<TimeSpan?>("EndTime")
+                        .HasColumnType("time");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("MemberName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<Guid>("MembershipId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("NewEndDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("PerformedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("PerformedByName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid>("PerformedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("PeriodStartDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("PreviousEndDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("PreviousPricingSchemeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("PreviousPricingSchemeName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<Guid>("PricingSchemeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("PricingSchemeName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<decimal>("PricingSchemePrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<TimeSpan?>("StartTime")
+                        .HasColumnType("time");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MembershipId")
+                        .IsUnique()
+                        .HasFilter("[Action] = 1");
+
+                    b.HasIndex("PerformedByUserId");
+
+                    b.HasIndex("PreviousPricingSchemeId");
+
+                    b.HasIndex("PricingSchemeId");
+
+                    b.HasIndex("RequestId")
+                        .IsUnique();
+
+                    b.HasIndex("BusinessDate", "PerformedAtUtc");
+
+                    b.HasIndex("MembershipId", "PerformedAtUtc");
+
+                    b.ToTable("MembershipHistory", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_MembershipHistory_Period", "[NewEndDate] > [PeriodStartDate] AND [PricingSchemePrice] >= 0 AND [DurationValue] > 0 AND [DurationType] IN (1,2,3) AND (([Action] = 1 AND [PreviousEndDate] IS NULL AND [PreviousPricingSchemeId] IS NULL) OR ([Action] = 2 AND [PreviousEndDate] IS NOT NULL AND [PreviousPricingSchemeId] IS NOT NULL AND [PeriodStartDate] >= [PreviousEndDate]))");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipSettlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("EmployeeName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid>("EmployeeUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<Guid?>("GateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("SettledAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("SupervisorName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid>("SupervisorUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("TotalAmount")
+                        .HasPrecision(21, 2)
+                        .HasColumnType("decimal(21,2)");
+
+                    b.Property<int>("TransactionCount")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BusinessDate");
+
+                    b.HasIndex("RequestId")
+                        .IsUnique();
+
+                    b.HasIndex("EmployeeUserId", "SettledAtUtc");
+
+                    b.HasIndex("GateId", "BusinessDate");
+
+                    b.HasIndex("SupervisorUserId", "SettledAtUtc");
+
+                    b.ToTable("MembershipSettlements", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_MembershipSettlements_Total", "[TotalAmount] > 0 AND [TransactionCount] > 0");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipTransaction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("GateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("MembershipHistoryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("MembershipId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("PaymentConfirmedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("ReceivedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("SettledAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("SettlementId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("TransactionType")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MembershipHistoryId")
+                        .IsUnique();
+
+                    b.HasIndex("MembershipId");
+
+                    b.HasIndex("PaymentConfirmedAtUtc");
+
+                    b.HasIndex("RequestId")
+                        .IsUnique();
+
+                    b.HasIndex("SettlementId");
+
+                    b.HasIndex("BusinessDate", "TransactionType");
+
+                    b.HasIndex("GateId", "SettlementId", "BusinessDate");
+
+                    b.HasIndex("ReceivedByUserId", "SettlementId", "BusinessDate");
+
+                    b.ToTable("MembershipTransactions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_MembershipTransactions_Payment", "[Amount] > 0 AND [TransactionType] IN (1,2) AND (([SettlementId] IS NULL AND [SettledAtUtc] IS NULL) OR ([SettlementId] IS NOT NULL AND [SettledAtUtc] IS NOT NULL))");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.ONVIFCameraSetting", b =>
                 {
                     b.Property<Guid>("Id")
@@ -614,9 +858,11 @@ namespace NPark.Infrastructure.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<DateTime>("EndDate")
+                        .IsConcurrencyToken()
                         .HasColumnType("datetime2");
 
                     b.Property<DateTime?>("ModifiedOnUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("datetime2");
 
                     b.Property<string>("Name")
@@ -1766,6 +2012,85 @@ namespace NPark.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipHistory", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.ParkingMemberships", null)
+                        .WithMany()
+                        .HasForeignKey("MembershipId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("PerformedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.PricingScheme", null)
+                        .WithMany()
+                        .HasForeignKey("PreviousPricingSchemeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NPark.Domain.Entities.PricingScheme", null)
+                        .WithMany()
+                        .HasForeignKey("PricingSchemeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipSettlement", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.ParkingGate", null)
+                        .WithMany()
+                        .HasForeignKey("GateId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("SupervisorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipTransaction", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.ParkingGate", null)
+                        .WithMany()
+                        .HasForeignKey("GateId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NPark.Domain.Entities.MembershipHistory", "History")
+                        .WithOne("Payment")
+                        .HasForeignKey("NPark.Domain.Entities.MembershipTransaction", "MembershipHistoryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.ParkingMemberships", null)
+                        .WithMany()
+                        .HasForeignKey("MembershipId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReceivedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.MembershipSettlement", null)
+                        .WithMany("Transactions")
+                        .HasForeignKey("SettlementId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("History");
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.OrderPricingSchema", b =>
                 {
                     b.HasOne("NPark.Domain.Entities.PricingScheme", "PricingScheme")
@@ -2080,6 +2405,16 @@ namespace NPark.Infrastructure.Migrations
                         .HasForeignKey("TicketExceedTransactionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipHistory", b =>
+                {
+                    b.Navigation("Payment");
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.MembershipSettlement", b =>
+                {
+                    b.Navigation("Transactions");
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.ParkingMemberships", b =>

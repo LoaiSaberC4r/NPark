@@ -2,6 +2,8 @@
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using NPark.Api.Attribute;
+using NPark.Application.Feature.ParkingMembershipsManagement;
 using NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsReport;
 using NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport;
 using NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport;
@@ -19,6 +21,27 @@ namespace NPark.Api.Controllers
         {
             _sender = sender ?? throw new ArgumentNullException(nameof(sender));
         }
+
+        [Permission("ViewMembershipFinance")]
+        [HttpGet("membership-revenue")]
+        public async Task<IActionResult> MembershipRevenue([FromQuery] PaymentFilter filter, CancellationToken ct) =>
+            (await _sender.Send(new GetMembershipPayments(filter), ct)).ToIActionResult(ct);
+
+        [Permission("ViewMembershipFinance")]
+        [HttpGet("membership-employees/{id:guid}/collections")]
+        public async Task<IActionResult> MembershipCollections(Guid id, [FromQuery] PaymentFilter filter, CancellationToken ct) =>
+            (await _sender.Send(new GetMembershipPayments(filter with { EmployeeUserId = id }), ct)).ToIActionResult(ct);
+
+        [Permission("ViewMembershipFinance")]
+        [HttpGet("membership-supervisors/{id:guid}/settlements")]
+        public async Task<IActionResult> MembershipSettlements(Guid id, [FromQuery] SettlementFilter filter, CancellationToken ct) =>
+            (await _sender.Send(new GetMembershipSettlements(filter with { SupervisorUserId = id }, FinancialReport: true), ct))
+                .ToIActionResult(ct);
+
+        [Permission("ViewMembershipFinance")]
+        [HttpGet("membership-history")]
+        public async Task<IActionResult> MembershipHistory([FromQuery] MembershipPeriod filter, CancellationToken ct) =>
+            (await _sender.Send(new GetMembershipHistory(null, filter), ct)).ToIActionResult(ct);
 
         [HttpGet("entrance-cashiers/{userId:guid}/tickets")]
         public async Task<IActionResult> GetEntranceCashierTicketsReport(

@@ -1,4 +1,5 @@
 using NPark.Application.Services;
+using NPark.Application.Feature.ParkingMembershipsManagement;
 using NPark.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 using NPark.Domain.Entities;
@@ -55,8 +56,8 @@ namespace NPark.Infrastructure.Services
             var operationalInside = liveTicketsQuery.Where(t => t.EndDate == null &&
                 t.EntryConfirmationStatus != EntryConfirmationStatus.Pending &&
                 !successfulExitsPendingArchive.Any(o => o.TicketIdSnapshot == t.Id));
-            var utcStart = _clock.ToUtc(start);
-            var utcEnd = _clock.ToUtc(end);
+            var utcStart = _clock.StartOfDayUtc(fromDate);
+            var utcEnd = _clock.StartOfDayUtc(toDate.AddDays(1));
             var liveEnteredInPeriodQuery = liveTicketsQuery.Where(t =>
                 t.EntryConfirmedAtUtc != null ? t.EntryConfirmedAtUtc >= utcStart && t.EntryConfirmedAtUtc < utcEnd :
                 t.EntryConfirmationStatus == EntryConfirmationStatus.Legacy && t.StartDate >= start && t.StartDate < end);
@@ -226,11 +227,13 @@ namespace NPark.Infrastructure.Services
                 .Where(x => !x.IsSupervisorCollected)
                 .Sum(x => x.ExceedAmount);
 
-            var totalRevenue = ticketBaseRevenue + totalExceedRevenue;
+            var fees = await MembershipTotals.CalculateAsync(_context.Set<MembershipTransaction>().AsNoTracking()
+                .Where(x => x.BusinessDate >= fromDate && x.BusinessDate <= toDate), cancellationToken);
+            var totalRevenue = ticketBaseRevenue + totalExceedRevenue + fees.TotalMembershipRevenue;
 
-            var collectedRevenue = collectedTicketBaseRevenue + collectedExceedRevenue;
+            var collectedRevenue = collectedTicketBaseRevenue + collectedExceedRevenue + fees.SettledMembershipRevenue;
 
-            var pendingRevenue = pendingTicketBaseRevenue + pendingExceedRevenue;
+            var pendingRevenue = pendingTicketBaseRevenue + pendingExceedRevenue + fees.UnsettledMembershipRevenue;
 
             // =========================================================
             // 7) MEMBERSHIP / WALK-IN
@@ -264,7 +267,7 @@ namespace NPark.Infrastructure.Services
             // =========================================================
             // 8) SUBSCRIPTIONS SNAPSHOT
             // =========================================================
-            var now = DateTime.Now;
+            var now = _clock.LocalNow;
 
             var subscriptionCount = await _context.Set<ParkingMemberships>()
                 .AsNoTracking()
@@ -272,18 +275,18 @@ namespace NPark.Infrastructure.Services
 
             var activeSubscriptionCount = await _context.Set<ParkingMemberships>()
                 .AsNoTracking()
-                .Where(m => m.EndDate >= now)
+                .Where(m => m.CreatedAt <= now && m.EndDate > now)
                 .CountAsync(cancellationToken);
 
             var inactiveSubscriptionCount = await _context.Set<ParkingMemberships>()
                 .AsNoTracking()
-                .Where(m => m.EndDate < now)
+                .Where(m => m.EndDate <= now)
                 .CountAsync(cancellationToken);
 
             var membershipsExpiringNext7Days = await _context.Set<ParkingMemberships>()
                 .AsNoTracking()
                 .CountAsync(
-                    m => m.EndDate >= now && m.EndDate <= now.AddDays(7),
+                    m => m.CreatedAt <= now && m.EndDate > now && m.EndDate <= now.AddDays(7),
                     cancellationToken);
 
             // =========================================================
@@ -610,6 +613,15 @@ namespace NPark.Infrastructure.Services
                 MembershipTicketsCount = membershipTicketsCount,
                 WalkInTicketsCount = walkInTicketsCount,
                 MembershipRelatedRevenue = membershipRelatedRevenue,
+                TotalMembershipRevenue = fees.TotalMembershipRevenue,
+                NewMembershipRevenue = fees.NewMembershipRevenue,
+                MembershipRenewalRevenue = fees.MembershipRenewalRevenue,
+                SettledMembershipRevenue = fees.SettledMembershipRevenue,
+                UnsettledMembershipRevenue = fees.UnsettledMembershipRevenue,
+                NewMembershipTransactionsCount = fees.NewMembershipTransactionsCount,
+                RenewalTransactionsCount = fees.RenewalTransactionsCount,
+                SettledMembershipTransactionsCount = fees.SettledMembershipTransactionsCount,
+                UnsettledMembershipTransactionsCount = fees.UnsettledMembershipTransactionsCount,
                 WalkInRevenue = walkInRevenue,
 
                 // Duration
@@ -770,6 +782,16 @@ namespace NPark.Infrastructure.Services
         public int WalkInTicketsCount { get; init; }
 
         public decimal MembershipRelatedRevenue { get; init; }
+
+        public decimal TotalMembershipRevenue { get; init; }
+        public decimal NewMembershipRevenue { get; init; }
+        public decimal MembershipRenewalRevenue { get; init; }
+        public decimal SettledMembershipRevenue { get; init; }
+        public decimal UnsettledMembershipRevenue { get; init; }
+        public int NewMembershipTransactionsCount { get; init; }
+        public int RenewalTransactionsCount { get; init; }
+        public int SettledMembershipTransactionsCount { get; init; }
+        public int UnsettledMembershipTransactionsCount { get; init; }
 
         public decimal WalkInRevenue { get; init; }
 

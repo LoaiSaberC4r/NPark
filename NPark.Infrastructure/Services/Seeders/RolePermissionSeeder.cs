@@ -58,6 +58,11 @@ namespace NPark.Infrastructure.Services.Seeders
             await AddIfNotExists(RoleSeeder.SupervisorRoleId, PermissionSeeder.CollectTicketsPermissionId);
             await AddIfNotExists(RoleSeeder.SupervisorRoleId, PermissionSeeder.GetTicketsPermissionId);
 
+            await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.RenewMembershipsId);
+            await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.ReadMembershipHistoryId);
+            await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.ViewMembershipFinanceId);
+            await AddIfNotExists(RoleSeeder.SupervisorRoleId, PermissionSeeder.SettleMembershipsId);
+
             if (toInsert.Count == 0)
             {
                 _logger.LogInformation("All RolePermission mappings already exist. Skipping RolePermissionSeeder.");

@@ -1,5 +1,47 @@
 # SQL Server migration
 
+## Membership lifecycle upgrade
+
+Target SQL Server at `20261201143440_AddAcknowledgedEntryTicketIssuance`. Upgrade to `20261214161522_AddMembershipLifecycleFinancialIntegration` using [the reviewed idempotent script](MEMBERSHIP_LIFECYCLE_UPGRADE.sql). It is a delta from the ACK baseline. Establish earlier migrations separately if the target is older. EF tools use `NPark.Infrastructure`, `NPark.Api` and `NParkDBContext`. Generate the script after a Release build.
+
+```powershell
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build
+dotnet ef migrations script 20261201143440_AddAcknowledgedEntryTicketIssuance 20261214161522_AddMembershipLifecycleFinancialIntegration --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build --output docs/MEMBERSHIP_LIFECYCLE_UPGRADE.sql
+```
+
+The upgrade adds `MembershipHistory`, `MembershipTransactions` and `MembershipSettlements`. Only the new tables receive constraints, triggers and indexes. No old table, validity date, ticket, payment, settlement or attachment requires conversion. EndDate and ModifiedOnUtc are EF concurrency tokens on existing membership columns. The new nullable SettlementId is a concurrency token on payments. The script records the migration in EF history. Permission and role seeders run at application startup.
+
+### Coordinated cutover
+
+1. Confirm the target server and database, ACK migration, appropriate SQL Server compatibility and `Africa/Cairo` timezone data. Capture row counts, membership IDs and dates, ticket and sanction totals, settlement balances and pending commands. Take a full database backup and a matching media backup. Rehearse restore and migration on an isolated copy. Retain transaction log recovery points.
+2. Validate the [new web client requirements](FRONTEND_INTEGRATION.md#membership-payments-and-settlement) in staging. Schedule a maintenance window. Drain active writers and prevent old API instances and old forms from accepting purchases or edits. Do not let mixed versions write memberships.
+3. Use an authorized migration account with DDL rights. Inspect the delta. Use a SQL client that handles GO, stops on errors and enables QUOTED_IDENTIFIER for the filtered unique index. An example against an approved staging target is `sqlcmd -S "$env:STAGING_SERVER" -d "$env:STAGING_DATABASE" -E -b -I -i docs/MEMBERSHIP_LIFECYCLE_UPGRADE.sql`. The application account needs normal EF write access and transaction-owned `sys.sp_getapplock` support. Restrict DDL, direct ledger writes and trigger administration.
+4. Confirm the new EF migration, 12 restrictive foreign keys, three enabled protection triggers and the unique request, creation and history-to-payment indexes. Check old data against the preflight. Before new writes all three tables should be empty. Never populate them from historic audit logs or current plan prices.
+5. Start the upgraded API. Keep `Database:ApplyMigrationsOnStartup` under the existing deployment policy. Startup checks pending migrations before seeding and worker initialization. Disabled automatic migration blocks a stale database. Enabled migration applies and verifies the pending list. The usual non-destructive seeding adds Admin renewal, history and system finance access and Supervisor membership settlement. Review role mappings and permission IDs before rollout. Confirm employee Create, Update, Read, renewal and history assignments individually. Renew JWTs after seeding.
+6. Activate the compatible client with the backend. Verify profile edits, new receipts, exact-expiration renewal, permission denials, employee vs supervisor scopes, dashboard totals and a complete handover in staging. At cutover reconcile the first authorized real operations. Monitor failed confirmations, retry conflicts, lock waits, retained uploads, mismatched batch totals and outstanding cash.
+
+### Rollback and reconciliation
+
+If acceptance fails, suspend membership writes and preserve the schema, evidence, application logs, media and all accepted receipts. Prefer a forward correction. Keep legacy edit and purchase paths disabled even when rolling back unrelated application traffic. Restore a pre-release backup only in an isolated recovery environment for comparison. Never discard transactions accepted after that backup. The migration refuses a downgrade when history or settlements exist. No destructive downgrade is part of the rollout procedure.
+
+Run these read-only checks after activating writes. Both result sets should be empty. Use the original receipt IDs when investigating.
+
+```sql
+SELECT h.Id, h.RequestId, h.PricingSchemePrice, t.Amount
+FROM dbo.MembershipHistory h
+LEFT JOIN dbo.MembershipTransactions t ON t.MembershipHistoryId = h.Id
+WHERE (h.PricingSchemePrice > 0 AND t.Id IS NULL)
+   OR (h.PricingSchemePrice = 0 AND t.Id IS NOT NULL)
+   OR h.PricingSchemePrice <> t.Amount OR h.RequestId <> t.RequestId;
+
+SELECT s.Id, s.TotalAmount, SUM(t.Amount) AS PaymentSum,
+       s.TransactionCount, COUNT(t.Id) AS PaymentCount
+FROM dbo.MembershipSettlements s
+LEFT JOIN dbo.MembershipTransactions t ON t.SettlementId = s.Id
+GROUP BY s.Id, s.TotalAmount, s.TransactionCount
+HAVING s.TransactionCount <> COUNT(t.Id) OR s.TotalAmount <> SUM(t.Amount);
+```
+
 ## ACK-based ticket issuance
 
 The pricing baseline is `20261201132947_SeparatePricingSchemeTypes`. Migration `20261201143440_AddAcknowledgedEntryTicketIssuance` adds `PendingEntryRequests`, `PendingEntryAttachments` and nullable entry request and retry identifiers on `GateOperations`. Historical tickets, operations, collections and the existing command sequence are preserved. The new schema includes row versions, unique request, ticket, QR, event and attempt identities, and filtered unique resource reservations. Foreign keys link requests to the gate, actor, settlement collector and hardware event and link attempts and attachments to the entry request. Capture IDs remain traceable across active and archived captures.
