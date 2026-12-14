@@ -1,5 +1,4 @@
-using Microsoft.AspNetCore.Http;
-using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.Finance;
 using NPark.Application.Services;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
@@ -9,6 +8,7 @@ using NPark.Application.Feature.TicketsManagement.Command.CalculateSalary;
 using NPark.Application.Specifications.ParkingMembershipSpecification;
 using NPark.Application.Specifications.TicketSpecification;
 using NPark.Domain.Entities;
+using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryForSubscriber
@@ -20,8 +20,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryFor
         private readonly IGenericRepository<Ticket> _ticketRepository;
         private readonly ITicketExitEligibilityService _eligibility;
         private readonly ParkingBusinessClock _clock;
-        private readonly IHttpContextAccessor _http;
-        private readonly ITokenReader _tokens;
+        private readonly ExitPricingAccess _access;
         private readonly SanctionCatalogSelection _catalog;
         private readonly ILogger<CalculateSalaryForSubscriberCommandHandler> _logger;
 
@@ -29,12 +28,11 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryFor
             IGenericRepository<ParkingMemberships> parkingMembershipsRepository,
             IGenericRepository<Ticket> ticketRepository,
             ILogger<CalculateSalaryForSubscriberCommandHandler> logger, ITicketExitEligibilityService eligibility,
-            ParkingBusinessClock clock, IHttpContextAccessor http, ITokenReader tokens, SanctionCatalogSelection catalog)
+            ParkingBusinessClock clock, ExitPricingAccess access, SanctionCatalogSelection catalog)
         {
             _eligibility = eligibility;
             _clock = clock;
-            _http = http;
-            _tokens = tokens;
+            _access = access;
             _catalog = catalog;
             _parkingMembershipsRepository = parkingMembershipsRepository
                 ?? throw new ArgumentNullException(nameof(parkingMembershipsRepository));
@@ -49,6 +47,8 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryFor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            var gate = await _access.GateAsync(cancellationToken);
+            if (gate == null) return Result<CalculateSalaryCommandResponse>.Fail(FinanceAccess.Denied);
             try
             {
                 // ---------------------------
@@ -112,11 +112,14 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryFor
                 // ---------------------------
                 // 4) Build response (subscriber = 0 total salary)
                 // ---------------------------
+                if (!ticket.IsSubscriber || ticket.EndDate.HasValue || ticket.EntryConfirmationStatus == EntryConfirmationStatus.Pending ||
+                    !await _access.CanAccessAsync(ticket, gate, cancellationToken))
+                    return Result<CalculateSalaryCommandResponse>.Fail(FinanceAccess.Denied);
                 var selection = await _catalog.LoadAsync(request.SanctionIds, cancellationToken);
                 if (selection.IsFailure)
                     return Result<CalculateSalaryCommandResponse>.Fail(selection.Errors);
 
-                var assessment = await _eligibility.EvaluateAsync(ticket, _http.HttpContext?.User.GetGateId(_tokens), cancellationToken);
+                var assessment = await _eligibility.EvaluateAsync(ticket, gate.Id, cancellationToken);
                 var response = CalculateSalaryCommandResponse.From(ticket, assessment, selection.Value.Sum(x => x.Amount));
 
                 return Result<CalculateSalaryCommandResponse>.Ok(response);

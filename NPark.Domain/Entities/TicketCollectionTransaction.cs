@@ -29,6 +29,23 @@ namespace NPark.Domain.Entities
 
         public DateTime CollectedAt { get; private set; }
 
+        // Null request metadata identifies a legacy handover, never a synthetic request.
+        public Guid? RequestId { get; private set; }
+        public string? RequestFingerprint { get; private set; }
+        public DateTime? SettledAtUtc { get; private set; }
+
+        public static TicketCollectionTransaction Confirm(Guid gateId, Guid supervisor, DateTime local,
+            DateTime utc, Guid requestId, string fingerprint)
+        {
+            if (requestId == Guid.Empty || fingerprint.Length != 64 || utc.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("A settlement requires an identity, fingerprint and UTC time.");
+            var batch = Create(TicketCollectionTransactionType.ParkingBatch, gateId, supervisor, local);
+            batch.RequestId = requestId;
+            batch.RequestFingerprint = fingerprint;
+            batch.SettledAtUtc = utc;
+            return batch;
+        }
+
         public int TotalItemsCollected { get; private set; }
 
         public decimal TotalAmountCollected { get; private set; }
@@ -71,8 +88,8 @@ namespace NPark.Domain.Entities
                 throw new InvalidOperationException("Ticket snapshot belongs to another collection transaction.");
 
             _tickets.Add(ticket);
-
-            RecalculateTotals();
+            TotalItemsCollected++;
+            TotalAmountCollected += ticket.AmountCollected;
         }
 
         public void BuildLinesFromTickets()

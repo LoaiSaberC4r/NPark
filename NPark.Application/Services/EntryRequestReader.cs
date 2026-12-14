@@ -48,7 +48,7 @@ internal sealed class EntryRequestReader(IDbContextProvider provider, IUnitOfWor
             EntryStatus = entry.Status.ToString(),
             IsAutomatic = entry.HardwareEventId.HasValue,
             IsSubscriber = entry.SubscriberId.HasValue,
-            PaymentConfirmed = entry.PaymentConfirmedAtUtc.HasValue,
+            PaymentConfirmed = entry.BaseAmount > 0 && entry.PaymentConfirmedAtUtc.HasValue,
             PaidAmount = entry.PaymentConfirmedAtUtc.HasValue ? entry.BaseAmount : 0,
             RetryAllowed = entry.Status == EntryRequestStatus.AttemptFailed,
             ReasonCode = operation.ErrorCode,

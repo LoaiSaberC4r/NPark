@@ -276,6 +276,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await SetPricingModeAsync(fixture, PriceType.Exit, TimeSpan.FromMinutes(30));
         var started = fixture.Clock.LocalNow.AddMinutes(-5);
         var pending = Ticket.Create(started, 0, data.EntryGate, data.EntryCashier, fixture.Clock.BusinessDate, PriceType.Exit);
+        pending.ConfirmEntry(fixture.Clock.UtcNow);
         db.Add(pending);
         await db.SaveChangesAsync();
         await db.Database.ExecuteSqlInterpolatedAsync(
@@ -302,6 +303,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         {
             var ticket = Ticket.Create(fixture.Clock.LocalNow.AddMinutes(-minutes), 0, data.EntryGate, data.EntryCashier,
                 fixture.Clock.BusinessDate, PriceType.Exit);
+            ticket.ConfirmEntry(fixture.Clock.UtcNow);
             db.Add(ticket);
             await db.SaveChangesAsync();
             var quote = await fixture.SendAsync(new CalculateSalaryCommand { TicketId = ticket.Id },

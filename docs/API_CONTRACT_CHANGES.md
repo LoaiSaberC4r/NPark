@@ -1,5 +1,17 @@
 # API contracts
 
+## Finance V2 · 14 December 2026
+
+The [wire schemas, examples and status codes](FINANCE_V2_HANDOVER.md) are authoritative for the new endpoints. The existing AddTicket and CollectCashier contracts remain available. `AddTicketV2` requires `expectedBasePrice` for entrance tariffs. `CollectCashierV2` requires it for every confirmation. An omitted legacy amount does not bypass server price and state checks.
+
+| Path under `/api/Finance` | Purpose |
+|---|---|
+| GET `payments`, `unsettled`, `employees` | Payment-date reconciliation, outstanding items and employee balances |
+| POST `settlements/preview`, `settlements` | Read-only selection review and atomic parking confirmation |
+| GET `settlements`, `settlements/{id}`, `settlements/by-request/{requestId}` | The signed-in supervisor's V2 settlement-date history and receipt recovery at this gate |
+
+The supervisor report accepts the new batch type 4. Classify individual payments using `financialItemType`. The current-state response includes `outstandingScope` and `outstandingGateId`. Administrative ticket reports and tariff changes now require the permissions detailed in the handover. Supervisor collection always requires Supervisor and `CollectTickets`. The original daily and sanction calls are still independent.
+
 ## Membership lifecycle and finance
 
 This section supersedes earlier membership creation and update guidance. The [frontend handoff](FRONTEND_INTEGRATION.md#membership-payments-and-settlement) includes complete wire models, examples, retry handling and release steps. Use a bearer token for every route in this table. A permission means an exact `permission` claim. Settlement also requires the Supervisor role.

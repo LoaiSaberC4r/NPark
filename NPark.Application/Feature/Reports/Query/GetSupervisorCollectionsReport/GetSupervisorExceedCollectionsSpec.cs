@@ -15,9 +15,9 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
         public GetSupervisorExceedCollectionsSpec(
             Guid supervisorId,
             DateTime fromDate,
-            DateTime toDateExclusive)
+            DateTime toDateExclusive, Guid? gate)
         {
-            AddCriteria(x =>
+            AddCriteria(x => (!gate.HasValue || (x.PaymentGateId ?? x.GateId) == gate) &&
                 x.PaymentStatus != SanctionPaymentStatus.Assessed &&
                 x.SuperVisorCollectorId == supervisorId &&
                 x.SuperVisorCollectedAt != null &&

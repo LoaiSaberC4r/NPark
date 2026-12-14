@@ -35,6 +35,9 @@ namespace NPark.Domain.Entities
 
         public FinancialItemType FinancialItemType { get; private set; }
 
+        public DateTime? PaymentConfirmedAtUtc { get; private set; }
+        public PriceType? PricingModeSnapshot { get; private set; }
+
         public Guid TicketIdSnapshot { get; private set; }
 
         public string TicketUniqueCode { get; private set; } = string.Empty;
@@ -88,7 +91,7 @@ namespace NPark.Domain.Entities
                 isSubscriber: ticket.IsSubscriber,
                 subscriberNationalId: ticket.SubscriberNationalId,
                 ticketGateId: ticket.GateId,
-                ticketExitGateId: ticket.ExitGateId);
+                ticketExitGateId: ticket.ExitGateId, ticket.BasePaymentConfirmedAtUtc, ticket.PricingModeSnapshot);
         }
 
         public static TicketCollectionTransactionTicket CreateFromTicketArchive(
@@ -116,13 +119,14 @@ namespace NPark.Domain.Entities
                 ticketGateId: ticketArchive.GateId,
                 ticketExitGateId: ticketArchive.ExitGateId == Guid.Empty
                     ? null
-                    : ticketArchive.ExitGateId);
+                    : ticketArchive.ExitGateId, ticketArchive.BasePaymentConfirmedAtUtc, ticketArchive.PricingModeSnapshot);
         }
 
         public static TicketCollectionTransactionTicket CreateFromPendingEntry(Guid transactionId, PendingEntryRequest entry) =>
             Create(transactionId, entry.UserId, entry.TicketId, TicketCollectionItemSource.PendingEntryPayment,
                 entry.TicketId, string.Empty, entry.StartDate, null,
-                entry.BaseAmount, 0, entry.BaseAmount, entry.VehicleNumber, entry.CardNumber, false, null, entry.GateId, null);
+                entry.BaseAmount, 0, entry.BaseAmount, entry.VehicleNumber, entry.CardNumber, false, null, entry.GateId, null,
+                entry.PaymentConfirmedAtUtc, entry.PricingMode);
 
         public static TicketCollectionTransactionTicket CreateFromExceedTransaction(
             Guid transactionId,
@@ -147,7 +151,7 @@ namespace NPark.Domain.Entities
                 isSubscriber: exceedTransaction.IsSubscriber,
                 subscriberNationalId: exceedTransaction.SubscriberNationalId,
                 ticketGateId: exceedTransaction.TicketGateId,
-                ticketExitGateId: exceedTransaction.TicketExitGateId);
+                ticketExitGateId: exceedTransaction.TicketExitGateId, exceedTransaction.PaymentConfirmedAtUtc, null);
         }
 
         private static TicketCollectionTransactionTicket Create(
@@ -167,7 +171,7 @@ namespace NPark.Domain.Entities
             bool isSubscriber,
             string? subscriberNationalId,
             Guid ticketGateId,
-            Guid? ticketExitGateId)
+            Guid? ticketExitGateId, DateTime? paymentConfirmedAtUtc, PriceType? pricingMode)
         {
             if (transactionId == Guid.Empty)
                 throw new ArgumentException("Transaction id is required.", nameof(transactionId));
@@ -199,6 +203,8 @@ namespace NPark.Domain.Entities
                 TicketCollectionTransactionId = transactionId,
                 ResponsibleUserId = responsibleUserId,
                 Source = source,
+                PaymentConfirmedAtUtc = paymentConfirmedAtUtc,
+                PricingModeSnapshot = pricingMode,
                 SourceRecordId = sourceRecordId,
                 FinancialItemType = source == TicketCollectionItemSource.TicketExceedTransaction
                     ? FinancialItemType.ExceedPayment : FinancialItemType.BaseTicketPayment,

@@ -51,6 +51,13 @@ internal sealed class AddTicketCommandHandler(EntryRequestReader entries, ISende
             HasScannerPhoto = request.ScannerPhoto != null,
             Files = uploads.Select((upload, index) => new { upload.File.FileName, Digest = identities[index] })
         })));
+        // Keep the original hash byte-for-byte for in-flight legacy requests.
+        if (request.RequireExpectedAmount || request.ExpectedBasePrice.HasValue)
+            fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                fingerprint, request.RequireExpectedAmount,
+                Amount = request.ExpectedBasePrice?.ToString("G29", System.Globalization.CultureInfo.InvariantCulture)
+            })));
         if (await entries.FindReplayAsync(request.ClientRequestId, ct) is { } replay)
             return await ReplayAsync(replay);
 
@@ -66,7 +73,8 @@ internal sealed class AddTicketCommandHandler(EntryRequestReader entries, ISende
 
             preserveUncertainFiles = true;
             var result = await sender.Send(new PrepareManualEntry(request.ClientRequestId, actor, fingerprint, startedAt,
-                request.IsSubscriber, request.VehicleNumber, request.CardNumber, request.PricingSchemaId, paths), ct);
+                request.IsSubscriber, request.VehicleNumber, request.CardNumber, request.PricingSchemaId, paths,
+                request.RequireExpectedAmount, request.ExpectedBasePrice), ct);
             preserveUncertainFiles = result.IsFailure && result.Errors.Any(e => e.Type is ErrorType.Infrastructure or ErrorType.Unknown);
             if (result.IsSuccess)
                 return await entries.ReadAsync(result.Value, actor, ct);

@@ -1,5 +1,9 @@
 # Angular integration
 
+## Parking payments and settlement V2
+
+Use the [complete Finance V2 handover](FINANCE_V2_HANDOVER.md) for the new routes, roles, request and response types, money and date formats, recovery state machine and required UI tests. The current Angular release can continue posting separate daily and sanction requests. Preserve its independently confirmed amounts and IDs. Switch to the explicit-selection parking flow per screen when ready. Keep membership settlement separate. Activate the strict customer amount routes only after the client can retain and resend the confirmed quote.
+
 ## Membership payments and settlement
 
 The [route and permission matrix](API_CONTRACT_CHANGES.md#membership-lifecycle-and-finance) covers the backend release. These instructions replace earlier membership edit guidance. All paths are relative to the API host. Use a fresh bearer token with the appropriate claims. Send JSON with camel-case names and monetary amounts as decimal numbers. Preserve UUIDs as strings. The Angular repository has no changes in this release.

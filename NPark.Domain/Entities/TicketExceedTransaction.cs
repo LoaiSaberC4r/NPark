@@ -44,6 +44,7 @@ namespace NPark.Domain.Entities
         public DateOnly? PenaltyThroughDate { get; private set; }
         public SanctionClassification Classification { get; private set; }
         public string? IdempotencyKey { get; private set; }
+        public DateOnly? ExpectedValidExitDate { get; private set; }
         public string? AppliedSanctionsJson { get; private set; }
         public byte[] RowVersion { get; private set; } = [];
 
@@ -76,7 +77,7 @@ namespace NPark.Domain.Entities
             IReadOnlyCollection<Sanction> sanctions,
             DateTime paidAtUtc, DateTime businessTime, string idempotencyKey,
             SanctionClassification classification, DateOnly? fromDate, DateOnly? throughDate,
-            string appliedSanctionsJson)
+            string appliedSanctionsJson, DateOnly? expectedValidExitDate = null)
         {
             if (ticket is null)
                 throw new ArgumentNullException(nameof(ticket));
@@ -98,6 +99,7 @@ namespace NPark.Domain.Entities
                 PenaltyThroughDate = throughDate,
                 Classification = classification,
                 IdempotencyKey = idempotencyKey,
+                ExpectedValidExitDate = expectedValidExitDate,
                 AppliedSanctionsJson = appliedSanctionsJson,
 
                 TicketIdSnapshot = ticket.Id,
@@ -132,16 +134,16 @@ namespace NPark.Domain.Entities
             return transaction;
         }
 
-        public void SetSupervisorCollected(Guid supervisorId, DateTime? now)
+        public void SetSupervisorCollected(Guid supervisorId, DateTime now)
         {
             if (supervisorId == Guid.Empty)
                 throw new ArgumentException("Supervisor id is required.", nameof(supervisorId));
 
-            if (SuperVisorCollectorId.HasValue)
+            if (PaymentStatus == SanctionPaymentStatus.Assessed || ExceedAmount <= 0 || SuperVisorCollectorId.HasValue)
                 throw new InvalidOperationException("Ticket exceed transaction is already collected by supervisor.");
 
             SuperVisorCollectorId = supervisorId;
-            SuperVisorCollectedAt = now ?? DateTime.Now;
+            SuperVisorCollectedAt = now;
         }
     }
 }

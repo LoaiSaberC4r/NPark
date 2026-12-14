@@ -5,6 +5,9 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
 {
     public sealed record AddTicketCommand : ICommand<AddTicketCommandResponse>
     {
+        [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
+        public bool RequireExpectedAmount { get; init; }
+        public decimal? ExpectedBasePrice { get; init; }
         public Guid ClientRequestId { get; init; }
 
         // Vehicle number is optional (for non-subscribers).

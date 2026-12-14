@@ -1,5 +1,41 @@
 # Verification
 
+## Parking financial management V2 · 14 December 2026
+
+[Implementation report](FINANCE_V2_REPORT.md) · [Payment and settlement semantics](FINANCIAL_MANAGEMENT_V2.md)
+
+Verified on Windows with SDK 11.0.101, net8.0 test runtime 8.0.34, EF CLI 9.0.10 and SQL Server LocalDB 17.0.4025.3. A newly created dedicated LocalDB instance supplied disposable databases. Mosquitto listeners on loopback ports 39142–39146 passed separate publish checks. No live services were used. The SQL and MQTT variables were scoped to the test commands. Connection values and authentication material are excluded.
+
+| Command or verification | Exit and result |
+|---|---|
+| `git status --short`, `git rev-parse HEAD`, `git log -5 --oneline` | Each 0. Clean start, then backend-only changes on `codex/financial-management-v2`. HEAD `c9e8222986e65e01c9925220208204a43b319324` throughout. Recent hashes c9e8222, 0d55005, 50ebb5b, 5073c8d, 4576168. |
+| `git switch -c codex/financial-management-v2` | 0 |
+| `dotnet restore NPark.sln` | 0 |
+| `dotnet build NPark.sln --configuration Release --no-restore` | 0 on the final incremental build, 32 warnings and zero errors. |
+| `dotnet test NPark.sln --configuration Release --no-build --list-tests` | 0, 159 discovered on final build. |
+| `dotnet test NPark.sln --configuration Release --no-build` with the five disjoint filters below | All five exited 0. 159 passed, 0 failed, 0 skipped. The final TRX files contained 159 distinct IDs and their test names matched discovery. |
+| `dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build` | 0, no pending changes. |
+| [Idempotent EF script generation](DATABASE_MIGRATION.md#parking-finance-v2), second generation and comparison | 0. SQL matched, with the terminal blank line removed from the saved script. |
+| `dotnet ef database update 20261214161522_AddMembershipLifecycleFinancialIntegration --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build` on a separate disposable database | 0. The design-time connection was overridden to the isolated instance. |
+| `sqlcmd -b -I -i docs/PARKING_FINANCE_V2.sql` twice and `sqlcmd -b -I -i docs/PARKING_FINANCE_DIAGNOSTICS.sql` on that database | 0 on each invocation. Verified history, three immutable parking triggers, unique request and payment-source indexes and the SQL archive default of true. Diagnostics were syntax/execution checked on the disposable schema. |
+| `git diff --check` | 0. Added files also checked separately for whitespace. |
+
+The test runner used the solution command above with `--filter "$filter" --logger "trx;LogFileName=final$group.trx" --logger "console;verbosity=normal" --results-directory "$d"`. Each process had a different `NPARK_TEST_MQTT_PORT` and the same isolated `NPARK_TEST_SQL` instance. For the exact VSTest filter, take the listed `ParkingWorkflowIntegrationTests` methods whose names start with Finance into group 4. Assign the other methods in discovery order by zero-based index modulo four. Use `FullyQualifiedName=` for each method and `FullyQualifiedName~ClassName.` for the classes below. Join predicates with `|`.
+
+| Group | Additional classes | Passed | Failed | Skipped | Exit |
+|---|---|---:|---:|---:|---:|
+| 0 | DatabaseStartupTests, GateProtocolTests | 49 | 0 | 0 | 0 |
+| 1 | LegacyMigrationTests, ParkingEventProtocolTests, MembershipLifecycleTests | 34 | 0 | 0 | 0 |
+| 2 | PricingSchemeMigrationTests, PricingSchemeDomainTests | 24 | 0 | 0 | 0 |
+| 3 | VehicleNumberNormalizerTests, MembershipMigrationTests | 43 | 0 | 0 | 0 |
+| 4 | ParkingFinanceTests | 9 | 0 | 0 | 0 |
+
+Early builds caught relational EF calls in the application assembly and an omitted audit import. SQL locking moved to Infrastructure and reads use the existing unit of work. Focused reruns passed 1/1, 3/3 and 3/3 (exit 0). An intermediate full run discovered 156 cases, 154 passed and 2 failed, none skipped. Groups 2 and 4 returned 1. One vehicle fixture tried to replace an already paid visitor with a subscriber. One new fixture added a detached pricing tier as new data. Separate subscriber creation and attaching the existing tier fixed those setups. The final build also includes three financial unit tests.
+
+The nine new cases cover no-charge behavior, duplicate payment protection, Cairo gaps and overlaps, unauthorized mutations, stale quotes and concurrent confirmation, employee scope, pending and archived payments, legacy attribution, mixed rollback, pricing changes, competing supervisors, legacy/V2 races, duplicate request index enforcement, receipt recovery and restart. Existing membership tests now verify office and unified payment views. The upgrade test applies both idempotent deltas twice with representative rows, checks row versions, amount and ID preservation, explicitly unsettled archive state and rejection of historical updates. Startup, ACK recovery, MQTT, vehicle identity, pricing and membership regressions remain in the run.
+
+Existing dependency warnings remain, including NU1603 for Serilog.Expressions and NU1902/NU1903 package advisories documented below. No package updates were made. Hardware and a real network interruption at commit were outside the isolated test environment.
+
 ## Membership lifecycle and finance · 14 December 2026
 
 | Verification | Observed result |

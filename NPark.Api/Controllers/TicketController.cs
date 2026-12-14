@@ -38,6 +38,11 @@ namespace NPark.Api.Controllers
         }
 
         [Permission("GenerateTicket")]
+        [HttpPost(nameof(AddTicketV2))]
+        public Task<IActionResult> AddTicketV2([FromForm] AddTicketCommand command, CancellationToken ct) =>
+            AddTicket(command with { RequireExpectedAmount = true }, ct);
+
+        [Permission("GenerateTicket")]
         [HttpPost(nameof(AddTicket))]
         public async Task<IActionResult> AddTicket([FromForm] AddTicketCommand command, CancellationToken cancellationToken)
         {
@@ -70,6 +75,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("GetTickets")]
         [HttpGet(nameof(GetTicketsForEntryAdmin))]
         public async Task<IActionResult> GetTicketsForEntryAdmin([FromQuery] GetEntryTicketForAdminQuery query, CancellationToken cancellationToken)
         {
@@ -92,6 +98,11 @@ namespace NPark.Api.Controllers
             var result = await sender.Send(query, cancellationToken);
             return result.ToIActionResult();
         }
+
+        [Authorize]
+        [HttpPost(nameof(CollectCashierV2))]
+        public Task<IActionResult> CollectCashierV2([FromBody] ColletByCachierCommand command, CancellationToken ct) =>
+            CollectCashier(command with { RequireExpectedAmount = true }, ct);
 
         [Authorize]
         [HttpPost(nameof(CollectCashier))]
@@ -135,6 +146,7 @@ namespace NPark.Api.Controllers
             return result.ToOperationResponse();
         }
 
+        [Permission("GetTickets")]
         [HttpGet(nameof(SearchTicket))]
         public async Task<IActionResult> SearchTicket([FromQuery] SearchTicketCommand query, CancellationToken cancellationToken)
         {
@@ -142,6 +154,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("GetTickets")]
         [HttpGet(nameof(TicketsInsidePark))]
         public async Task<IActionResult> TicketsInsidePark([FromQuery] GetTicketInsideParkQuery query, CancellationToken cancellationToken)
         {
@@ -157,6 +170,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("ViewMembershipFinance")]
         [HttpGet(nameof(Report))]
         public async Task<IActionResult> Report([FromQuery] ReportTicketsQuery query, CancellationToken cancellationToken)
         {
@@ -187,6 +201,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("GetTickets")]
         [HttpGet("search")]
         public async Task<IActionResult> Search(
           [FromQuery] SearchTicketQuery query,
@@ -196,6 +211,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult(cancellationToken);
         }
 
+        [Permission("CollectTickets")]
         [HttpGet("uncollected-enter-tickets")]
         public async Task<IActionResult> GetUncollectedEnterTickets(
           CancellationToken cancellationToken)
@@ -218,6 +234,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult(cancellationToken);
         }
 
+        [Permission("GetTickets")]
         [HttpGet("GetDetails")]
         public async Task<IActionResult> GetDetails(
             [FromQuery] GetTicketDetailsQuery query,

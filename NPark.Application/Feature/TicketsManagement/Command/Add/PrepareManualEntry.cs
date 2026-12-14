@@ -3,6 +3,7 @@ using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using NPark.Application.Services;
 using NPark.Domain.Entities;
+using NPark.Domain.FileNames;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
@@ -10,7 +11,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add;
 
 internal sealed record PrepareManualEntry(Guid ClientRequestId, (Guid GateId, Guid UserId) Actor, string Fingerprint,
     DateTime StartedAtUtc, bool IsSubscriber, string? VehicleNumber, string? CardNumber, Guid? PricingSchemaId,
-    IReadOnlyList<StagedEntryImage> Images) : ITransactionalCommand<Guid>;
+    IReadOnlyList<StagedEntryImage> Images, bool RequireExpectedAmount, decimal? ExpectedBasePrice) : ITransactionalCommand<Guid>;
 
 internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparationService preparation,
     ParkingBusinessClock clock, SubscriberEligibilityService subscribers) : ICommandHandler<PrepareManualEntry, Guid>
@@ -24,7 +25,9 @@ internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparation
 
         var (gateId, userId) = request.Actor;
         var mapping = await AuthorizeGateOperationHandler.ResolveGateAsync(db, gateId, null, ct);
-        if (mapping is not { Gate.GateType: GateType.Entrance } || !await db.AnyWithSpecAsync(new Matching<User>(x => x.Id == userId), ct))
+        if (mapping is not { Gate.GateType: GateType.Entrance } ||
+            !await db.AnyWithSpecAsync(new Matching<User>(x => x.Id == userId &&
+                (x.RoleId == SystemRoles.EntranceCashierRoleId || x.RoleId == SystemRoles.AdminRoleId)), ct))
             return Result<Guid>.Fail(EntryRequestReader.Error("EntryNotAuthorized"));
         var (gate, controller) = mapping.Value;
         var requirements = ValidateGate(gate, request.VehicleNumber, request.Images.Any(x => x.IsScanner));
@@ -54,6 +57,11 @@ internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparation
                 return Result<Guid>.Fail(new Error("EnterPriceSchema.InvalidForEnterTicket", ErrorMessage.EnterPriceSchema_InvalidForEnterTicket,
                     ErrorType.Validation));
         }
+
+        if (request.RequireExpectedAmount && scheme != null && request.ExpectedBasePrice == null)
+            return Result<Guid>.Fail(Error.Validation("BaseQuoteRequired", "Provide the confirmed entrance amount."));
+        if (request.ExpectedBasePrice is decimal expected && expected != (scheme?.Salary ?? 0m))
+            return Result<Guid>.Fail(Error.Conflict("BaseQuoteChanged", "Review the current entrance amount."));
 
         var id = await preparation.ReserveTicketIdentityAsync(ct);
         var entry = new PendingEntryRequest(id, gateId, userId, controller, configuration.PriceType, scheme?.Salary ?? 0m, scheme?.Id,

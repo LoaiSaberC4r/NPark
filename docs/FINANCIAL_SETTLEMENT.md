@@ -1,5 +1,9 @@
 # Financial settlement
 
+## Finance V2
+
+[Source resolution, collection lifecycle and metric definitions](FINANCIAL_MANAGEMENT_V2.md) and the [frontend contract](FINANCE_V2_HANDOVER.md) supersede older scope guidance below. Historical base payments require the actual payment gate for gate-scoped collection. The supervisor's pending summary is gate-scoped, or global for an authorized administrator, and is excluded from that supervisor's collections. Use Finance V2 for prior-day exit payments. The existing daily and sanction calls preserve their different periods and independent response contracts.
+
 | Amount | Meaning |
 |---|---|
 | Base price | Parking fee assessed by entry or exit pricing |

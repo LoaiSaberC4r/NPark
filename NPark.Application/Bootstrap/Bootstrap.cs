@@ -1,4 +1,5 @@
 using NPark.Application.Services;
+using NPark.Application.Feature.Finance;
 using NPark.Application.Feature.ParkingMembershipsManagement;
 using BuildingBlock.Application.Behaviors;
 using FluentValidation;
@@ -36,6 +37,11 @@ namespace NPark.Application.Bootstrap
 
         public static IServiceCollection AddApplicationBootstrap(this IServiceCollection services)
         {
+            services.AddScoped<FinanceAccess>();
+            services.AddScoped<FinancialSources>();
+            services.AddScoped<ParkingSettlementWriter>();
+            services.AddScoped<ExitPricingAccess>();
+            services.AddScoped<ExitQuoteCalculator>();
             services.AddScoped<MembershipAccess>();
             services.AddScoped<MembershipWrite>();
             services.AddScoped<MembershipLifecycle>();

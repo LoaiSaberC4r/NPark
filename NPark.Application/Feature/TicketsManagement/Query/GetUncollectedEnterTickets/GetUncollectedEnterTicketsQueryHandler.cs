@@ -1,4 +1,5 @@
-﻿using BuildingBlock.Application.Abstraction;
+﻿using NPark.Application.Feature.Finance;
+using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
@@ -22,6 +23,7 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
         private readonly IGenericRepository<Ticket> _ticketRepository;
         private readonly IGenericRepository<TicketArchive> _ticketArchiveRepository;
         private readonly IGenericRepository<ParkingGate> _parkingGateRepository;
+        private readonly FinanceAccess _access;
         private readonly IUnitOfWork _db;
         private readonly ITokenReader _tokenReader;
         private readonly IHttpContextAccessor _httpContextAccessor;
@@ -33,8 +35,9 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
             IGenericRepository<ParkingGate> parkingGateRepository,
             ITokenReader tokenReader,
             IHttpContextAccessor httpContextAccessor,
-            ILogger<GetUncollectedEnterTicketsQueryHandler> logger, IUnitOfWork db)
+            ILogger<GetUncollectedEnterTicketsQueryHandler> logger, IUnitOfWork db, FinanceAccess access)
         {
+            _access = access;
             _db = db;
             _ticketRepository = ticketRepository
                 ?? throw new ArgumentNullException(nameof(ticketRepository));
@@ -63,6 +66,8 @@ namespace NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterT
 
             try
             {
+                if (await _access.ReadAsync(cancellationToken, settlement: true) == null)
+                    return Result<GetUncollectedEnterTicketsResponse>.Fail(FinanceAccess.Denied);
                 var tokenInfo = _httpContextAccessor.HttpContext?.ReadToken(_tokenReader);
 
                 if (tokenInfo is null || !tokenInfo.GateId.HasValue || !tokenInfo.UserId.HasValue)

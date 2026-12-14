@@ -10,6 +10,7 @@ namespace NPark.Domain.Enums
     {
         EnterTickets = 1,
         ExceedTransactions = 2,
-        ExitTickets = 3
+        ExitTickets = 3,
+        ParkingBatch = 4
     }
 }

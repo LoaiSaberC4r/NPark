@@ -1,3 +1,4 @@
+using NPark.Application.Feature.Finance;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
@@ -17,6 +18,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
     internal sealed class GetSupervisorCollectionsReportQueryHandler
         : IQueryHandler<GetSupervisorCollectionsReportQuery, SupervisorCollectionsReportResponse>
     {
+        private readonly FinanceAccess _access;
         private readonly IGenericRepository<User> _userRepository;
         private readonly IGenericRepository<Ticket> _ticketRepository;
         private readonly IGenericRepository<TicketArchive> _ticketArchiveRepository;
@@ -25,6 +27,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
         private readonly ParkingBusinessClock _clock;
 
         public GetSupervisorCollectionsReportQueryHandler(
+            FinanceAccess access,
             IGenericRepository<User> userRepository,
             IGenericRepository<Ticket> ticketRepository,
             IGenericRepository<TicketArchive> ticketArchiveRepository,
@@ -32,6 +35,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
         {
             _db = db;
             _clock = clock;
+            _access = access;
             _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
             _ticketRepository = ticketRepository ?? throw new ArgumentNullException(nameof(ticketRepository));
             _ticketArchiveRepository = ticketArchiveRepository ?? throw new ArgumentNullException(nameof(ticketArchiveRepository));
@@ -43,6 +47,10 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var actor = await _access.ReadAsync(cancellationToken);
+            if (actor is not { Parking: true } || !actor.Global && actor.Id != request.SupervisorId)
+                return Result<SupervisorCollectionsReportResponse>.Fail(FinanceAccess.Denied);
+            var gate = actor.GateId;
 
             var supervisor = await _userRepository.FirstOrDefaultWithSpecAsync(
                 new GetSupervisorReportInfoSpec(request.SupervisorId),
@@ -69,29 +77,30 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
             var fromDate = request.From.Date;
             var toDate = request.To.Date;
             var toDateExclusive = toDate.AddDays(1);
-            var utcStart = _clock.ToUtc(fromDate);
-            var utcEnd = _clock.ToUtc(toDateExclusive);
+            var utcStart = _clock.StartOfDayUtc(DateOnly.FromDateTime(fromDate));
+            var utcEnd = _clock.StartOfDayUtc(DateOnly.FromDateTime(toDateExclusive));
             var unissuedPayments = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.Status != EntryRequestStatus.Issued &&
+                (!gate.HasValue || x.GateId == gate) &&
                 x.BaseAmount > 0 && (x.SettledBy == null && x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd ||
                 x.SettledBy == request.SupervisorId && x.SettledAt >= fromDate && x.SettledAt < toDateExclusive)), cancellationToken);
 
             var activeTicketCollections = await _ticketRepository.ListWithSpecAsync(
-                new GetActiveTicketCollectionsSpec(request.SupervisorId, fromDate, toDateExclusive),
+                new GetActiveTicketCollectionsSpec(request.SupervisorId, fromDate, toDateExclusive, gate),
                 cancellationToken);
 
             var archivedTicketCollections = await _ticketArchiveRepository.ListWithSpecAsync(
-                new GetArchivedTicketCollectionsSpec(request.SupervisorId, fromDate, toDateExclusive),
+                new GetArchivedTicketCollectionsSpec(request.SupervisorId, fromDate, toDateExclusive, gate),
                 cancellationToken);
 
             var supervisorExceedCollections = await _ticketExceedTransactionRepository.ListWithSpecAsync(
                 new GetSupervisorExceedCollectionsSpec(
                     request.SupervisorId,
                     fromDate,
-                    toDateExclusive),
+                    toDateExclusive, gate),
                 cancellationToken);
 
             var pendingExceedCollections = await _ticketExceedTransactionRepository.ListWithSpecAsync(
-                new GetPendingExceedCollectionsSpec(fromDate, toDateExclusive),
+                new GetPendingExceedCollectionsSpec(fromDate, toDateExclusive, gate, utcStart, utcEnd),
                 cancellationToken);
 
             var activeTickets = activeTicketCollections?.ToList()
@@ -135,6 +144,8 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
 
             var response = new SupervisorCollectionsReportResponse
             {
+                OutstandingScope = actor.Global ? "Global" : "Gate",
+                OutstandingGateId = gate,
                 Supervisor = supervisor,
 
                 Period = new SupervisorCollectionsPeriodResponse

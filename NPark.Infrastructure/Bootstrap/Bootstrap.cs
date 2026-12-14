@@ -43,6 +43,7 @@ namespace NPark.Infrastructure.Bootstrap
             services.AddScoped<IDbContextProvider, DbContextProvider<NParkDBContext>>();
             services.AddScoped<IAuditLogger, AuditLogger>();
             services.AddScoped<NPark.Application.Feature.ParkingMembershipsManagement.IMembershipLock, MembershipLock>();
+            services.AddScoped<NPark.Application.Feature.Finance.IParkingFinanceLock, ParkingFinanceLock>();
             services.AddScoped<IDashboardService, DashboardService>();
             services.AddSecurity();
             services.AddEfInfrastructure();

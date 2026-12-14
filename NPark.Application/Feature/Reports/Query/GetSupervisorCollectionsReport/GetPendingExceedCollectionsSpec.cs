@@ -14,13 +14,14 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
     {
         public GetPendingExceedCollectionsSpec(
             DateTime fromDate,
-            DateTime toDateExclusive)
+            DateTime toDateExclusive, Guid? gate, DateTime utcStart, DateTime utcEnd)
         {
-            AddCriteria(x =>
+            AddCriteria(x => (!gate.HasValue || (x.PaymentGateId ?? x.GateId) == gate) &&
                 x.PaymentStatus != SanctionPaymentStatus.Assessed &&
                 x.SuperVisorCollectorId == null &&
-                x.CreatedAt >= fromDate &&
-                x.CreatedAt < toDateExclusive);
+                (x.PaymentConfirmedAtUtc != null
+                    ? x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd
+                    : x.CreatedAt >= fromDate && x.CreatedAt < toDateExclusive));
 
             Select(x => new PendingExceedCollectionResponse
             {

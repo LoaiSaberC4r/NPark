@@ -1,11 +1,11 @@
+using NPark.Application.Abstraction.Security;
+using NPark.Application.Feature.Finance;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
-using NPark.Application.Abstraction.Security;
-using NPark.Application.Feature.TicketExceedTransactionsManagement.Command.CollectTicketExceedTransaction;
-using NPark.Application.Feature.TicketsManagement.Command.CollectEnterTickets;
+using Microsoft.EntityFrameworkCore;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -32,20 +32,16 @@ internal sealed class SettleFinancialRecordsHandler(IFinancialSettlementService 
         service.SettleAsync(request.Kind, ct);
 }
 
-internal sealed class FinancialSettlementService(IUnitOfWork db, IHttpContextAccessor http, ITokenReader tokens,
-    ParkingBusinessClock clock) : IFinancialSettlementService
+internal sealed class FinancialSettlementService(IUnitOfWork db, FinanceAccess access, IParkingFinanceLock locks,
+    ParkingBusinessClock clock, FinancialSources sources, ParkingSettlementWriter writer) : IFinancialSettlementService
 {
     public async Task<Result<SettlementBatch>> SettleAsync(SettlementKind kind, CancellationToken ct)
     {
-        var principal = http.HttpContext?.User;
-        if (principal?.Identity?.IsAuthenticated != true || principal.GetGateId(tokens) is not Guid gateId ||
-            principal.GetUserId(tokens) is not Guid collectorId)
-            return Reject("Token.Missing", ErrorMessage.TokenInfo_Missing, ErrorType.Security);
-        if (kind != SettlementKind.Daily && !principal.IsInRole("Supervisor"))
-            return Reject("User.NotSupervisor", ErrorMessage.Supervisor_OnlyCanCollectTicketExceedTransactions, ErrorType.Security);
-        if (kind == SettlementKind.Daily && !principal.GetPermissions().Contains("CollectTickets", StringComparer.OrdinalIgnoreCase))
-            return Reject("User.CannotCollect", ErrorMessage.TokenInfo_Missing, ErrorType.Security);
-
+        var actor = await access.ReadAsync(ct, settlement: true);
+        if (actor?.GateId is not Guid gateId)
+            return Result<SettlementBatch>.Fail(FinanceAccess.Denied);
+        var collectorId = actor.Id;
+        await locks.GateAsync(gateId, ct);
         var user = await db.Repository<User>().GetByIdAsync(collectorId, ct);
         var gate = await db.Repository<ParkingGate>().GetByIdAsync(gateId, ct);
         if (user is null || gate is null)
@@ -55,80 +51,30 @@ internal sealed class FinancialSettlementService(IUnitOfWork db, IHttpContextAcc
         var mode = gate.GateType == GateType.Entrance ? PriceType.Enter : PriceType.Exit;
         if (kind == SettlementKind.Enter && mode != PriceType.Enter)
             return Reject("Gate.InvalidForEnterCollection", ErrorMessage.GateInvalidForCollectExitPricing);
-        if (kind == SettlementKind.Daily)
-        {
-            var configuration = await db.Repository<ParkingSystemConfiguration>().GetByIdAsync(gate.ParkingSystemConfigurationId, ct);
-            if (configuration is null)
-                return Reject("Configuration.NotFound", ErrorMessage.Configuration_NotFound, ErrorType.NotFound);
-            if (configuration.PriceType != mode)
-                return Reject("Gate.InvalidForDailyCollection", ErrorMessage.GateInvalidForCollectExitPricing);
-        }
-
         var type = kind == SettlementKind.Exceed ? TicketCollectionTransactionType.ExceedTransactions :
             mode == PriceType.Enter ? TicketCollectionTransactionType.EnterTickets : TicketCollectionTransactionType.ExitTickets;
         var transaction = TicketCollectionTransaction.Create(type, gateId, collectorId, paidAt);
-        List<TicketExceedTransaction> exceeds = [];
-
+        var q = sources.Query(membership: false).Where(x => x.GateId == gateId && !x.Settled);
         if (kind == SettlementKind.Exceed)
-        {
-            exceeds = await db.ListWithSpecAsync(new UncollectedTicketExceedTransactionsByGateSpec(gateId), ct);
-            foreach (var exceed in exceeds)
-            {
-                transaction.AddTicket(TicketCollectionTransactionTicket.CreateFromExceedTransaction(transaction.Id, exceed));
-                exceed.SetSupervisorCollected(collectorId, paidAt);
-            }
-        }
+            q = q.Where(x => x.Category == PaymentCategory.Sanction);
         else
         {
-            var dayStart = paidAt.Date;
-            var dayEnd = dayStart.AddDays(1);
-            var utcStart = clock.ToUtc(dayStart);
-            var utcEnd = clock.ToUtc(dayEnd);
-            var daily = kind == SettlementKind.Daily;
-            var enter = mode == PriceType.Enter;
-            if (enter)
+            q = q.Where(x => x.Category == PaymentCategory.Base && (x.PricingMode == mode || x.PricingMode == null));
+            if (kind == SettlementKind.Daily)
             {
-                var pending = await db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.GateId == gateId &&
-                    x.PaymentConfirmedAtUtc != null && x.BaseAmount > 0 && x.SettledBy == null && x.Status != EntryRequestStatus.Issued &&
-                    (!daily || x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd)), ct);
-                foreach (var entry in pending)
-                {
-                    transaction.AddTicket(TicketCollectionTransactionTicket.CreateFromPendingEntry(transaction.Id, entry));
-                    entry.Settle(collectorId, paidAt);
-                }
-            }
-            var live = enter
-                ? await db.ListWithSpecAsync(new UncollectedEnterTicketsByGateSpec(gateId), ct)
-                : await db.ListWithSpecAsync(new Matching<Ticket>(t => t.BasePaymentGateId == gateId &&
-                    t.PricingModeSnapshot == PriceType.Exit && t.IsCashierCollected && t.Price > 0 &&
-                    t.CollectedBy == null && !t.IsCollected), ct);
-            var archives = enter
-                ? await db.ListWithSpecAsync(new UncollectedArchivedEnterTicketsByGateSpec(gateId), ct)
-                : await db.ListWithSpecAsync(new Matching<TicketArchive>(t =>
-                    (t.BasePaymentGateId ?? t.ExitGateId) == gateId &&
-                    (t.PricingModeSnapshot == null || t.PricingModeSnapshot == PriceType.Exit) &&
-                    t.IsCashierCollected && t.Price > 0 && t.CollectedBy == null && !t.IsCollected), ct);
-
-            bool OnDay(DateTime? utc, DateTime fallback) => !daily ||
-                (utc.HasValue ? utc >= utcStart && utc < utcEnd : fallback >= dayStart && fallback < dayEnd);
-
-            foreach (var ticket in live.Where(t => OnDay(t.BasePaymentConfirmedAtUtc, t.StartDate)))
-            {
-                if (await db.AnyWithSpecAsync(new Matching<TicketArchive>(x => x.Id == ticket.Id), ct))
-                    return Reject("Ticket.DuplicateHistory", "An active ticket also has an archive record.");
-                transaction.AddTicket(TicketCollectionTransactionTicket.CreateFromTicket(transaction.Id, ticket));
-                ticket.SetCollected(collectorId, paidAt);
-            }
-
-            foreach (var ticket in archives.Where(t => OnDay(t.BasePaymentConfirmedAtUtc, enter ? t.StartDate : t.EndDate)))
-            {
-                transaction.AddTicket(TicketCollectionTransactionTicket.CreateFromTicketArchive(transaction.Id, ticket));
-                ticket.SetCollected(collectorId, paidAt);
+                var day = DateOnly.FromDateTime(paidAt);
+                q = sources.Period(q, day, day);
             }
         }
 
-        if (transaction.Tickets.Count == 0)
+        var rows = await q.ToListAsync(ct);
+        if (rows.Count == 0)
             return Reject("Tickets.NoneToCollect", ErrorMessage.Tickets_NoneToCollect);
+        if (rows.Any(x => x.Ambiguous))
+            return Reject("Ticket.DuplicateHistory", "A payment has conflicting ticket records.");
+        var exceeds = await writer.ApplyAsync(transaction, rows, ct);
+        if (transaction.TotalItemsCollected != rows.Count || transaction.TotalAmountCollected != rows.Sum(x => x.Amount))
+            return Reject("Finance.SelectionChanged", "Review the selected payments.");
 
         transaction.BuildLinesFromTickets();
         var cashierIds = transaction.Lines.Select(x => x.ResponsibleUserId).OfType<Guid>().ToArray();

@@ -14,7 +14,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
         public SupervisorCollectionTransactionsReportSpec(
             Guid supervisorId,
             DateTime fromDate,
-            DateTime toDate)
+            DateTime toDate, Guid? gate)
         {
             var from = fromDate.Date;
             var toExclusive = toDate.Date.AddDays(1);
@@ -24,7 +24,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
             Include(x => x.Lines);
             Include(x => x.Tickets);
 
-            AddCriteria(x =>
+            AddCriteria(x => (!gate.HasValue || x.GateId == gate) &&
                 x.CollectedBy == supervisorId &&
                 x.CollectedAt >= from &&
                 x.CollectedAt < toExclusive);
