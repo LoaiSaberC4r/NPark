@@ -6,11 +6,10 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
 {
     public sealed class GetMembershipExpireNextSevenDaysSpecification : Specification<ParkingMemberships, GetMembershipExpireNextSevenDaysQueryResponse>
     {
-        public GetMembershipExpireNextSevenDaysSpecification()
+        public GetMembershipExpireNextSevenDaysSpecification(DateTime now)
         {
-            var now = DateTime.Now;
             var sevenDaysLater = now.AddDays(7);
-            AddCriteria(m => m.EndDate >= now &&
+            AddCriteria(m => m.CreatedAt <= now && m.EndDate > now &&
                     m.EndDate <= sevenDaysLater);
             Select(m => new GetMembershipExpireNextSevenDaysQueryResponse
             {

@@ -15,7 +15,8 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
 
             RuleFor(x => x.Name)
                 .NotEmpty()
-                .WithMessage(ErrorMessage.Name_Required);
+                .WithMessage(ErrorMessage.Name_Required)
+                .MaximumLength(100);
 
             RuleFor(x => x.Phone)
                 .NotEmpty()
@@ -31,15 +32,12 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
 
             RuleFor(x => x.VehicleNumber)
                 .NotEmpty()
-                .WithMessage(ErrorMessage.VehicleNumber_Required);
+                .WithMessage(ErrorMessage.VehicleNumber_Required)
+                .MaximumLength(20);
 
             RuleFor(x => x.CardNumber)
                 .NotEmpty()
                 .WithMessage(ErrorMessage.CardNumber_Require);
-
-            RuleFor(x => x.PricingSchemeId)
-                .NotEmpty()
-                .WithMessage(ErrorMessage.PricingSchemeId);
 
             RuleForEach(x => x.NewVehicleImages)
                 .Must(BeAValidImage!)

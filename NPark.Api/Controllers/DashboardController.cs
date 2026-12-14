@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using NPark.Infrastructure.Services;
+using NPark.Api.Attribute;
+using NPark.Application.Services;
 
 namespace NPark.Api.Controllers
 {
@@ -14,22 +16,24 @@ namespace NPark.Api.Controllers
             _dashboardService = dashboardService;
         }
 
+        [Permission("ViewMembershipFinance")]
         [HttpGet]
         public async Task<IActionResult> Get(
+            [FromServices] ParkingBusinessClock clock,
             [FromQuery] DateOnly? from,
             [FromQuery] DateOnly? to,
             CancellationToken cancellationToken)
         {
-            var today = DateOnly.FromDateTime(DateTime.Now);
+            var today = clock.BusinessDate;
 
             var fromDate = from ?? today;
             var toDate = to ?? fromDate;
 
-            if (toDate < fromDate)
+            if (toDate < fromDate || toDate == DateOnly.MaxValue)
             {
                 return BadRequest(new
                 {
-                    Message = "To date must be greater than or equal to From date.",
+                    Message = "Provide a valid date range ending before 9999-12-31.",
                     From = fromDate,
                     To = toDate
                 });

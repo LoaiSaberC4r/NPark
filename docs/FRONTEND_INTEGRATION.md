@@ -1,5 +1,187 @@
 # Angular integration
 
+## Membership payments and settlement
+
+The [route and permission matrix](API_CONTRACT_CHANGES.md#membership-lifecycle-and-finance) covers the backend release. These instructions replace earlier membership edit guidance. All paths are relative to the API host. Use a fresh bearer token with the appropriate claims. Send JSON with camel-case names and monetary amounts as decimal numbers. Preserve UUIDs as strings. The Angular repository has no changes in this release.
+
+### Purchase, profile and renewal
+
+1. Load `GET /api/PricingSchema/GetWithoudPagination`. Each item has `id`, `name`, `pricingSchemeType` (2 for Subscription), `price`, `durationType` and `durationValue`. Units are 1 for days, 2 for hours and 3 for calendar years. Annual value is 1 even if an administrative view shows 365 days.
+2. Display the selected price and duration. For any positive price require the employee to explicitly confirm receipt of the full cash amount. Never default the checkbox on. For a free plan send zero and false. No collector, payment date or gate field is accepted as proof of identity.
+3. Generate a UUID once per purchase. Freeze the form, attachment filenames, file contents and file order. Keep this operation recoverable across reconnects. Disable resubmission while pending. On HTTP 200 save the receipt, refresh the member and display the new validity immediately. Supervisor handover happens later.
+4. For edits load `GET /api/ParkingMemberships/GetAll` with `Read`. Use the row's `id`, `pricingSchemeId`, `endDate` and `vehicleImage` attachment IDs. The editor has no fee controls. Send a full profile, including unchanged fields. Omit the plan ID or echo its stored value even if the old plan is no longer selectable. Refresh the row on HTTP 204.
+5. For renewals show current expiration, the selected next plan and the full fee. Display an indicative start at the later of the existing end and current Cairo time. Use the receipt's actual dates after confirmation. A different plan becomes the current reference immediately. No remaining days are lost and there is no credit or refund.
+
+Example multipart purchase with `Create`. Let the browser supply its multipart boundary. Repeat `vehicleImage` for additional files.
+
+```bash
+curl -X POST "$API/api/ParkingMemberships/Add" -H "Authorization: Bearer $TOKEN" \
+  -F name=Example -F phone=01000000001 -F nationalId=10000000000001 \
+  -F "vehicleNumber=CAR 1" -F cardNumber=CARD1 -F vehicleImage=@car.png \
+  -F pricingSchemeId=8bae59fb-66bb-4e21-a22b-d95343f92240 \
+  -F requestId=125ba8eb-0294-4137-bfc5-37376524f8e2 \
+  -F expectedAmount=500.00 -F paymentConfirmed=true \
+  -F expectedDurationType=1 -F expectedDurationValue=30
+```
+
+Required profile fields are `name` (1–100 characters), `phone` (01 and nine more digits), `nationalId` (14 digits), `vehicleNumber` (1–20 characters) and `cardNumber`. Optional file extensions are .jpg, .jpeg and .png. Both purchase and renewal require a nonempty `requestId`, `pricingSchemeId`, `expectedDurationType` and `expectedDurationValue`. Paid plans also require `expectedAmount` and `paymentConfirmed=true`. For zero-price plans the amount can be omitted or zero. The server records a free event without a payment.
+
+Example profile update with `Update`. Repeat `removeAttachmentIds` or `newVehicleImages` as needed. Both are optional. Keep the date and plan read-only.
+
+```bash
+curl -X PUT "$API/api/ParkingMemberships" -H "Authorization: Bearer $TOKEN" \
+  -F id=b4086de0-43eb-4b91-9eed-462d14eb4c03 -F name=Example \
+  -F phone=01000000002 -F nationalId=10000000000001 \
+  -F "vehicleNumber=CAR 1" -F cardNumber=CARD1 \
+  -F removeAttachmentIds=222fc229-34eb-4326-94bc-a2331bde56d6 \
+  -F newVehicleImages=@replacement.jpg
+```
+
+Example `POST /api/ParkingMemberships/b4086de0-43eb-4b91-9eed-462d14eb4c03/Renew` with `RenewMemberships`. Copy `endDate` to `expectedEndDate` verbatim. These are Cairo wall times without a zone suffix. Avoid a JavaScript Date round-trip that could add a zone or lose fractional digits. The server checks all stored ticks. Fields ending in `Utc` are UTC instants with Z. Business dates use YYYY-MM-DD.
+
+```json
+{
+  "requestId": "0642adca-5014-4e01-8d12-4fc2fc868db1",
+  "pricingSchemeId": "fcb6a644-f818-47ab-87ad-c0d7620cf5c0",
+  "expectedEndDate": "2026-12-31T12:00:00",
+  "expectedDurationType": 3,
+  "expectedDurationValue": 1,
+  "expectedAmount": 3000.00,
+  "paymentConfirmed": true
+}
+```
+
+Both write operations return the same receipt shape. Creation has `previousEndDate=null`. A free receipt has `transactionId=null`, `amount=0`, `paymentConfirmed=false` and `settlementStatus="NotApplicable"`.
+
+```json
+{
+  "membershipId": "b4086de0-43eb-4b91-9eed-462d14eb4c03",
+  "historyId": "b83c85e1-a1de-4c32-a3f6-aea5e3c17cb9",
+  "transactionId": "7eb0a365-16e3-41e9-a2c7-8526ac210271",
+  "requestId": "0642adca-5014-4e01-8d12-4fc2fc868db1",
+  "pricingSchemeId": "fcb6a644-f818-47ab-87ad-c0d7620cf5c0",
+  "previousEndDate": "2026-12-31T12:00:00",
+  "periodStartDate": "2026-12-31T12:00:00",
+  "newEndDate": "2027-12-31T12:00:00",
+  "amount": 3000.00,
+  "paymentConfirmed": true,
+  "settlementStatus": "Unsettled"
+}
+```
+
+### Reading the ledger
+
+All paged GETs accept optional inclusive Cairo `from` and `to`, `employeeUserId`, `pageNumber` (default 1) and `pageSize` (default 25, range 1–100). Absent dates leave that end open. Payment lists additionally accept `membershipId` and `transactionType` (1 creation, 2 renewal). Settlement lists also accept `supervisorUserId`. The ID in a report path takes precedence over the corresponding query filter. Rows sort newest first with a descending ID tie-breaker. Amounts and counts cover the entire matching set.
+
+| Request | Permission and response |
+|---|---|
+| GET `/api/ParkingMemberships/{id}/History` | `ReadMembershipHistory` returns HistoryReport. An empty legacy timeline is valid. |
+| GET `/api/reports/membership-history` | `ViewMembershipFinance` returns HistoryReport for all members. |
+| GET `/api/ParkingMemberships/transactions` | `ViewMembershipFinance` returns PaymentReport. |
+| GET `/api/reports/membership-revenue` | `ViewMembershipFinance` returns PaymentReport by payment day. |
+| GET `/api/reports/membership-employees/{id}/collections` | `ViewMembershipFinance` returns PaymentReport for that employee. |
+| GET `/api/reports/membership-supervisors/{id}/settlements` | `ViewMembershipFinance` returns SettlementReport by settlement day. |
+| GET `/api/ParkingMemberships/settlements/unsettled` | Supervisor with `SettleMemberships` receives PaymentReport scoped to uncollected payments. |
+| GET `/api/ParkingMemberships/settlements` | Same supervisor authorization returns SettlementReport in the caller's scope. |
+| GET `/api/ParkingMemberships/settlements/{id}` | Same authorization returns a single SettlementResult. |
+
+These TypeScript declarations describe the JSON fields. `Id`, `Local`, `Utc` and `Day` are strings. Each `data` array contains only the page requested.
+
+```ts
+type Id = string
+type Day = string
+type Local = string
+type Utc = string
+type Page<T> = {
+  from: Day | null, to: Day | null, pageNumber: number, pageSize: number,
+  totalItems: number, data: T[]
+}
+type HistoryReport = Page<{
+  historyId: Id, membershipId: Id, memberName: string, requestId: Id, action: 1 | 2,
+  previousPricingSchemeId: Id | null, previousPricingSchemeName: string | null,
+  pricingSchemeId: Id, pricingSchemeName: string, pricingSchemePrice: number,
+  durationType: 1 | 2 | 3, durationValue: number, startTime: string | null, endTime: string | null,
+  previousEndDate: Local | null, periodStartDate: Local, newEndDate: Local,
+  performedByUserId: Id, performedByName: string, performedAtUtc: Utc,
+  businessDate: Day, transactionId: Id | null
+}>
+type PaymentLine = {
+  transactionId: Id, membershipId: Id, historyId: Id, requestId: Id,
+  memberName: string, transactionType: 1 | 2, pricingSchemeId: Id, pricingSchemeName: string,
+  durationType: 1 | 2 | 3, durationValue: number, amount: number, receivedByUserId: Id,
+  receivedByName: string, gateId: Id | null, paymentConfirmedAtUtc: Utc, businessDate: Day,
+  settlementId: Id | null, settledAtUtc: Utc | null, settlementStatus: "Settled" | "Unsettled"
+}
+type FeeTotals = {
+  totalMembershipRevenue: number, newMembershipRevenue: number, membershipRenewalRevenue: number,
+  settledMembershipRevenue: number, unsettledMembershipRevenue: number,
+  newMembershipTransactionsCount: number, renewalTransactionsCount: number,
+  settledMembershipTransactionsCount: number, unsettledMembershipTransactionsCount: number
+}
+type PaymentReport = Page<PaymentLine> & {
+  employeeUserId: Id | null, employeeName: string | null, totals: FeeTotals & { transactionCount: number }
+}
+type SettlementPreview = {
+  employeeUserId: Id, employeeName: string, transactions: PaymentLine[],
+  totalAmount: number, transactionCount: number, eligible: boolean,
+  unavailableIds: Id[], alreadySettledIds: Id[]
+}
+type SettlementResult = {
+  settlementId: Id, requestId: Id, supervisorUserId: Id, supervisorName: string,
+  employeeUserId: Id, employeeName: string, gateId: Id | null, totalAmount: number,
+  transactionCount: number, settledAtUtc: Utc, businessDate: Day, transactions: PaymentLine[]
+}
+type SettlementReport = Page<SettlementResult> & { totalAmount: number, transactionCount: number }
+```
+
+Use `receivedByName` and `performedByName` for historical attribution. The report header can show the employee's current display name. A payment's `businessDate` is independent of the batch's `businessDate`.
+
+### Supervisor handover
+
+Use a Supervisor token with `SettleMemberships`. Office payments without a gate are available only with a gateless token. A gate session sees only that gate. Group unsettled rows by receiving employee. Select 1–100 distinct complete transactions and call `POST /api/ParkingMemberships/settlements/preview` with JSON.
+
+```json
+{
+  "employeeUserId": "71be7767-295a-40b5-b013-20c67a4cd7f6",
+  "transactionIds": ["7eb0a365-16e3-41e9-a2c7-8526ac210271"]
+}
+```
+
+The response is SettlementPreview. The preview counts all matched rows, including already settled rows. Unavailable IDs include missing, wrong-employee and outside-scope selections. Enable confirmation only if `eligible` is true. Changing the selection invalidates the preview. Nothing is reserved.
+
+After the supervisor verifies the cash, create a new request UUID. Send `POST /api/ParkingMemberships/settlements` with the exact preview total.
+
+```json
+{
+  "requestId": "34c1f039-1b10-4db1-a95c-c6dc7a9a6276",
+  "employeeUserId": "71be7767-295a-40b5-b013-20c67a4cd7f6",
+  "transactionIds": ["7eb0a365-16e3-41e9-a2c7-8526ac210271"],
+  "expectedTotalAmount": 3000.00
+}
+```
+
+On success retain SettlementResult, clear the selection and reload unsettled rows, batch history and totals. Reordering the same IDs does not change the retry identity. Never settle part of a failed batch automatically.
+
+### Dashboard and recovery
+
+`GET /api/Dashboard?from=2026-12-14&to=2026-12-14` requires `ViewMembershipFinance`. Omit both dates for today in Cairo, or send only `from` for one day. The existing object adds the nine FeeTotals fields at the top level. `totalRevenue` includes confirmed membership fees, `collectedRevenue` includes the settled subset and `pendingRevenue` includes the unsettled subset. Customers already paid both subsets. `membershipRelatedRevenue` retains subscriber parking and sanction revenue. Never add either subscriber category to the displayed grand total again.
+
+For command errors read `errors[].code` from ProblemDetails. For example, a 409 can include `{"errors":[{"code":"Membership.PriceMismatch","message":"Review the current price.","type":"Conflict","retryAfter":null}]}`. Authentication, binding and dashboard date errors may lack the array.
+
+| HTTP | Codes and client action |
+|---|---|
+| 400 | Correct malformed IDs, date binding, JSON or the dashboard range. |
+| 401 / 403 | Authenticate or request the correct role, permission and scope. Application checks may return `Membership.Forbidden`. |
+| 404 | `Membership.NotFound`, `PricingScheme.NotFound`, `Membership.EmployeeNotFound` or `Membership.SettlementNotFound`. Reload the relevant list. |
+| 422 | `Validation.*`, `PricingScheme.Subscription.Required`, `Membership.RequestIdRequired`, `Membership.PaymentConfirmationRequired`, `Membership.DurationRequired`, `Membership.DurationInvalid`, `Membership.ExpectedEndDateRequired`, `Membership.InvalidSelection`, `Membership.SettlementConfirmationRequired` or `Membership.InvalidFilter`. Correct missing or invalid input. |
+| 409 | `Membership.Phone.Exists` or `Membership.NationalId.Exists` requires identity review. `Membership.PlanChangeRequiresRenewal` requires the renewal flow. |
+| 409 | `Membership.PriceMismatch`, `Membership.DurationMismatch` or `Membership.RenewalConflict` requires a refreshed quote or member and explicit reconfirmation. |
+| 409 | `Membership.TransactionAlreadySettled`, `Membership.SettlementConflict` or `Membership.SettlementAmountMismatch` requires fresh rows and preview. |
+| 409 | `Membership.RequestIdConflict` means changed identity or payload. Recover the original request before taking any more cash. |
+| 409 / 503 / lost response | On `Membership.ConcurrencyConflict`, `Membership.WriteFailed` or uncertain transport outcome, retry the identical purchase, renewal or settlement with the original UUID, actor and scope. An accepted replay returns the initial receipt even after settlement. Read current state separately. |
+
+Never collect cash twice. A changed business decision after a definitive rejection starts a fresh confirmation with a new UUID. Profile PUT has no replay key. Reload attachments and profile before retrying an uncertain edit. Coordinate the form, permission and dashboard changes with the [backend cutover](DATABASE_MIGRATION.md#membership-lifecycle-upgrade). Block old clients from writing during rollout.
+
 ## NPARK-LPR-001 vehicle numbers
 
 Reviewed the local Angular checkout at `3e78f72e6200a5a24ac3245a08d2dd6b4c65f2cc` and its existing working changes. `membership-card.service.ts` sends the expected parameters and reads the existing boolean response from both membership routes. The LPR entry flow in `ticket-component.ts` accepts spaced display values for ordinary Arabic and English plates. The backend continues to require the original AddTicket payload for transport replay.
@@ -10,7 +192,7 @@ Reviewed the local Angular checkout at `3e78f72e6200a5a24ac3245a08d2dd6b4c65f2cc
 
 ## Pricing separation handoff
 
-1. Remove the tariff selector, its required validator, and the lookup call from Admin Parking Configuration. The existing Admin Configuration and registration services both call `GetWithoudPagination`. Continue that call from registration and membership editing for subscription options. Preserve the independent parking `priceType`, grace, gates, capacity, printer and camera inputs.
+1. Remove the tariff selector, its required validator, and the lookup call from Admin Parking Configuration. The existing Admin Configuration and registration services both call `GetWithoudPagination`. Use that call for registration and explicit renewal. Profile edits preserve the existing selection. Preserve the independent parking `priceType`, grace, gates, capacity, printer and camera inputs.
 2. Display the category in the pricing admin list. Send numeric `pricingSchemeType` with `GetAll` before pagination. Use `totalItems` from the filtered response. Reset to page 1 when the category changes.
 3. Route Entrance creation to `create-enter-pricing-schema` with `name` and `salary`. Route Subscription and Exit creation to `Add` using the numeric category and matching fields. Subscription uses Hours, Days or one calendar year, with a same-day window. Exit uses only a positive hourly duration. For edits, select the form from the stored category, show it as read-only, and use a new pricing scheme when another category is needed.
 4. Use `enter-price-schema-for-selection` for the cashier's per-ticket Entrance choice. For an ordinary visitor in Entrance mode, send the selected `pricingSchemaId` on the ticket. In Exit mode, issue the ordinary visitor ticket with a zero initial unpaid amount. Keep subscriber entry independent of the tariff selector in both modes. Keep the existing sanction and overnight payment flow.

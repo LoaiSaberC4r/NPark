@@ -26,6 +26,7 @@ namespace NPark.Domain.Entities
         {
             var membership = new ParkingMemberships
             {
+                Id = Guid.NewGuid(),
                 Name = name,
                 Phone = phone,
                 NationalId = nationalId,
@@ -36,6 +37,15 @@ namespace NPark.Domain.Entities
             };
             membership.AssignPricingScheme(pricingScheme);
             return membership;
+        }
+
+        public DateTime Renew(PricingScheme plan, DateTime businessTime)
+        {
+            var start = EndDate > businessTime ? EndDate : businessTime;
+            var end = plan.CalculateSubscriptionEndDate(start);
+            AssignPricingScheme(plan);
+            EndDate = end;
+            return start;
         }
 
         public void UpdateEndDate(DateTime endDate) => EndDate = endDate;
@@ -57,7 +67,7 @@ namespace NPark.Domain.Entities
 
         public void UpdateCardNumber(string cardNumber) => CardNumber = cardNumber;
 
-        public void AssignPricingScheme(PricingScheme pricingScheme)
+        private void AssignPricingScheme(PricingScheme pricingScheme)
         {
             if (!pricingScheme.IsSubscriptionPlan())
                 throw new ArgumentException("A valid subscription pricing scheme is required.", nameof(pricingScheme));
@@ -71,7 +81,5 @@ namespace NPark.Domain.Entities
         public void UpdatePhone(string phone) => Phone = phone;
 
         public void UpdateNationalId(string nationalId) => NationalId = nationalId;
-
-        public void UpdateCreatedAt(DateTime createdAt) => CreatedAt = createdAt;
     }
 }

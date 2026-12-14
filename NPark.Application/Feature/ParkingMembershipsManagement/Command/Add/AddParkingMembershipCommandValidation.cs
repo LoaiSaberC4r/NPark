@@ -11,7 +11,8 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Add
         {
             RuleFor(x => x.Name)
                 .NotEmpty()
-                .WithMessage(ErrorMessage.Name_Required);
+                .WithMessage(ErrorMessage.Name_Required)
+                .MaximumLength(100);
 
             RuleFor(x => x.Phone)
                 .NotEmpty()
@@ -27,7 +28,8 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Add
 
             RuleFor(x => x.VehicleNumber)
                 .NotEmpty()
-                .WithMessage(ErrorMessage.VehicleNumber_Required);
+                .WithMessage(ErrorMessage.VehicleNumber_Required)
+                .MaximumLength(20);
 
             RuleFor(x => x.CardNumber)
                 .NotEmpty()

@@ -1,5 +1,32 @@
 # API contracts
 
+## Membership lifecycle and finance
+
+This section supersedes earlier membership creation and update guidance. The [frontend handoff](FRONTEND_INTEGRATION.md#membership-payments-and-settlement) includes complete wire models, examples, retry handling and release steps. Use a bearer token for every route in this table. A permission means an exact `permission` claim. Settlement also requires the Supervisor role.
+
+| Method and path | Access | Contract |
+|---|---|---|
+| GET `/api/PricingSchema/GetWithoudPagination` | Existing selection access | Adds `price`, `durationType`, `durationValue` to each Subscription option. |
+| POST `/api/ParkingMemberships/Add` | Create | **Breaking.** Multipart profile plus quote and client UUID. Paid plans require explicit confirmation. Returns 200 with a receipt, previously 204. |
+| PUT `/api/ParkingMemberships` | Update | **Breaking.** Multipart profile only. Plan ID may be absent or unchanged. Returns 204. |
+| POST `/api/ParkingMemberships/{id}/Renew` | RenewMemberships | New JSON renewal with quote, UUID and exact current expiration. Returns a receipt. |
+| GET `/api/ParkingMemberships/{id}/History` | ReadMembershipHistory | Paged creation and renewal snapshots, including free events. |
+| GET `/api/ParkingMemberships/transactions` | ViewMembershipFinance | Paged payments and totals over the filtered payment period. |
+| GET `/api/ParkingMemberships/settlements/unsettled` | Supervisor + SettleMemberships | Positive, unsettled payments with the same optional gate as the caller. |
+| POST `/api/ParkingMemberships/settlements/preview` | Supervisor + SettleMemberships | Validate one employee's selection and show total and stale IDs. Read only. |
+| POST `/api/ParkingMemberships/settlements` | Supervisor + SettleMemberships | Confirm one selection and expected total with a stable UUID. |
+| GET `/api/ParkingMemberships/settlements` | Supervisor + SettleMemberships | Paged batches, lines and totals by settlement day, scoped to the same optional gate. |
+| GET `/api/ParkingMemberships/settlements/{id}` | Supervisor + SettleMemberships | One scoped settlement with exact lines. |
+| GET `/api/reports/membership-revenue` | ViewMembershipFinance | Payment report for the system. |
+| GET `/api/reports/membership-employees/{id}/collections` | ViewMembershipFinance | Payment report for the route employee. |
+| GET `/api/reports/membership-supervisors/{id}/settlements` | ViewMembershipFinance | Settlement report for the route supervisor across scopes. |
+| GET `/api/reports/membership-history` | ViewMembershipFinance | Paged lifecycle report across memberships. |
+| GET `/api/Dashboard` | ViewMembershipFinance | **Breaking.** Requires financial access. Total, collected and pending now include subscription payments. Nine new fee fields. |
+
+All new successes return HTTP 200. An accepted retry returns the original operation result. For current settlement state read the ledger. Responses use numeric enums and camel case. Errors follow the existing ProblemDetails convention with stable `errors[].code` values. Middleware authentication and binding failures can use their own default responses.
+
+Existing GET paths under `/api/ParkingMemberships` keep their parameters and response shapes. `GetAll`, `GetCardSummary`, `IsMemberShip`, `membership-exists` and `check-by-card-number` retain their lookup semantics. `GetActiveMembership`, `GetInactiveMembership` and `GetMembershipExpireNextSevenDays` use the Cairo clock and the exact expiration boundary. Existing ticket, sanction, supervisor collection and gate APIs are unchanged.
+
 ## NPARK-LPR-001 vehicle numbers
 
 `POST /api/lpr-signalr/vehicle-detected` and the existing `lprVehicleDetected` SignalR event return the same display value in `vehicleNumber`. Examples include `أبج 123` → `أ ب ج 123`, `abc123` → `a b c 123` and `أبج١٢٣` → `أ ب ج ١٢٣`. Formatting separates individual Unicode letters and contiguous decimal digit groups. It removes whitespace, punctuation and unsupported symbols while retaining letter case, digit representation and character order. `LprCapture.VehicleNumber` stores the original request value.
@@ -95,7 +122,7 @@ Pricing DTOs return the numeric field `pricingSchemeType`. The values are `1` En
 | `GET /api/PricingSchema/GetOrder` | — | `200`, with the existing order item fields and `pricingSchemeType`. The `Read` permission applies. |
 | `POST /api/ParkingConfiguration/Update` | Existing configuration and gate fields. Omit the deprecated `pricingSchemaId`. | `204` in either pricing mode. A submitted `pricingSchemaId` is ignored. |
 | `GET /api/ParkingConfiguration/Get` | — | Existing response with the deprecated `pricingSchemaId: null` and `pricingSchemaName: ""`. |
-| `POST /api/ParkingMemberships/Add` and `PUT /api/ParkingMemberships` | Existing form data with `pricingSchemeId` | The submitted ID must identify a valid Subscription scheme. |
+| Membership write routes | See the membership lifecycle section above | New purchases and renewals validate Subscription plans. Profile edits preserve the plan. |
 
 ```json
 {"name":"Monthly Subscription","pricingSchemeType":2,"durationType":1,"totalDays":30,"price":500,"startTime":"00:00:00","endTime":"23:59:59"}

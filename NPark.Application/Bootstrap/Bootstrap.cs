@@ -1,4 +1,5 @@
 using NPark.Application.Services;
+using NPark.Application.Feature.ParkingMembershipsManagement;
 using BuildingBlock.Application.Behaviors;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,7 @@ namespace NPark.Application.Bootstrap
                 cfg.AddOpenBehavior(typeof(ValidationBehavior<,>));
                 cfg.AddOpenBehavior(typeof(CacheBehavior<,>));
                 cfg.AddOpenBehavior(typeof(ResilienceBehavior<,>));
+                cfg.AddOpenBehavior(typeof(MembershipWriteBehavior<,>));
                 cfg.AddOpenBehavior(typeof(TransactionBehavior<,>));
             });
             return services;
@@ -34,6 +36,9 @@ namespace NPark.Application.Bootstrap
 
         public static IServiceCollection AddApplicationBootstrap(this IServiceCollection services)
         {
+            services.AddScoped<MembershipAccess>();
+            services.AddScoped<MembershipWrite>();
+            services.AddScoped<MembershipLifecycle>();
             services.AddScoped<ParkingBusinessClock>();
             services.AddScoped<OvernightPenaltyPolicy>();
             services.AddScoped<SanctionCatalogSelection>();

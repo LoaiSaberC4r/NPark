@@ -2,7 +2,9 @@
 using BuildingBlock.Api.ControllerTemplate;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using NPark.Api.Attribute;
+using NPark.Application.Feature.ParkingMembershipsManagement;
 using NPark.Application.Feature.ParkingMembershipsManagement.Command.Add;
 using NPark.Application.Feature.ParkingMembershipsManagement.Command.Update;
 using NPark.Application.Feature.ParkingMembershipsManagement.Query.CheckMembershipByCardNumber;
@@ -30,6 +32,46 @@ namespace NPark.Api.Controllers
             var result = await sender.Send(command, cancellationToken);
             return result.ToIActionResult();
         }
+
+        [Permission("RenewMemberships")]
+        [HttpPost("{id:guid}/Renew")]
+        public async Task<IActionResult> Renew(Guid id, [FromBody] RenewalRequest request, CancellationToken ct) =>
+            (await sender.Send(new RenewParkingMembershipCommand(id, request), ct)).ToIActionResult(ct);
+
+        [Permission("ReadMembershipHistory")]
+        [HttpGet("{id:guid}/History")]
+        public async Task<IActionResult> History(Guid id, [FromQuery] MembershipPeriod filter, CancellationToken ct) =>
+            (await sender.Send(new GetMembershipHistory(id, filter), ct)).ToIActionResult(ct);
+
+        [Permission("ViewMembershipFinance")]
+        [HttpGet("transactions")]
+        public async Task<IActionResult> Transactions([FromQuery] PaymentFilter filter, CancellationToken ct) =>
+            (await sender.Send(new GetMembershipPayments(filter), ct)).ToIActionResult(ct);
+
+        [Authorize(Roles = "Supervisor"), Permission("SettleMemberships")]
+        [HttpGet("settlements/unsettled")]
+        public async Task<IActionResult> Unsettled([FromQuery] PaymentFilter filter, CancellationToken ct) =>
+            (await sender.Send(new GetMembershipPayments(filter, UnsettledOnly: true), ct)).ToIActionResult(ct);
+
+        [Authorize(Roles = "Supervisor"), Permission("SettleMemberships")]
+        [HttpPost("settlements/preview")]
+        public async Task<IActionResult> Preview([FromBody] PreviewMembershipSettlement request, CancellationToken ct) =>
+            (await sender.Send(request, ct)).ToIActionResult(ct);
+
+        [Authorize(Roles = "Supervisor"), Permission("SettleMemberships")]
+        [HttpPost("settlements")]
+        public async Task<IActionResult> Settle([FromBody] ConfirmMembershipSettlement request, CancellationToken ct) =>
+            (await sender.Send(request, ct)).ToIActionResult(ct);
+
+        [Authorize(Roles = "Supervisor"), Permission("SettleMemberships")]
+        [HttpGet("settlements")]
+        public async Task<IActionResult> Settlements([FromQuery] SettlementFilter filter, CancellationToken ct) =>
+            (await sender.Send(new GetMembershipSettlements(filter), ct)).ToIActionResult(ct);
+
+        [Authorize(Roles = "Supervisor"), Permission("SettleMemberships")]
+        [HttpGet("settlements/{id:guid}")]
+        public async Task<IActionResult> Settlement(Guid id, CancellationToken ct) =>
+            (await sender.Send(new GetMembershipSettlement(id), ct)).ToIActionResult(ct);
 
         [Permission("Read")]
         [HttpGet(nameof(GetAll))]
@@ -67,6 +109,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("Update")]
         [HttpPut]
         public async Task<IActionResult> Update([FromForm] UpdateParkingMembershipCommand command, CancellationToken cancellationToken)
         {
