@@ -1,5 +1,17 @@
 # API contracts
 
+## FIN-021 operational pricing configuration
+
+`GET /api/ParkingConfiguration/Operational` takes a bearer token and no parameters or request body. A successful `200` response contains exactly two fields and carries `Cache-Control: no-store`.
+
+```json
+{ "gateId": "33333333-3333-4333-8333-333333333333", "priceType": 1 }
+```
+
+`gateId` is the authenticated gate UUID. Numeric `priceType` comes from that gate's linked configuration. `0` means Entrance Pricing and `1` means Exit Pricing. Client-supplied gate and configuration IDs cannot change the selection. The endpoint requires the existing `GetTickets` permission, a matching token and stored role, and a valid gate. EntranceCashier operates at an entrance, ExitCashier at an exit, and Supervisor at either gate type.
+
+Missing or invalid authentication returns `401`. Missing permission, an unauthorized role, or a missing, stale or incompatible gate returns `403` (handler code `Configuration.GateForbidden`). An unavailable configuration or unsupported mode returns `409 Configuration.OperationalUnavailable`. Never infer a mode from failure. Administrative `Get` and `Update` still require `Read` and `Update` respectively. `Get` returns `gracePeriodMinutes: null` when the optional grace period is unset. No role grants changed.
+
 ## Finance V2 · 15 December 2026
 
 `POST /api/Ticket/VerifyBasePayment` is a read-only query. Send JSON `{ "ticketId": "<UUID>", "expectedBasePrice": 30 }` with `GetTickets` as the original operating cashier at the payment gate. A successful response is 200 with `ticketId`, `status` (`Confirmed`), `source` (`Ticket` or `Archive`), `amount`, `cashierId`, `gateId`, `paymentConfirmedAtUtc` and `pricingMode`. See the [exact contract and recovery decisions](FINANCE_V2_HANDOVER.md#base-payment-recovery) for 401, 403, 404, 409 and 422 handling. Empty success responses on both collection endpoints remain 204. An archived ticket can still return 404 to a collection attempt. Never use a write as a recovery probe.
@@ -139,6 +151,7 @@ Pricing DTOs return the numeric field `pricingSchemeType`. The values are `1` En
 | `POST /api/PricingSchema/AddOrder` | `{"orderSchema":[{"pricingSchemaId":"<exit-scheme-guid>","count":1}]}` | `204`. Requires `Create`. Positive input positions must be distinct. The backend stores positions starting at one in the submitted sort order. A scheme can appear at multiple positions. |
 | `GET /api/PricingSchema/GetOrder` | — | `200`, with the existing order item fields and `pricingSchemeType`. The `Read` permission applies. |
 | `POST /api/ParkingConfiguration/Update` | Existing configuration and gate fields. Omit the deprecated `pricingSchemaId`. | `204` in either pricing mode. A submitted `pricingSchemaId` is ignored. |
+| `GET /api/ParkingConfiguration/Operational` | Token gate only | `200` with `gateId` and numeric `priceType`. See [FIN-021](#fin-021-operational-pricing-configuration). |
 | `GET /api/ParkingConfiguration/Get` | — | Existing response with the deprecated `pricingSchemaId: null` and `pricingSchemaName: ""`. |
 | Membership write routes | See the membership lifecycle section above | New purchases and renewals validate Subscription plans. Profile edits preserve the plan. |
 

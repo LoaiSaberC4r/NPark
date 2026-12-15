@@ -6,6 +6,7 @@ Use bearer authentication. The API consumes camel-case JSON except where multipa
 
 | Method and path | Input | Success | Required authority |
 |---|---|---|---|
+| GET `/api/ParkingConfiguration/Operational` | No parameters | 200 `{ gateId: UUID, priceType: 0 \| 1 }` | Gate-scoped EntranceCashier, ExitCashier or Supervisor with `GetTickets` |
 | POST `/api/Ticket/VerifyBasePayment` | BaseVerification | 200 BaseReceipt | Original cashier, role, payment gate and `GetTickets` |
 | GET `/api/Finance/unsettled` | PaymentFilter query | 200 Page<PaymentLine> | Payment read |
 | GET `/api/Finance/payments` | PaymentFilter query | 200 Page<PaymentLine> | Payment read |
@@ -208,6 +209,17 @@ The JWT needs `GetTickets` and an operating cashier role matching the stored use
 
 Before submitting, retain the ticket UUID, original amount, cashier and gate in the authenticated session's recovery state. Disable double submission. A 204 from the original confirmation completes it. After a lost response, refresh or concurrent archive, repeat the read above. Never retry a payment mutation to discover its outcome. If the original amount was never retained by a legacy client, reconcile with the responsible supervisor. No new base-payment request ID is introduced. This verifies the ticket's single base payment and cannot establish which HTTP attempt succeeded.
 
+## FIN-021 · Choosing the visitor entry flow
+
+The Angular entrance screen should call `GET /api/ParkingConfiguration/Operational` after gate selection and on a session or gate change. Reserve `/api/ParkingConfiguration/Get` for administrative use. Discard any stale result and require the returned `gateId` to match the active gate. A numeric zero is a valid mode. Check the value explicitly.
+
+| `priceType` | Visitor entry form |
+|---|---|
+| `0` Entrance Pricing | Require a valid entrance `pricingSchemaId`. For `AddTicketV2` also send the displayed `expectedBasePrice`, including an explicit zero if applicable. |
+| `1` Exit Pricing | Omit both `pricingSchemaId` and `expectedBasePrice` on `AddTicket` and `AddTicketV2`. The ticket starts unpaid. Quote and confirm at exit. |
+
+Keep submission disabled while loading and after a timeout, unexpected mode, wrong gate, `401`, `403` or `409 Configuration.OperationalUnavailable`. Show a retry or sign-in action. Never fall back to Entrance Pricing. If the server rejects a stale selection, reload the applicable configuration before starting a new attempt. Preserve existing entry-request recovery and ACK requirements.
+
 ## Customer payment transition
 
 Keep existing clients on their current URLs until the amount, retry and error tests below pass. No deployment flag silently changes the old payload requirements. New clients switch the two paths explicitly. Do not switch paths mid-request.
@@ -287,6 +299,7 @@ The same gate lock, source identity and unique detail index protect both generat
 
 ## Frontend release tests
 
+* Verify both modes using a cashier without `Read`, change gates between requests, and simulate a delayed response from the previous gate. Test missing or invalid configuration without preselecting a tariff or submitting a ticket.
 * Discard the confirmation response, refresh, verify during exit and after archival, then after settlement and a tariff switch. Expect one receipt with identical original evidence. Test a second read after a second login by the same operator.
 * Check missing/negative/overprecision amounts, zero, unpaid, nonexistent, conflicting evidence, incorrect amount, different cashier, another lane of the same type, another parking system, expired login and supervisor login. No error or uncertain state should automatically dispatch a payment.
 * Assert the three legacy success payloads above, a V2-first race, a legacy-first race, and rejection of another gate's overview. Confirm an admin can reconcile payments but cannot preview, submit, list or recover a supervisor's parking receipts.

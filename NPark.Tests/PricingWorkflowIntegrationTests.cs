@@ -347,6 +347,124 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Null((await db.Set<ParkingSystemConfiguration>().SingleAsync()).PricingSchemaId);
     }
 
+    private const string OperationalPath = "/api/ParkingConfiguration/Operational";
+
+    [SqlFact]
+    public async Task FIN021_OperationalModeFollowsTheTokenGateAndExposesOnlyGateAndPriceType()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var data = await fixture.SeedAsync();
+        await using var db = fixture.OpenDb();
+        var other = ParkingSystemConfiguration.Create(1, 1, 100, PriceType.Exit,
+            VehiclePassengerData.ScannerId, PrintType.QrCode, true, true, true, null);
+        db.Add(other);
+        await db.SaveChangesAsync();
+        var second = ParkingGate.Create(3, GateType.Entrance, other.Id);
+        db.Add(second);
+        await db.SaveChangesAsync();
+
+        using var entrance = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
+        using var exit = await fixture.CreateHttpClientAsync(data.ExitGate, data.ExitCashier);
+        using var supervisor = await fixture.CreateHttpClientAsync(second.Id, data.Supervisor);
+        using var otherEntrance = await fixture.CreateHttpClientAsync(second.Id, data.EntryCashier);
+        await Check(entrance, data.EntryGate, 0);
+        await Check(exit, data.ExitGate, 0);
+        await Check(supervisor, second.Id, 1);
+        await Check(otherEntrance, second.Id, 1);
+        await Check(entrance, data.EntryGate, 0, $"?gateId={second.Id}&parkingSystemConfigurationId={other.Id}");
+
+        foreach (var client in new[] { entrance, exit, supervisor })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/ParkingConfiguration/Get")).StatusCode);
+
+        static async Task Check(HttpClient client, Guid gate, int mode, string query = "")
+        {
+            using var response = await client.GetAsync(OperationalPath + query);
+            response.EnsureSuccessStatusCode();
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(2, body.EnumerateObject().Count());
+            Assert.Equal(gate, body.GetProperty("gateId").GetGuid());
+            Assert.Equal(mode, body.GetProperty("priceType").GetInt32());
+        }
+    }
+
+    [SqlFact]
+    public async Task FIN021_RejectsMissingStaleOrUnauthorizedGateAndInvalidPricingMode()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var data = await fixture.SeedAsync();
+        await using var db = fixture.OpenDb();
+        var adminId = await db.Set<User>().Where(x => x.RoleId == SystemRoles.AdminRoleId).Select(x => x.Id).SingleAsync();
+        using var admin = await fixture.CreateHttpClientAsync(data.EntryGate, adminId);
+        using var anonymous = new HttpClient { BaseAddress = admin.BaseAddress };
+        using var noGate = await fixture.CreateHttpClientAsync(null, data.Supervisor);
+        using var wrongGate = await fixture.CreateHttpClientAsync(data.ExitGate, data.EntryCashier);
+        using var cashier = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
+        using var stale = await fixture.CreateHttpClientAsync(data.ExitGate, data.ExitCashier);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(OperationalPath)).StatusCode);
+        var settings = await admin.GetFromJsonAsync<GetSystemConfigurationQueryResponse>("/api/ParkingConfiguration/Get");
+        Assert.Null(settings!.gracePeriodMinutes);
+        foreach (var denied in new[] { admin, noGate, wrongGate })
+            Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(OperationalPath)).StatusCode);
+
+        db.Remove(await db.Set<ParkingGate>().SingleAsync(x => x.Id == data.ExitGate));
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await stale.GetAsync(OperationalPath)).StatusCode);
+        await SetPricingModeAsync(fixture, (PriceType)99);
+        await AssertPricingProblemAsync(await cashier.GetAsync(OperationalPath), HttpStatusCode.Conflict,
+            "Configuration.OperationalUnavailable");
+
+        var user = await db.Set<User>().SingleAsync(x => x.Id == data.EntryCashier);
+        user.SetRole(SystemRoles.SupervisorRoleId);
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashier.GetAsync(OperationalPath)).StatusCode);
+    }
+
+    [SqlFact]
+    public async Task FIN021_VisitorEntryRequiresAValidEntranceTariffOnlyInEntranceMode()
+    {
+        await using var fixture = await Fixture.StartAsync(EntranceTime(), recoveryIntervalSeconds: 60);
+        var data = await fixture.SeedAsync(true);
+        var (entrance, _, exit) = await SeedPricingAsync(fixture);
+        using var cashier = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
+
+        async Task<HttpResponseMessage> Submit(string route, Guid? schema = null, string? amount = null)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(Guid.NewGuid().ToString()), "ClientRequestId");
+            form.Add(new StringContent("FIN021 VISITOR"), "VehicleNumber");
+            if (schema.HasValue) form.Add(new StringContent(schema.Value.ToString()), "PricingSchemaId");
+            if (amount != null) form.Add(new StringContent(amount), "ExpectedBasePrice");
+            return await cashier.PostAsync("/api/Ticket/" + route, form);
+        }
+
+        await AssertPricingProblemAsync(await Submit("AddTicketV2"), HttpStatusCode.UnprocessableEntity,
+            "Configuration.PricingSchema.Missing");
+        await AssertPricingProblemAsync(await Submit("AddTicketV2", exit.Id, "25"), HttpStatusCode.UnprocessableEntity,
+            "EnterPriceSchema.InvalidForEnterTicket");
+        await AssertPricingProblemAsync(await Submit("AddTicketV2", entrance.Id), HttpStatusCode.UnprocessableEntity,
+            "BaseQuoteRequired");
+        await using var db = fixture.OpenDb();
+        Assert.False(await db.PendingEntryRequests.AnyAsync());
+
+        await SetPricingModeAsync(fixture, PriceType.Exit);
+        Assert.Equal(1, (await cashier.GetFromJsonAsync<JsonElement>(OperationalPath)).GetProperty("priceType").GetInt32());
+        foreach (var route in new[] { "AddTicket", "AddTicketV2" })
+        {
+            using var response = await Submit(route);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            var prepared = await response.Content.ReadFromJsonAsync<AddTicketCommandResponse>();
+            Assert.False(prepared!.PaymentConfirmed);
+            Assert.False(prepared.TicketIssued);
+            var issued = await AcknowledgeEntryInDatabaseAsync(fixture, data, prepared);
+            var ticket = await db.Set<Ticket>().SingleAsync(t => t.Id == issued.TicketId);
+            Assert.Equal(PriceType.Exit, ticket.PricingModeSnapshot);
+            Assert.Equal(BasePaymentStatus.Unpaid, ticket.BasePaymentStatus);
+            Assert.False(ticket.IsCashierCollected);
+            Assert.Equal(0m, ticket.Price);
+        }
+    }
+
     private static async Task AssertPricingProblemAsync(HttpResponseMessage response, HttpStatusCode status, string code)
     {
         using (response)
