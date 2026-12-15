@@ -1,4 +1,5 @@
 ﻿using BuildingBlock.Api;
+using NPark.Api.Attribute;
 using BuildingBlock.Api.ControllerTemplate;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -26,6 +27,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult(cancellationToken);
         }
 
+        [Permission("CollectTickets")]
         [HttpPost("collect-exceed-transactions")]
         public async Task<IActionResult> CollectTicketExceedTransactions(
           CancellationToken cancellationToken)

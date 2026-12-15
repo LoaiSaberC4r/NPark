@@ -1,4 +1,4 @@
--- Read only. Run against an isolated copy or a consistent read replica at membership baseline or later.
+-- Read only. Run only on an authorized isolated, consistent test copy at membership baseline or later.
 -- Every row carries its classification. Validate the host's Egyptian time-zone rules before relying on cutoffs.
 SET NOCOUNT ON;
 DECLARE @today date = CONVERT(date, SYSUTCDATETIME() AT TIME ZONE 'UTC' AT TIME ZONE 'Egypt Standard Time');
@@ -46,7 +46,11 @@ CROSS APPLY (VALUES
     ('Confirmed inconsistency','Unsettled flag with settlement evidence',IIF(Settled=0 AND
         (Collector IS NOT NULL OR CollectedLocal IS NOT NULL OR DetailId IS NOT NULL),1,0)),
     ('Confirmed inconsistency','Settlement differs from payment',IIF(DetailId IS NOT NULL AND
-        (AmountCollected<>Amount OR HeaderCollector<>Collector OR HeaderGate<>GateId OR ResponsibleUserId<>Cashier),1,0)),
+        (AmountCollected<>Amount OR HeaderCollector<>Collector OR HeaderGate<>GateId OR ResponsibleUserId<>Cashier OR
+         (ResponsibleUserId IS NULL AND Cashier IS NOT NULL) OR (ResponsibleUserId IS NOT NULL AND Cashier IS NULL)),1,0)),
+    ('Confirmed inconsistency','Cash evidence on unpaid or free ticket',IIF(Kind=1 AND PaymentState IN (1,3) AND
+        (Cashier IS NOT NULL OR GateId IS NOT NULL OR PaidUtc IS NOT NULL OR DetailId IS NOT NULL),1,0)),
+    ('Manual review','Payment status outside known states',IIF(PaymentState NOT IN (0,1,2,3) OR (Kind=2 AND PaymentState=3),1,0)),
     ('Manual review','Settlement missing collector, date or detail',IIF(Settled=1 AND
         (Collector IS NULL OR CollectedLocal IS NULL OR DetailId IS NULL),1,0)),
     ('Manual review','Missing cashier or employee record',IIF(Confirmed=1 AND Amount>0 AND Employee IS NULL,1,0)),
@@ -67,6 +71,84 @@ WHERE Flag=1 ORDER BY i.SourceId, f.Finding;
 
 SELECT 'Confirmed inconsistency' Classification, 'Active and archived ticket' Finding, t.Id
 FROM dbo.Tickets t JOIN dbo.TicketArchive a ON a.Id=t.Id;
+
+-- An issued request normally mirrors one paid successor. A later supervisor settlement need
+-- not be present on the request, but a settlement made before issuance must survive it.
+WITH successor AS (
+    SELECT Id, Price, IsCashierCollected, BasePaymentStatus, BasePaymentCashierId, BasePaymentGateId,
+           BasePaymentConfirmedAtUtc, PricingModeSnapshot, IsCollected, CollectedBy, CollectedDate FROM dbo.Tickets
+    UNION ALL
+    SELECT Id, Price, IsCashierCollected, BasePaymentStatus, BasePaymentCashierId, BasePaymentGateId,
+           BasePaymentConfirmedAtUtc, PricingModeSnapshot, IsCollected, CollectedBy, CollectedDate FROM dbo.TicketArchive
+)
+SELECT 'Confirmed inconsistency' Classification,
+    CASE WHEN s.Id IS NULL THEN 'Issued payment without successor' ELSE 'Issued payment differs from successor' END Finding,
+    p.TicketId, p.Id EntryRequestId, p.BaseAmount, s.Price, p.PaymentConfirmedAtUtc, s.BasePaymentConfirmedAtUtc
+FROM dbo.PendingEntryRequests p LEFT JOIN successor s ON s.Id=p.TicketId
+WHERE p.Status=4 AND p.PaymentConfirmedAtUtc IS NOT NULL AND p.BaseAmount>0 AND
+    (s.Id IS NULL OR s.BasePaymentStatus<>2 OR s.IsCashierCollected=0 OR EXISTS (
+        SELECT p.BaseAmount, p.UserId, p.GateId, p.PaymentConfirmedAtUtc, p.PricingMode
+        EXCEPT SELECT s.Price, s.BasePaymentCashierId, s.BasePaymentGateId, s.BasePaymentConfirmedAtUtc, s.PricingModeSnapshot)
+     OR p.SettledBy IS NOT NULL AND (s.IsCollected=0 OR EXISTS (
+        SELECT p.SettledBy, p.SettledAt EXCEPT SELECT s.CollectedBy, s.CollectedDate)));
+
+WITH attribution AS (
+    SELECT Id, GateId EntryGate, BasePaymentGateId PaymentGate, PricingModeSnapshot Mode FROM dbo.Tickets
+        WHERE Price>0 AND (IsCashierCollected=1 OR BasePaymentStatus=2)
+    UNION ALL SELECT Id, GateId, BasePaymentGateId, PricingModeSnapshot FROM dbo.TicketArchive
+        WHERE Price>0 AND (IsCashierCollected=1 OR BasePaymentStatus=2)
+    UNION ALL SELECT Id, TicketGateId, COALESCE(PaymentGateId,GateId), 1 FROM dbo.TicketExceedTransactions
+        WHERE ExceedAmount>0 AND PaymentStatus<>1
+)
+SELECT 'Manual review' Classification, 'Inconsistent payment gate or parking system' Finding, a.*
+FROM attribution a LEFT JOIN dbo.ParkingGate e ON e.Id=a.EntryGate LEFT JOIN dbo.ParkingGate g ON g.Id=a.PaymentGate
+WHERE a.PaymentGate IS NOT NULL AND (e.Id IS NULL OR g.Id IS NULL OR
+    e.ParkingSystemConfigurationId<>g.ParkingSystemConfigurationId OR a.Mode+1<>g.GateType OR
+    (a.Mode=0 AND a.EntryGate<>a.PaymentGate));
+
+SELECT 'Confirmed inconsistency' Classification, 'Sanction payment attribution differs from transaction' Finding, Id
+FROM dbo.TicketExceedTransactions
+WHERE PaymentStatus=2 AND (PaymentCashierId IS NULL OR PaymentCashierId<>UserCollectId OR
+                           PaymentGateId IS NULL OR PaymentGateId<>GateId);
+
+SELECT 'Manual review' Classification, 'Detail missing its payment or referencing another ticket' Finding,
+       d.Id, d.FinancialItemType, d.SourceRecordId, d.TicketIdSnapshot
+FROM dbo.TicketCollectionTransactionTickets d
+WHERE d.FinancialItemType NOT IN (1,2) OR
+    (d.FinancialItemType=1 AND (d.TicketIdSnapshot<>d.SourceRecordId OR
+      (NOT EXISTS (SELECT 1 FROM dbo.Tickets t WHERE t.Id=d.SourceRecordId) AND
+       NOT EXISTS (SELECT 1 FROM dbo.TicketArchive a WHERE a.Id=d.SourceRecordId) AND
+       NOT EXISTS (SELECT 1 FROM dbo.PendingEntryRequests p WHERE p.TicketId=d.SourceRecordId AND p.BaseAmount>0)))) OR
+    (d.FinancialItemType=2 AND NOT EXISTS (SELECT 1 FROM dbo.TicketExceedTransactions t
+        WHERE t.Id=d.SourceRecordId AND t.TicketIdSnapshot=d.TicketIdSnapshot));
+
+-- Defer compilation of the two optional snapshot columns on the membership baseline.
+IF COL_LENGTH('dbo.TicketCollectionTransactionTickets','PaymentConfirmedAtUtc') IS NOT NULL AND
+   COL_LENGTH('dbo.TicketCollectionTransactionTickets','PricingModeSnapshot') IS NOT NULL
+EXEC sys.sp_executesql N'
+WITH payment AS (
+    SELECT 1 Kind, Id, BasePaymentConfirmedAtUtc Paid, PricingModeSnapshot Mode FROM dbo.Tickets
+    UNION ALL SELECT 1, Id, BasePaymentConfirmedAtUtc, PricingModeSnapshot FROM dbo.TicketArchive
+    UNION ALL SELECT 1, TicketId, PaymentConfirmedAtUtc, PricingMode FROM dbo.PendingEntryRequests WHERE Status<>4
+    UNION ALL SELECT 2, Id, PaymentConfirmedAtUtc, NULL FROM dbo.TicketExceedTransactions
+)
+SELECT ''Confirmed inconsistency'' Classification, ''Settlement timestamp or mode differs from payment'' Finding,
+       d.Id, d.SourceRecordId, d.PaymentConfirmedAtUtc, p.Paid, d.PricingModeSnapshot, p.Mode
+FROM dbo.TicketCollectionTransactionTickets d JOIN payment p ON p.Kind=d.FinancialItemType AND p.Id=d.SourceRecordId
+WHERE (d.PaymentConfirmedAtUtc IS NOT NULL AND (p.Paid IS NULL OR d.PaymentConfirmedAtUtc<>p.Paid))
+   OR (d.PricingModeSnapshot IS NOT NULL AND (p.Mode IS NULL OR d.PricingModeSnapshot<>p.Mode));';
+
+WITH grouped AS (
+    SELECT TicketCollectionTransactionId, ResponsibleUserId, COUNT(*) ItemCount, SUM(AmountCollected) Amount
+    FROM dbo.TicketCollectionTransactionTickets GROUP BY TicketCollectionTransactionId, ResponsibleUserId
+)
+SELECT 'Confirmed inconsistency' Classification, 'Parking employee line differs from detail' Finding,
+    COALESCE(d.TicketCollectionTransactionId,l.TicketCollectionTransactionId) SettlementId,
+    COALESCE(d.ResponsibleUserId,l.ResponsibleUserId) Employee, d.ItemCount, l.ItemsCount, d.Amount, l.TotalAmount
+FROM grouped d FULL JOIN dbo.TicketCollectionTransactionLines l
+  ON d.TicketCollectionTransactionId=l.TicketCollectionTransactionId AND
+    (d.ResponsibleUserId=l.ResponsibleUserId OR (d.ResponsibleUserId IS NULL AND l.ResponsibleUserId IS NULL))
+WHERE d.TicketCollectionTransactionId IS NULL OR l.Id IS NULL OR d.ItemCount<>l.ItemsCount OR d.Amount<>l.TotalAmount;
 
 SELECT 'Confirmed inconsistency' Classification, 'Duplicate settlement source' Finding,
     FinancialItemType, SourceRecordId, COUNT(*) AS Copies

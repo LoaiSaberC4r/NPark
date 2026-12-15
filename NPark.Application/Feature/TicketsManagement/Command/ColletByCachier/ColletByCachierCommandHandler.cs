@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Http;
 using NPark.Application.Abstraction.Security;
 using NPark.Application.Feature.Finance;
 using NPark.Application.Services;
-using NPark.Domain.FileNames;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
@@ -24,27 +23,24 @@ public sealed class ColletByCachierCommandHandler(IUnitOfWork db, IHttpContextAc
 
         if (request.RequireExpectedAmount && request.ExpectedBasePrice == null)
             return Result.Fail(Error.Validation("BaseQuoteRequired", "Provide the confirmed base amount."));
+        var gate = await db.Repository<ParkingGate>().GetByIdAsync(gateId, ct);
+        if (gate is null)
+            return Result.Fail(new Error("Gate.NotFound", ErrorMessage.GateNotFound, ErrorType.NotFound));
+        if (!await BasePaymentChecks.IsCashierAsync(db, principal, cashierId, gate, ct))
+            return Result.Fail(FinanceAccess.Denied);
         await locks.TicketAsync(request.TicketId, ct);
         var ticket = await db.Repository<Ticket>().GetByIdAsync(request.TicketId, ct);
         if (ticket is null)
             return Result.Fail(TicketExitEligibilityService.AsError("TicketNotFound"));
 
-        var gate = await db.Repository<ParkingGate>().GetByIdAsync(gateId, ct);
-        if (gate is null)
-            return Result.Fail(new Error("Gate.NotFound", ErrorMessage.GateNotFound, ErrorType.NotFound));
         var configuration = await db.Repository<ParkingSystemConfiguration>().GetByIdAsync(gate.ParkingSystemConfigurationId, ct);
         var mode = ticket.PricingModeSnapshot ?? configuration?.PriceType;
         if (!mode.HasValue)
             return Result.Fail(new Error("Configuration.NotFound", ErrorMessage.Configuration_NotFound, ErrorType.NotFound));
 
         var isEntry = mode == PriceType.Enter;
-        if (gate.GateType != (isEntry ? GateType.Entrance : GateType.Exit) ||
-            !principal.IsInRole(isEntry ? "EntranceCashier" : "ExitCashier") ||
-            isEntry && ticket.GateId != gateId ||
-            !await db.AnyWithSpecAsync(new Matching<User>(x => x.Id == cashierId &&
-                x.RoleId == (isEntry ? SystemRoles.EntranceCashierRoleId : SystemRoles.ExitCashierRoleId)), ct) ||
-            !await db.AnyWithSpecAsync(new Matching<ParkingGate>(g => g.Id == ticket.GateId &&
-                g.ParkingSystemConfigurationId == gate.ParkingSystemConfigurationId), ct))
+        if (!BasePaymentChecks.MatchesMode(gate, mode.Value) ||
+            !await BasePaymentChecks.InScopeAsync(db, gate, ticket.GateId, ct))
             return Result.Fail(new Error("Gate.InvalidForBasePayment", ErrorMessage.GateNotFound, ErrorType.Security));
 
         if (ticket.EntryConfirmationStatus == EntryConfirmationStatus.Pending)
@@ -53,11 +49,23 @@ public sealed class ColletByCachierCommandHandler(IUnitOfWork db, IHttpContextAc
             return Result.Fail(TicketExitEligibilityService.AsError("TicketArchived"));
         if (ticket.EndDate.HasValue)
             return Result.Fail(TicketExitEligibilityService.AsError("TicketAlreadyExited"));
+        if (ticket.IsCashierCollected && ticket.Price > 0 &&
+            (ticket.BasePaymentCashierId != cashierId || ticket.BasePaymentGateId != gateId))
+            return Result.Fail(Error.Conflict("BaseAlreadyPaid", "This payment was confirmed by another cashier or gate."));
         if (request.ExpectedBasePrice is decimal expected && expected != ticket.Price)
-            return Result.Fail(new Error("BaseQuoteChanged", "The confirmed amount must match the current base quote.", ErrorType.Conflict));
+            return Result.Fail(Error.Conflict("BaseQuoteChanged", "The confirmed amount must match the current base quote."));
         if (ticket.IsCashierCollected)
-            return ticket.Price == 0 || ticket.BasePaymentCashierId == cashierId && ticket.BasePaymentGateId == gateId
-                ? Result.Ok() : Result.Fail(Error.Conflict("BaseAlreadyPaid", "This payment was confirmed by another cashier or gate."));
+        {
+            if (ticket.Price == 0 && ticket.BasePaymentStatus == BasePaymentStatus.NoCharge)
+                return Result.Ok();
+            if (ticket.Price <= 0 || ticket.BasePaymentStatus != BasePaymentStatus.Paid ||
+                ticket.BasePaymentConfirmedAtUtc is not DateTime paid || ticket.PricingModeSnapshot == null ||
+                await BasePaymentChecks.ConflictsAsync(db, ticket.Id, cashierId, gateId, ticket.Price, paid, mode.Value, ct))
+                return Result.Fail(BasePaymentChecks.Unverified);
+            return Result.Ok();
+        }
+        if (ticket.HasBasePaymentEvidence() || await BasePaymentChecks.HasPriorEvidenceAsync(db, ticket.Id, ct))
+            return Result.Fail(BasePaymentChecks.Unverified);
         if (await TicketExitEligibilityService.FindReservationAsync(db, ticket.Id, ct) is { })
             return Result.Fail(TicketExitEligibilityService.AsError("GateOperationPending"));
         if (!ticket.BasePriceCalculated && !isEntry)

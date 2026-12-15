@@ -2,6 +2,7 @@ using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using NPark.Application.Services;
+using NPark.Application.Feature.TicketsManagement.Command.ColletByCachier;
 using NPark.Application.Feature.Finance;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -31,6 +32,8 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalary
 
             if (!ticket.IsSubscriber && !ticket.IsCashierCollected)
             {
+                if (ticket.HasBasePaymentEvidence() || await BasePaymentChecks.HasPriorEvidenceAsync(db, ticket.Id, ct))
+                    return Result<CalculateSalaryCommandResponse>.Fail(BasePaymentChecks.Unverified);
                 if (await TicketExitEligibilityService.FindReservationAsync(db, ticket.Id, ct) is { })
                     return Result<CalculateSalaryCommandResponse>.Fail(TicketExitEligibilityService.AsError("GateOperationPending"));
 

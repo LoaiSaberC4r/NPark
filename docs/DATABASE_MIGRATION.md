@@ -2,6 +2,10 @@
 
 ## Parking Finance V2
 
+The 15 December hardening adds no schema migration, role, backfill or repair. Use the existing V2 delta. The [diagnostics](PARKING_FINANCE_DIAGNOSTICS.sql) accept the membership baseline and V2. They compile the optional V2 timestamp and mode checks only when both columns exist.
+
+On an authorized isolated copy, compare issued confirmations with successor amounts, cashier, gate, mode, timestamp and any pre-issuance settlement. Review missing payments, status/flag conflicts, gate configuration mismatches, employee line discrepancies, orphan details and settlement snapshot drift. Previous-day funds and historical configuration changes are informational. A returned row does not authorize a correction. Preserve the original evidence and obtain a business decision on ambiguous attribution. Run large diagnostics separately from time-sensitive tests. The full scan, ordering and Cairo date conversion can compete for SQL memory.
+
 Apply [PARKING_FINANCE_V2.sql](PARKING_FINANCE_V2.sql) from `20261214161522_AddMembershipLifecycleFinancialIntegration` to `20261214200240_ParkingFinancialSettlementV2`. Use that delta only on the stated baseline or a database already carrying this migration. Install earlier migrations in order first. The six nullable fields preserve existing rows. The new request index is filtered and unique. The gate/collector/date index supports history. Three SQL triggers reject updates and deletes of existing parking headers, lines and items. Existing detail uniqueness and row versions remain. EF writes an explicit archive collection flag and leaves the SQL default intact.
 
 1. Verify backups, restore to an isolated environment, inspect migration history and run [read-only diagnostics](PARKING_FINANCE_DIAGNOSTICS.sql). Use a consistent snapshot. Review unknown scope, mismatched status and duplicate identities with the finance owner. Do not auto-repair. Validate Cairo timezone support on API and SQL hosts.

@@ -128,6 +128,9 @@ namespace NPark.Infrastructure.Services
             // =========================================================
             // Payment date and payment gate are independent of the vehicle traffic window.
             // Aggregate the canonical sources in SQL before loading collector and gate breakdowns.
+            await using var financialRead = _context.Database.CurrentTransaction == null
+                ? await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
+                : null;
             var payments = _sources.Period(_sources.Query(membership: false), fromDate, toDate);
             var groups = await payments.GroupBy(x => new
                 { x.Category, x.GateId, x.SupervisorId, x.Settled, x.Subscriber }).Select(g => new
@@ -135,6 +138,12 @@ namespace NPark.Infrastructure.Services
                     g.Key.Category, g.Key.GateId, g.Key.SupervisorId, g.Key.Settled, g.Key.Subscriber,
                     Amount = g.Sum(x => x.Amount), Count = g.Count()
                 }).ToListAsync(cancellationToken);
+            var exceededTicketsCount = await _sources.Period(_sources.Query(membership: false, baseIds: []), fromDate, toDate)
+                .Select(x => x.ReferenceId).Distinct().CountAsync(cancellationToken);
+            var fees = await MembershipTotals.CalculateAsync(_context.Set<MembershipTransaction>().AsNoTracking()
+                .Where(x => x.BusinessDate >= fromDate && x.BusinessDate <= toDate), cancellationToken);
+            if (financialRead != null) await financialRead.CommitAsync(cancellationToken);
+
             var supervisors = groups.Select(g => g.SupervisorId).OfType<Guid>().Distinct().ToArray();
             var names = await _context.Set<User>().Where(x => supervisors.Contains(x.Id))
                 .ToDictionaryAsync(x => x.Id, x => x.Name, cancellationToken);
@@ -175,8 +184,6 @@ namespace NPark.Infrastructure.Services
                 .Where(x => !x.IsSupervisorCollected)
                 .Sum(x => x.ExceedAmount);
 
-            var fees = await MembershipTotals.CalculateAsync(_context.Set<MembershipTransaction>().AsNoTracking()
-                .Where(x => x.BusinessDate >= fromDate && x.BusinessDate <= toDate), cancellationToken);
             var totalRevenue = ticketBaseRevenue + totalExceedRevenue + fees.TotalMembershipRevenue;
 
             var collectedRevenue = collectedTicketBaseRevenue + collectedExceedRevenue + fees.SettledMembershipRevenue;
@@ -238,18 +245,14 @@ namespace NPark.Infrastructure.Services
             // =========================================================
             // 9) PARKING DURATION
             // =========================================================
-            var exitedDurations = await archivedExitedInPeriodQuery
-                .Select(t => EF.Functions.DateDiffMinute(t.StartDate, t.EndDate))
-                .ToListAsync(cancellationToken);
-
-            int averageDurationMinutes = 0;
-            int maxDurationMinutes = 0;
-
-            if (exitedDurations.Count > 0)
-            {
-                averageDurationMinutes = (int)Math.Round(exitedDurations.Average());
-                maxDurationMinutes = exitedDurations.Max();
-            }
+            var durations = await archivedExitedInPeriodQuery
+                .GroupBy(t => 1).Select(g => new
+                {
+                    Average = g.Average(t => (double)EF.Functions.DateDiffMinute(t.StartDate, t.EndDate)),
+                    Maximum = g.Max(t => EF.Functions.DateDiffMinute(t.StartDate, t.EndDate))
+                }).SingleOrDefaultAsync(cancellationToken);
+            var averageDurationMinutes = (int)Math.Round(durations?.Average ?? 0);
+            var maxDurationMinutes = durations?.Maximum ?? 0;
 
             // =========================================================
             // 10) EXCEED METRICS
@@ -261,9 +264,6 @@ namespace NPark.Infrastructure.Services
 
             var pendingExceedTransactionsCount = exceedRows
                 .Where(x => !x.IsSupervisorCollected).Sum(x => x.Count);
-
-            var exceededTicketsCount = await payments.Where(x => x.Category == PaymentCategory.Sanction)
-                .Select(x => x.ReferenceId).Distinct().CountAsync(cancellationToken);
 
             var averageExceedPerTransaction = exceedTransactionsCount > 0
                 ? totalExceedRevenue / exceedTransactionsCount
@@ -332,16 +332,12 @@ namespace NPark.Infrastructure.Services
             // =========================================================
             // 12) EXIT GATES STATS
             // =========================================================
-            var exitTrafficRows = await archivedExitedInPeriodQuery
+            var exitCounts = await archivedExitedInPeriodQuery
                 .Where(t => t.ExitGateId != Guid.Empty)
-                .Select(t => new ExitTrafficRow
-                {
-                    GateId = t.ExitGateId
-                })
-                .ToListAsync(cancellationToken);
+                .GroupBy(t => t.ExitGateId).Select(g => new { Id = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.Id, x => x.Count, cancellationToken);
 
-            var exitGateIds = exitTrafficRows
-                .Select(x => x.GateId)
+            var exitGateIds = exitCounts.Keys
                 .Concat(exceedRows.Select(x => x.GateId))
                 .Concat(paymentGates.Except(entryGateIds))
                 .Distinct()
@@ -356,10 +352,6 @@ namespace NPark.Infrastructure.Services
                 .Select(gateId =>
                 {
                     exitGatesLookup.TryGetValue(gateId, out var gate);
-
-                    var gateTrafficRows = exitTrafficRows
-                        .Where(x => x.GateId == gateId)
-                        .ToList();
 
                     var gateExceedRows = exceedRows
                         .Where(x => x.GateId == gateId)
@@ -391,7 +383,7 @@ namespace NPark.Infrastructure.Services
                         GateId = gateId,
                         GateNumber = gate?.GateNumber ?? 0,
 
-                        ExitedTicketsCount = gateTrafficRows.Count,
+                        ExitedTicketsCount = exitCounts.GetValueOrDefault(gateId),
                         TotalBaseAmount = baseByGate[gateId].Sum(x => x.TicketPrice),
                         CollectedBaseAmount = baseByGate[gateId].Where(x => x.IsCollected).Sum(x => x.TicketPrice),
                         PendingBaseAmount = baseByGate[gateId].Where(x => !x.IsCollected).Sum(x => x.TicketPrice),
@@ -581,12 +573,6 @@ namespace NPark.Infrastructure.Services
                 TopExceedCollectorTransactionsCount = topExceedCollectorTransactionsCount
             };
         }
-
-        private sealed class ExitTrafficRow
-        {
-            public Guid GateId { get; init; }
-        }
-
     }
 
     public sealed class DashboardDto

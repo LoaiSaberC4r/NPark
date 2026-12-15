@@ -34,7 +34,7 @@ internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAcc
 
         bool Has(string permission) => principal.GetPermissions().Contains(permission, StringComparer.OrdinalIgnoreCase);
         var role = await db.Set<User>().Where(u => u.Id == userId).Select(u => u.RoleId).SingleOrDefaultAsync(ct);
-        if (!settlement && role == SystemRoles.AdminRoleId && Has("ViewMembershipFinance"))
+        if (!settlement && role == SystemRoles.AdminRoleId && principal.IsInRole("Admin") && Has("ViewMembershipFinance"))
             return new(userId, null, true, true, true);
 
         if (role != SystemRoles.SupervisorRoleId || !principal.IsInRole("Supervisor"))

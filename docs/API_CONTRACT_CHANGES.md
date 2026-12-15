@@ -1,6 +1,12 @@
 # API contracts
 
-## Finance V2 · 14 December 2026
+## Finance V2 · 15 December 2026
+
+`POST /api/Ticket/VerifyBasePayment` is a read-only query. Send JSON `{ "ticketId": "<UUID>", "expectedBasePrice": 30 }` with `GetTickets` as the original operating cashier at the payment gate. A successful response is 200 with `ticketId`, `status` (`Confirmed`), `source` (`Ticket` or `Archive`), `amount`, `cashierId`, `gateId`, `paymentConfirmedAtUtc` and `pricingMode`. See the [exact contract and recovery decisions](FINANCE_V2_HANDOVER.md#base-payment-recovery) for 401, 403, 404, 409 and 422 handling. Empty success responses on both collection endpoints remain 204. An archived ticket can still return 404 to a collection attempt. Never use a write as a recovery probe.
+
+Access changes require a coordinated client rollout. The global entry and exit admin overviews require Admin with both `GetTickets` and `ViewMembershipFinance`. The ticket report requires Admin with `ViewMembershipFinance`. Other `GetDetails` users are restricted to their token gate. `GetTicketForExit` is restricted to exits at the token gate. Unauthenticated or unprivileged legacy collection requests can fail before reaching the command handler. The three [legacy settlement success contracts](FINANCE_V2_HANDOVER.md#legacy-compatibility) are unchanged. Missing attribution or inconsistent evidence can prevent automatic handover. `BasePayment.Unverified` (409) also blocks pricing or confirmation when prior payment evidence conflicts.
+
+The Finance payment and employee views require a supervisor with the applicable gate/office permission or Admin with `ViewMembershipFinance`. Parking settlement history, lookup and replay stay with the originating supervisor at the original gate. No permission or role is added.
 
 The [wire schemas, examples and status codes](FINANCE_V2_HANDOVER.md) are authoritative for the new endpoints. The existing AddTicket and CollectCashier contracts remain available. `AddTicketV2` requires `expectedBasePrice` for entrance tariffs. `CollectCashierV2` requires it for every confirmation. An omitted legacy amount does not bypass server price and state checks.
 

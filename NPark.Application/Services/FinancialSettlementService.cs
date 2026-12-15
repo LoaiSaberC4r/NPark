@@ -54,7 +54,9 @@ internal sealed class FinancialSettlementService(IUnitOfWork db, FinanceAccess a
         var type = kind == SettlementKind.Exceed ? TicketCollectionTransactionType.ExceedTransactions :
             mode == PriceType.Enter ? TicketCollectionTransactionType.EnterTickets : TicketCollectionTransactionType.ExitTickets;
         var transaction = TicketCollectionTransaction.Create(type, gateId, collectorId, paidAt);
-        var q = sources.Query(membership: false).Where(x => x.GateId == gateId && !x.Settled);
+        var q = sources.Query(membership: false, paymentGate: gateId,
+            baseIds: kind == SettlementKind.Exceed ? [] : null, sanctionIds: kind == SettlementKind.Exceed ? null : [])
+            .Where(x => !x.Settled);
         if (kind == SettlementKind.Exceed)
             q = q.Where(x => x.Category == PaymentCategory.Sanction);
         else
@@ -71,7 +73,7 @@ internal sealed class FinancialSettlementService(IUnitOfWork db, FinanceAccess a
         if (rows.Count == 0)
             return Reject("Tickets.NoneToCollect", ErrorMessage.Tickets_NoneToCollect);
         if (rows.Any(x => x.Ambiguous))
-            return Reject("Ticket.DuplicateHistory", "A payment has conflicting ticket records.");
+            return Reject("Ticket.DuplicateHistory", "A payment needs reconciliation before collection.");
         var exceeds = await writer.ApplyAsync(transaction, rows, ct);
         if (transaction.TotalItemsCollected != rows.Count || transaction.TotalAmountCollected != rows.Sum(x => x.Amount))
             return Reject("Finance.SelectionChanged", "Review the selected payments.");

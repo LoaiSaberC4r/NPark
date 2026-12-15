@@ -5,6 +5,7 @@ using BuildingBlock.Domain.Results;
 using NPark.Application.Services;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
+using NPark.Domain.Enums;
 using NPark.Domain.FileNames;
 using NPark.Domain.Resource;
 using System;
@@ -79,6 +80,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
             var toDateExclusive = toDate.AddDays(1);
             var utcStart = _clock.StartOfDayUtc(DateOnly.FromDateTime(fromDate));
             var utcEnd = _clock.StartOfDayUtc(DateOnly.FromDateTime(toDateExclusive));
+            await using var read = await _db.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
             var unissuedPayments = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.Status != EntryRequestStatus.Issued &&
                 (!gate.HasValue || x.GateId == gate) &&
                 x.BaseAmount > 0 && (x.SettledBy == null && x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd ||
@@ -103,6 +105,16 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
                 new GetPendingExceedCollectionsSpec(fromDate, toDateExclusive, gate, utcStart, utcEnd),
                 cancellationToken);
 
+            // A stored settlement detail remains decisive when historical flags drift.
+            var pendingIds = pendingExceedCollections.Select(x => x.TransactionId).ToArray();
+            var entryIds = unissuedPayments.Where(x => x.SettledBy == null).Select(x => x.TicketId).ToArray();
+            var details = await _db.ListWithSpecAsync(new Matching<TicketCollectionTransactionTicket>(x =>
+                x.FinancialItemType == FinancialItemType.ExceedPayment && pendingIds.Contains(x.SourceRecordId) ||
+                x.FinancialItemType == FinancialItemType.BaseTicketPayment && entryIds.Contains(x.SourceRecordId)),
+                cancellationToken);
+            await read.CommitAsync(cancellationToken);
+            var settledIds = details.Select(x => (x.FinancialItemType, x.SourceRecordId)).ToHashSet();
+
             var activeTickets = activeTicketCollections?.ToList()
                 ?? new List<ActiveTicketCollectionResponse>();
 
@@ -112,7 +124,8 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
             var archivedIds = archivedTickets.Select(x => x.TicketId).ToHashSet();
             activeTickets.RemoveAll(x => archivedIds.Contains(x.TicketId));
             var reportedTicketIds = activeTickets.Select(x => x.TicketId).Concat(archivedIds).ToHashSet();
-            var pendingPayments = unissuedPayments.Where(x => !reportedTicketIds.Contains(x.TicketId) && x.SettledBy == null)
+            var pendingPayments = unissuedPayments.Where(x => !reportedTicketIds.Contains(x.TicketId) &&
+                x.SettledBy == null && !settledIds.Contains((FinancialItemType.BaseTicketPayment, x.TicketId)))
                 .Select(EntryPaymentSummary.From).ToArray();
             var settledPayments = unissuedPayments.Where(x => !reportedTicketIds.Contains(x.TicketId) && x.SettledBy != null)
                 .Select(EntryPaymentSummary.From).ToArray();
@@ -120,8 +133,8 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
             var collectedExceeds = supervisorExceedCollections?.ToList()
                 ?? new List<SupervisorExceedCollectionResponse>();
 
-            var pendingExceeds = pendingExceedCollections?.ToList()
-                ?? new List<PendingExceedCollectionResponse>();
+            var pendingExceeds = pendingExceedCollections
+                .Where(x => !settledIds.Contains((FinancialItemType.ExceedPayment, x.TransactionId))).ToList();
 
             var activeTicketCollectionsAmount = activeTickets.Sum(x => x.CollectionAmount);
             var archivedTicketCollectionsAmount = archivedTickets.Sum(x => x.CollectionAmount);

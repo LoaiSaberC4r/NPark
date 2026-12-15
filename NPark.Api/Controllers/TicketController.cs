@@ -1,4 +1,5 @@
 using NPark.Application.Services;
+using NPark.Application.Abstraction.Security;
 using Microsoft.AspNetCore.Authorization;
 using NPark.Api.Contracts;
 using BuildingBlock.Api;
@@ -76,6 +77,8 @@ namespace NPark.Api.Controllers
         }
 
         [Permission("GetTickets")]
+        [Authorize(Roles = "Admin")]
+        [Permission("ViewMembershipFinance")]
         [HttpGet(nameof(GetTicketsForEntryAdmin))]
         public async Task<IActionResult> GetTicketsForEntryAdmin([FromQuery] GetEntryTicketForAdminQuery query, CancellationToken cancellationToken)
         {
@@ -92,12 +95,19 @@ namespace NPark.Api.Controllers
         }
 
         [Permission("GetTickets")]
+        [Authorize(Roles = "Admin")]
+        [Permission("ViewMembershipFinance")]
         [HttpGet(nameof(GetTicketsForExitAdmin))]
         public async Task<IActionResult> GetTicketsForExitAdmin([FromQuery] GetExitTicketForAdminQuery query, CancellationToken cancellationToken)
         {
             var result = await sender.Send(query, cancellationToken);
             return result.ToIActionResult();
         }
+
+        [Permission("GetTickets")]
+        [HttpPost(nameof(VerifyBasePayment))]
+        public async Task<IActionResult> VerifyBasePayment([FromBody] VerifyBasePayment request, CancellationToken ct) =>
+            (await sender.Send(request, ct)).ToIActionResult();
 
         [Authorize]
         [HttpPost(nameof(CollectCashierV2))]
@@ -171,6 +181,7 @@ namespace NPark.Api.Controllers
         }
 
         [Permission("ViewMembershipFinance")]
+        [Authorize(Roles = "Admin")]
         [HttpGet(nameof(Report))]
         public async Task<IActionResult> Report([FromQuery] ReportTicketsQuery query, CancellationToken cancellationToken)
         {
@@ -223,6 +234,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult(cancellationToken);
         }
 
+        [Permission("CollectTickets")]
         [HttpPost("collect-enter-tickets")]
         public async Task<IActionResult> CollectEnterTickets(
            CancellationToken cancellationToken)
@@ -240,6 +252,13 @@ namespace NPark.Api.Controllers
             [FromQuery] GetTicketDetailsQuery query,
             CancellationToken cancellationToken)
         {
+            if (!User.IsInRole("Admin") || !User.GetPermissions().Contains("ViewMembershipFinance"))
+            {
+                if (!Guid.TryParse(User.FindFirst(JwtClaimTypesCustom.GateId)?.Value, out var gate) ||
+                    gate == Guid.Empty || query.GateId.HasValue && query.GateId != gate)
+                    return Forbid();
+                query.GateId = gate;
+            }
             var result = await sender.Send(query, cancellationToken);
             return result.ToIActionResult(cancellationToken);
         }

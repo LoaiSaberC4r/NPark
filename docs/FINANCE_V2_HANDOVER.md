@@ -6,6 +6,7 @@ Use bearer authentication. The API consumes camel-case JSON except where multipa
 
 | Method and path | Input | Success | Required authority |
 |---|---|---|---|
+| POST `/api/Ticket/VerifyBasePayment` | BaseVerification | 200 BaseReceipt | Original cashier, role, payment gate and `GetTickets` |
 | GET `/api/Finance/unsettled` | PaymentFilter query | 200 Page<PaymentLine> | Payment read |
 | GET `/api/Finance/payments` | PaymentFilter query | 200 Page<PaymentLine> | Payment read |
 | GET `/api/Finance/employees` | PaymentFilter query | 200 Page<EmployeeBalance> | Payment read |
@@ -15,7 +16,7 @@ Use bearer authentication. The API consumes camel-case JSON except where multipa
 | GET `/api/Finance/settlements/{id}` | Settlement UUID | 200 Receipt | Original parking supervisor and gate |
 | GET `/api/Finance/settlements/by-request/{requestId}` | Request UUID | 200 Receipt | Original parking supervisor and gate |
 
-A parking supervisor has an authenticated Supervisor role, corresponding persisted role, `CollectTickets` and a valid gate. The gate and actor come from the JWT. A supervisor with `SettleMemberships` can read fees at the token's gate, including office fees when there is no gate claim. Office scope never includes parking. A supervisor with both permissions sees both categories in scope. An administrator with the seeded `ViewMembershipFinance` dashboard permission can read across scopes and filter by gate. Only supervisors can confirm parking. A gate filter cannot widen scope. A cashier cannot use these supervisor screens. Lookups outside ownership return 404. For system-wide reporting use the administrator payment view and the existing supervisor reports.
+A parking supervisor has an authenticated Supervisor role, corresponding persisted role, `CollectTickets` and a valid gate. The gate and actor come from the JWT. A supervisor with `SettleMemberships` can read fees at the token's gate, including office fees when there is no gate claim. Office scope never includes parking. A supervisor with both permissions sees both categories in scope. An administrator can read across scopes and filter by gate when both the JWT and stored role are Admin and the token includes `ViewMembershipFinance`. Only supervisors can confirm parking. A gate filter cannot widen scope. A cashier cannot use these supervisor screens. Lookups outside ownership return 404. For system-wide reporting use the administrator payment view and the existing supervisor reports.
 
 `from` and `to` are independently optional and inclusive. Omitting both includes all dates. `to` must precede 9999-12-31. Require `from <= to` when both are present. Payment views use the confirmation business date. History uses settlement business dates. A filter never expires an older payment. Page numbers start at 1, page size defaults to 25 and must be 1–100. Their product must fit a signed 32-bit integer. Pages beyond the end have empty data. Totals cover every matching row. Payments are ordered by descending confirmation time, category and ID, with undated legacy rows last. Employees sort by employee and gate. History sorts by descending settlement UTC then ID. Each read is consistent within one request. Refresh between handovers.
 
@@ -159,6 +160,54 @@ Example receipt from confirmation, replay or `GET /api/Finance/settlements/by-re
 }
 ```
 
+## Base payment recovery
+
+Use `POST /api/Ticket/VerifyBasePayment` with bearer auth and `Content-Type: application/json` for an **issued** ticket after a lost `CollectCashierV2` or legacy `CollectCashier` response. This read-only POST accepts the original amount in its body. It never charges, settles, recalculates, writes an archive, extends validity or opens a gate. A receipt proves the recorded payment. It gives no permission to exit and says nothing about later supervisor settlement.
+
+```ts
+type BaseVerification = { ticketId: UUID, expectedBasePrice: Money }
+type BaseReceipt = {
+  ticketId: UUID, status: "Confirmed", source: "Ticket" | "Archive",
+  amount: Money, cashierId: UUID, gateId: UUID,
+  paymentConfirmedAtUtc: UTC, pricingMode: "Enter" | "Exit"
+}
+```
+
+Example request
+
+```json
+{ "ticketId": "22222222-2222-4222-8222-222222222222", "expectedBasePrice": 30 }
+```
+
+Example 200 after archival
+
+```json
+{
+  "ticketId": "22222222-2222-4222-8222-222222222222",
+  "status": "Confirmed", "source": "Archive", "amount": 30,
+  "cashierId": "11111111-1111-4111-8111-111111111111",
+  "gateId": "33333333-3333-4333-8333-333333333333",
+  "paymentConfirmedAtUtc": "2026-12-14T08:15:00Z", "pricingMode": "Exit"
+}
+```
+
+The JWT needs `GetTickets` and an operating cashier role matching the stored user and gate type. Enter requires EntranceCashier at the entry gate. Exit requires ExitCashier at the original payment gate in the ticket's parking system. An exit through a different lane never transfers ownership. A supervisor or administrator cannot recover another employee's payment. Neither operator nor gate can be supplied in the body.
+
+| HTTP | Code or condition | Angular action |
+|---|---|---|
+| 200 | `Confirmed` | Match ticket, cashier, gate and amount against the saved attempt. Save one receipt using the ticket UUID. A later read can change `source` to `Archive`. Keep the same payment. |
+| 400 / 415 | Invalid model, JSON or content type | Correct the request encoding. |
+| 401 / 403 | Authentication challenge, missing permission or `Finance.Forbidden` | Sign back in as the original cashier at the original gate or escalate. Do not show another cashier's receipt. |
+| 404 | `BasePayment.Unknown` | No issued ticket found. For entry preparation, use entry-request status. Never interpret this as permission to charge. |
+| 409 | `BasePayment.Unpaid` | No confirmation observed in this read. An earlier write can still be in flight. Keep the attempt frozen until resolved. |
+| 409 | `BasePayment.NoCharge` | A free ticket has no cash receipt. Verify the operational ticket status. |
+| 409 | `BasePayment.AmountMismatch` | Stop and reconcile the original amount. Never guess another amount. |
+| 409 | `BasePayment.Unverified` | Ambiguous lifecycle, incomplete evidence or conflicting records. Escalate for review. Some legacy confirmations cannot be proven. |
+| 422 | `BasePayment.Invalid` | Require a nonempty ticket UUID and the original nonnegative decimal(18,2) amount. Zero is valid input. Only positive confirmed cash produces 200. |
+| Timeout / 429 / 5xx | Outcome unknown | Retain the attempt and retry **verification only** with backoff. |
+
+Before submitting, retain the ticket UUID, original amount, cashier and gate in the authenticated session's recovery state. Disable double submission. A 204 from the original confirmation completes it. After a lost response, refresh or concurrent archive, repeat the read above. Never retry a payment mutation to discover its outcome. If the original amount was never retained by a legacy client, reconcile with the responsible supervisor. No new base-payment request ID is introduced. This verifies the ticket's single base payment and cannot establish which HTTP attempt succeeded.
+
 ## Customer payment transition
 
 Keep existing clients on their current URLs until the amount, retry and error tests below pass. No deployment flag silently changes the old payload requirements. New clients switch the two paths explicitly. Do not switch paths mid-request.
@@ -168,7 +217,7 @@ Keep existing clients on their current URLs until the amount, retry and error te
 * `POST /api/Ticket/CalculateQrCodeTicketSalary` takes `{ ticketId: UUID, sanctionIds?: UUID[] }`. The subscriber variant `CalculateSalaryForSubscriberCommand` takes `{ cardNumber: string, sanctionIds?: UUID[] }`. Both require an ExitCashier at an exit gate in the ticket's parking system. Keep entry and exit gates distinct. A quote alone never confirms payment.
 * `POST /api/Ticket/CollectCashierV2` requires the appropriate entrance or exit cashier and JSON `{ "ticketId": "22222222-2222-4222-8222-222222222222", "expectedBasePrice": 30 }`. Success and same-owner duplicate confirmation return 204. Explicit zero is valid for a zero quote. A missing amount returns 422 `BaseQuoteRequired`. An uncalculated quote can return 409 with the same code. `BaseQuoteChanged` and `BaseAlreadyPaid` return 409. Refresh the ticket before collecting any more cash. A pending entry, completed exit, archived ticket or gate reservation prevents an invalid write.
 * `POST /api/TicketExceedTransaction/Create` uses ExitCashier. Send `{ ticketId: UUID, sanctionIds: UUID[], idempotencyKey: string, expectedAmount: Money, expectedValidExitDate: DateOnly }`. Retain a nonblank key up to 100 characters per ticket and action. Send the observed validity date even for ordinary sanctions. Legacy ordinary calls may omit the key or date subject to duplicate and renewal checks. Overnight renewals require both. Use the positive total of distinct selected catalog IDs once. A new overdue day requires a new confirmed action. A replay returns the same transaction ID and amount, with current ticket balances. Handle `Payment.ExpectedAmountRequired`, `Payment.AmountChanged`, `Payment.AmountMustBePositive`, `Payment.ValidityChanged`, `Payment.IdempotencyKeyRequired`, `Payment.IdempotencyConflict` and `Sanction.AlreadyApplied` as conflicts. Re-read state before a new decision.
-* Ticket and tariff reads require authentication. Operational ticket reads use `GetTickets`. The system-wide ticket report uses `ViewMembershipFinance`. Sanction catalog writes use `Create`, `Update` or `Delete` respectively. Keep the seeded role mappings.
+* Ticket and tariff reads require authentication. Operational ticket reads use `GetTickets`. `GetTicketForExit` shows today's exit traffic for the token gate. `GetDetails` applies the token gate to the entry-gate filter and rejects another gate with 403, except for Admin with `ViewMembershipFinance`. Both `GetTicketsForEntryAdmin` and `GetTicketsForExitAdmin` require Admin, `GetTickets` and `ViewMembershipFinance`. `Ticket/Report` requires Admin with `ViewMembershipFinance`. Use traffic totals for operational activity and Finance for cash reconciliation. Sanction catalog writes use `Create`, `Update` or `Delete` respectively. Keep the seeded role mappings.
 
 ```ts
 type EntryResult = {
@@ -192,6 +241,55 @@ type SanctionReceipt = {
 }
 ```
 
+## Legacy compatibility
+
+The three legacy POSTs still accept the existing empty body and return 200 with their existing line items and totals. All require Supervisor, `CollectTickets` and a valid gate. The stored supervisor role is checked on the server.
+
+| Path | Population | Preserve from each successful response |
+|---|---|---|
+| `/api/Ticket/collect-enter-tickets` | Entrance base across dates, including paid pending entry | `transactionId`, `totalTicketsCollected`, `totalOriginalPriceCollected` |
+| `/api/Ticket/CollectDailyTickets` | Current Cairo business day, base payments at the gate | `transactionId`, `totalPriceCollected` |
+| `/api/TicketExceedTransaction/collect-exceed-transactions` | Sanctions across dates | `collectionTransactionId`, `totalExceedAmountCollected` |
+
+Legacy response types retain their original field names. The local timestamps below represent business time. The settlement response is the result of that specific call.
+
+```ts
+type LocalTime = string
+type DailyCollection = {
+  transactionId: UUID, totalPriceCollected: Money, totalTicketsCollected: number,
+  ticketCollectDetails: { collectedAt: LocalTime, ticketNumber: UUID, price: Money }[]
+}
+type LegacyCollector = { gateId: UUID, collectedBy: UUID, collectedName: string, collectedAt: LocalTime }
+type LegacyEmployee = { responsibleUserId: UUID | null, responsibleUserName: string }
+type EntryCollection = LegacyCollector & {
+  transactionId: UUID, totalTicketsCollected: number, totalOriginalPriceCollected: Money,
+  lines: (LegacyEmployee & { ticketsCount: number, totalOriginalPrice: Money })[],
+  tickets: {
+    ticketId: UUID, ticketUniqueCode: string, source: "Ticket" | "TicketArchive" | "PendingEntryPayment",
+    responsibleUserId: UUID | null, startDate: LocalTime, endDate: LocalTime | null,
+    collectedAt: LocalTime, originalPrice: Money, vehicleNumber: string | null, cardNumber: string | null,
+    isSubscriber: boolean, gateId: UUID, exitGateId: UUID | null
+  }[]
+}
+type SanctionCollection = LegacyCollector & {
+  collectionTransactionId: UUID, totalExceedAmountCollected: Money, totalTransactionsCollected: number,
+  lines: (LegacyEmployee & { transactionsCount: number, totalExceedAmount: Money })[],
+  ticketExceedCollectDetails: (LegacyEmployee & {
+    transactionId: UUID, ticketIdSnapshot: UUID, ticketUniqueCode: string,
+    transactionCreatedAt: LocalTime, supervisorCollectedAt: LocalTime, ticketPrice: Money,
+    ticketOldExceedPrice: Money, exceedAmount: Money, totalPriceAfterExceed: Money,
+    vehicleNumber: string | null, cardNumber: string | null, isSubscriber: boolean
+  })[]
+}
+```
+
+The same gate lock, source identity and unique detail index protect both generations. A settled item is excluded from a later legacy collect-all. A V2 confirmation containing it fails atomically. `Tickets.NoneToCollect` and `Ticket.DuplicateHistory` are 409 outcomes for empty and conflicting legacy batches. A legacy call can include new arrivals and has no durable client replay key. Keep each successful response even when its sibling fails. Investigate unknown outcomes through existing reports. The V2 by-request route cannot recover a legacy collect-all. Disable the old submission buttons when enabling the selected batch screen.
+
 ## Frontend release tests
+
+* Discard the confirmation response, refresh, verify during exit and after archival, then after settlement and a tariff switch. Expect one receipt with identical original evidence. Test a second read after a second login by the same operator.
+* Check missing/negative/overprecision amounts, zero, unpaid, nonexistent, conflicting evidence, incorrect amount, different cashier, another lane of the same type, another parking system, expired login and supervisor login. No error or uncertain state should automatically dispatch a payment.
+* Assert the three legacy success payloads above, a V2-first race, a legacy-first race, and rejection of another gate's overview. Confirm an admin can reconcile payments but cannot preview, submit, list or recover a supervisor's parking receipts.
+
 
 Test empty and multi-page selections, yesterday-only filters, unknown attribution, disabled membership selection, gate-free offices, wrong gate and changed login. Exercise same-ID retries in reverse order, changed totals, another supervisor winning between preview and submit, a lost response followed by reload, and a newly arrived payment excluded from replay. Verify receipt recovery after archival. Show payment and settlement periods separately, including Cairo midnight. Check that the legacy daily and sanction calls still preserve a successful half, show each transaction ID and report an unknown result independently. Test free and changed entry/exit quotes, ACK failure after payment, subscriber quotes, catalog changes and stale overnight dates. Never run the old paired calls alongside V2 for the same selection.

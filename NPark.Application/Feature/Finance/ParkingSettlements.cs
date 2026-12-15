@@ -50,10 +50,8 @@ internal sealed class ParkingSettlements(IDbContextProvider provider, IUnitOfWor
     {
         var bases = keys.Where(x => x.Category == "Base").Select(x => x.SourceRecordId).ToArray();
         var fines = keys.Where(x => x.Category == "Sanction").Select(x => x.SourceRecordId).ToArray();
-        var rows = await sources.Query(membership: false)
-            .Where(x => x.GateId == gate && x.EmployeeUserId == employee && !x.Ambiguous &&
-                (x.Category == PaymentCategory.Base && bases.Contains(x.SourceRecordId) ||
-                 x.Category == PaymentCategory.Sanction && fines.Contains(x.SourceRecordId)))
+        var rows = await sources.Query(membership: false, baseIds: bases, sanctionIds: fines, paymentGate: gate)
+            .Where(x => x.EmployeeUserId == employee && !x.Ambiguous)
             .OrderBy(x => x.Category).ThenBy(x => x.SourceRecordId).ToListAsync(ct);
         if (!await Db.Set<User>().AnyAsync(u => u.Id == employee, ct)) rows.Clear();
         static PaymentKey Key(FinancialSource x) => new(x.Category.ToString(), x.SourceRecordId);

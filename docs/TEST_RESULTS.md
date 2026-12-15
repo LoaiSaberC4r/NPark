@@ -1,5 +1,38 @@
 # Verification
 
+## Final finance hardening · 15 December 2026
+
+Reviewed `02a628949a515c6fba4b9fa27bb047500f66d94b` on `codex/financial-management-v2` for [PR #12](https://github.com/LoaiSaberC4r/NPark/pull/12). Only this local checkout was changed. Tests used a new isolated LocalDB instance, per-test databases and separate loopback Mosquitto processes on 39142–39146. Each listener passed a publish check. No production SQL, shared MQTT broker or physical controller was used.
+
+| Verification | Result |
+|---|---|
+| `dotnet restore NPark.sln` | Exit 0 |
+| `dotnet build NPark.sln --configuration Release --no-restore` | Exit 0, 28 warnings, 0 errors on final incremental build |
+| `dotnet test NPark.sln --configuration Release --no-build --list-tests` | Exit 0, 164 discovered |
+| `dotnet test NPark.sln --configuration Release --no-build` | Five disjoint filters using the method and class split in the 14 December section below. Final results match all discovered names and 164 unique TRX IDs. |
+| `dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build` | Exit 0, no pending changes |
+| Generate the [idempotent migration](DATABASE_MIGRATION.md#parking-finance-v2), compare with the saved SQL after trimming trailing whitespace | Exit 0, match |
+| `dotnet ef database update 20261214161522_AddMembershipLifecycleFinancialIntegration --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build` on a fresh rehearsal database | Exit 0 |
+| `sqlcmd -b -I -i docs/PARKING_FINANCE_V2.sql` twice on that baseline | Both exited 0. One migration history record, three immutable parking triggers, unique request and source indexes. Seeded migration preservation test also passed. |
+| `git diff --check` and separate no-index whitespace checks for both new C# files | Clean |
+
+| Test group | Discovered | Passed | Failed | Skipped | Exit |
+|---|---:|---:|---:|---:|---:|
+| 0 | 49 | 49 | 0 | 0 | 0 |
+| 1 | 34 | 34 | 0 | 0 | 0 |
+| 2 | 24 | 24 | 0 | 0 | 0 |
+| 3, full rerun | 43 | 43 | 0 | 0 | 0 |
+| 4, including all new finance cases | 14 | 14 | 0 | 0 | 0 |
+| **Total** | **164** | **164** | **0** | **0** | **0** |
+
+The first pass finished with 163 passes, one failure and zero skips. `ConfirmedEntryAndExitPricingPreserveTheActualCashierAndReportOnlyTheirSettlement` timed out waiting 12 seconds for an MQTT frame during a concurrent high-volume diagnostic. LocalDB reported `RESOURCE_SEMAPHORE` waits across databases. The diagnostic was stopped, then the full 43-case group reran successfully on the same binaries with the original timeout. The final accounting substitutes this group once. No assertion, service timeout or test was disabled.
+
+[Five new SQL and HTTP tests](../NPark.Tests/FinanceHardeningTests.cs) cover verification during exit, archived receipt immutability after settlement, wrong role/cashier/gate/parking system, missing or incorrect amounts, free/unpaid/unknown tickets, incomplete evidence, damaged flags, issued payments without a paid successor, legacy/V2 overlap, authorization and the admin read boundary. The staged count runs were 4/4 and 1/1. The full regression includes SQL rollback, duplicate requests, issuance, archive races, membership, entry and exit hardware simulations, pricing and Cairo boundaries.
+
+The read-only [diagnostic SQL](PARKING_FINANCE_DIAGNOSTICS.sql) ran with `sqlcmd -b -I` separately on three isolated datasets. Each completed run exited 0. The empty upgraded schema produced no findings. The 125,000-payment load returned 115,000 prior-day outstanding classifications and 5,000 pending-entry classifications, with zero inconsistency or manual-review classifications. Pending entries also qualify as outstanding. These counts must not be added together as unique payments. A separate rolled-back fixture deliberately omitted one successor, cleared one settlement flag, changed one amount and time, and removed another cashier and confirmation flag. The six distinct inconsistency classes produced eight findings, including one missing successor, two successor mismatches and one settlement timestamp/mode mismatch. Zero test tickets remained after rollback.
+
+[Performance measurements and limitations](FINANCE_V2_REPORT.md#performance-and-concurrency) use synthetic data. Existing NU1603, NU1902 and NU1903 warnings remain for separate dependency review. No Angular build, live controller, deployment or commit-time network interruption was exercised.
+
 ## Parking financial management V2 · 14 December 2026
 
 [Implementation report](FINANCE_V2_REPORT.md) · [Payment and settlement semantics](FINANCIAL_MANAGEMENT_V2.md)

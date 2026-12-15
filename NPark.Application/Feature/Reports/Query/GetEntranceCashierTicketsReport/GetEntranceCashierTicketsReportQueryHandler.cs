@@ -91,13 +91,14 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
 
             var utcStart = _clock.StartOfDayUtc(DateOnly.FromDateTime(fromDate));
             var utcEnd = _clock.StartOfDayUtc(DateOnly.FromDateTime(toDateExclusive));
+            await using var read = await _db.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
             var entryPayments = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.UserId == request.UserId &&
                 (!gate.HasValue || x.GateId == gate) &&
                 x.BaseAmount > 0 && x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd), cancellationToken);
-            var paid = _sources.Period(_sources.Query(membership: false), DateOnly.FromDateTime(fromDate), DateOnly.FromDateTime(toDate))
+            var paid = _sources.Period(_sources.Query(membership: false, sanctionIds: [], paymentGate: gate), DateOnly.FromDateTime(fromDate), DateOnly.FromDateTime(toDate))
                 .Where(x => x.Category == PaymentCategory.Base && x.EmployeeUserId == request.UserId);
-            if (gate.HasValue) paid = paid.Where(x => x.GateId == gate);
             var confirmedAmount = await paid.SumAsync(x => x.Amount, cancellationToken);
+            await read.CommitAsync(cancellationToken);
 
             var insideTickets = await _ticketRepository.ListWithSpecAsync(
                 new GetEntranceCashierInsideTicketsSpec(

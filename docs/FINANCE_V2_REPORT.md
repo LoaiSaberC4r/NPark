@@ -1,4 +1,29 @@
-# NPARK-FIN-V2 implementation report
+# NPARK-FIN-V2 final backend review
+
+## Hardening review · 15 December 2026
+
+Reviewed [PR #12](https://github.com/LoaiSaberC4r/NPark/pull/12) at `02a628949a515c6fba4b9fa27bb047500f66d94b` on `codex/financial-management-v2`. Local HEAD and the remote branch agreed before implementation. The hardening is incremental and backend only. No schema change, backfill, package change, new administrative privilege or modification of physical gate behavior is required.
+
+| Finding | Correction and release evidence |
+|---|---|
+| A lost cashier response became unrecoverable after archival. | [VerifyBasePayment](FINANCE_V2_HANDOVER.md#base-payment-recovery) reads a single consistent active/archive identity. It returns positive confirmed evidence only to the original cashier and gate. The HTTP race and post-settlement checks preserve UTC, amount, mode, payment identity and archive row version. |
+| Damaged flags could hide a payment or expose it to another quote. | Block pricing and confirmation when the ticket, entry or existing settlement shows an earlier payment. Keep an issued payment with a missing or unpaid successor visible once for review. The synthetic orphan and inconsistent-flag case returns 60 for three distinct 20 payments and zero eligible selections. |
+| Legacy views could still list settled records with stale flags. | Outstanding lists consult settlement detail. Legacy and V2 share transaction locks, writer and unique source keys. In the drift test daily base 30, sanction 25 and entrance 20 leave three immutable details totaling 75. Neither generation can collect them again. |
+| The exit overview could disclose other gates. Global overviews accepted an ordinary ticket-read claim. | Gate-bound traffic and detail filters, restricted admin reads and explicit collection permission checks. The JWT integration case verifies cross-gate isolation, admin payment visibility and denial of supervisor-only actions and receipt access. |
+| A bounded selection could scan unrelated payment tables. | Push IDs into the relevant sources. Aggregate employee totals and group count together. Aggregate durations and exit counts in SQL. Maintain serializable financial reads and existing transaction locks. See [measurements](#performance-and-concurrency). |
+
+### Acceptance review
+
+| Criteria | Revalidation |
+|---|---|
+| AC-01–05 | Positive source identity, immutable quote and payment, previous-day discovery, paid entry through issuance, pending/active/archive precedence, and archived exit collection. |
+| AC-06–08 | Read-only scoped preview, exact decimal total, single employee and gate, and rollback on a forced mixed-line failure. |
+| AC-09–11 | Same-ID replay, new-ID contenders, legacy/V2 contention, settlement lookup after restart, concurrent verification during exit, and lost-response recovery after settlement. |
+| AC-12–14 | Snapshot pricing after configuration changes, role and gate denials, original-supervisor history, confirmed payment totals and independent settlement dates. |
+| AC-15–18 | Membership in gate and office scopes, legacy migrations with seeded rows, retained response shapes, coordinated strict routes and Cairo DST boundaries. |
+| AC-19–20 | [Regression results](TEST_RESULTS.md) and [Angular contract, examples and client acceptance tests](FINANCE_V2_HANDOVER.md). Angular execution remains a frontend rollout step. |
+
+The findings table below follows the supplied FIN identifiers. The brief did not assign FIN-013 or FIN-019. No additional refund, reversal or supervisor reassignment policy is assumed.
 
 ## Repository and scope
 
@@ -39,7 +64,7 @@ This backend-only change preserves the existing packages and framework. Verifica
 
 ## Verification
 
-Release build and restore succeeded. All 159 discovered tests passed with 159 unique results, zero failures and zero skips. EF reported no pending model changes. The saved SQL delta ran twice on a disposable membership baseline. The read-only diagnostic queries executed successfully. [Test commands and first-run corrections](TEST_RESULTS.md) record the warnings, counts and limits.
+Release restore and build succeeded. All 164 discovered tests passed with 164 distinct results, zero failed and zero skipped after rerunning the group affected by resource contention. EF reported no pending model changes. The regenerated migration matched the existing SQL delta, which ran twice on a fresh, isolated membership baseline. The automated migration test also verifies preserved business rows and immutable detail. [Test commands and execution evidence](TEST_RESULTS.md) include the final counts, first-run timeout and rerun.
 
 ## Reconciliation evidence
 
@@ -52,13 +77,69 @@ Release build and restore succeeded. All 159 discovered tests passed with 159 un
 
 The earlier 20 outside the membership payment day brings the two-day dashboard to 1,045. The prior exit handover contributed zero payment-day revenue on the settlement date. Forced failure while saving the mixed line left no header, no collected archive and no collected sanction. The same selection succeeded after removing the test constraint.
 
+## Performance and concurrency
+
+An isolated SQL Server LocalDB 17 database held 30,000 live tickets, 70,000 archives, 100,000 corresponding issued requests, 5,000 additional paid requests, 20,000 sanctions and 10,000 single-item settlements. Synthetic dates spanned 31 days across four entry and four exit gates. Forty cashier IDs had activity. Base amounts were 20 and sanction amounts were 5. There were no high-volume membership rows.
+
+A temporary .NET 8 harness invoked the application handlers and dashboard with the SQL Server provider. One warm-up preceded five sequential timed operations per scenario. Each 100-key batch selected confirmed base payments awaiting handover at one gate. Writes included the transaction-owned request and gate locks, tracked loads, line creation, SQL save and explicit rollback. Read tests used a 25-item page. The day filter used 1 December 2026 in Cairo. The dashboard covered the full 31 days. SQL plans came from a separate replay of the captured parameterized EF read commands with `SET STATISTICS XML ON`. Timings exclude plan collection, HTTP, MQTT and the MediatR pipeline.
+
+All figures are median milliseconds. The final transaction column measures EF transaction start through commit or rollback using a transaction interceptor. On the dashboard it covers only the financial read. The baseline used the reviewed branch before hardening. The deeper page was measured on the final build only.
+
+| Scenario | Baseline elapsed | Final elapsed | Final transaction |
+|---|---:|---:|---:|
+| 100-key preview | 510.5 | 34.5 | 31.1 |
+| 100-key confirmation, save and rollback | 541.6 | 125.0 | 124.4 |
+| Gate payments, page 1 | 515.8 | 564.0 | 560.0 |
+| Gate payments, page 1,000 | — | 1,353.7 | 1,349.8 |
+| Single-day unsettled payments | 222.8 | 246.3 | 243.9 |
+| Employee balances | 684.9 | 576.7 | 573.2 |
+| Parking history | 19.9 | 19.3 | 17.5 |
+| 31-day dashboard | 1,171.3 | 1,137.6 | 722.6 |
+
+The dashboard returned 2,200,000 confirmed, 200,000 settled and 2,000,000 outstanding with 70,000 exits. A single entry gate returned 26,250 payments, 50,000 settled and 475,000 outstanding across ten employees. The query for page 1,000 still returned 25 items with unchanged totals.
+
+Logical reads for the 100-key preview fell from 100,482 to 4,330 in the captured source query. It scanned the live, archive and sanction tables. The revised base selection skips the sanction branch and seeks the pending ticket ID, ticket and archive primary keys, parking configuration and unique financial detail index. Broad date and balance summaries still scan source tables and anti-join successor identities. Reviewing orphaned payments adds work. A page cap controls returned data but cannot bound the cost of totals or a deep offset. The history plan scanned the 10,000-row header table for a single supervisor and sought the detail and line indexes. Page 1 required 38,447 logical reads for the page query alone. Page 1,000 required 516,906. All-date and one-day reads rose by about 9% and 11% respectively with the additional history checks. Retain the compatible offsets for now and evaluate cursor pagination with Angular before supporting deep browsing at scale. This distribution does not justify a new production index. The V2 writer continues to load selected records by source type inside the original transaction. Legacy collect-all calls have no equivalent 100-item bound.
+
+Two independent serializable transactions demonstrated the gate lock boundary. A different gate acquired its lock in under 1 ms. The same gate was still waiting at 250 ms and completed at 254 ms after the first transaction released it. The unit of serialization is one gate for settlement, plus a request lock for V2. Concurrent confirmation, archival, entry completion and legacy/V2 handovers also ran through the integration fixtures. The measured wait was deliberately induced. It does not predict peak contention.
+
+These results are local measurements with warm caches and synthetic distributions. A rolled-back write excludes durable commit latency. There is no throughput, percentile, production blocking or sustained multi-node estimate. Validate typical and worst-case dates, employee skew, large legacy batches, realistic membership populations and peak gate traffic in staging. Retain lock and retry monitoring during rollout.
+
 ## Limitations and rollout
 
-Use the [diagnostic SQL](PARKING_FINANCE_DIAGNOSTICS.sql) on an authorized consistent copy. Historical population quality and production-scale query performance were not measured. The archive default stays true for external inserts that omit the column. The reviewed API now writes the explicit value. Inspect old flags and receipts before any business decision. Legacy clients can omit the base expectation until they move to the strict routes. Legacy collect-all calls still have no durable client request IDs. Recovery was simulated by discarding the HTTP response and restarting the application. A physical disconnect during SQL commit and physical hardware behavior were not exercised.
+Use the [diagnostic SQL](PARKING_FINANCE_DIAGNOSTICS.sql) on an authorized consistent copy. Production history and capacity were not inspected. Review the diagnostic classifications on an authorized isolated copy before release. The archive default stays true for external inserts that omit the column. The reviewed API now writes the explicit value. Inspect old flags and receipts before any business decision. Legacy clients can omit the base expectation until they move to the strict routes. Legacy collect-all calls still have no durable client request IDs. Recovery was simulated by discarding the HTTP response and restarting the application. A physical disconnect during SQL commit and physical hardware behavior were not exercised.
 
 There is no authorization to change refund, reversal, abandonment, shortage, overage, partial-payment, reopening or reassignment policy. Missing employee and gate evidence must remain unknown. Do not silently downgrade an uncertain outcome into a failed handover. Review existing build dependency advisories separately before release. No confirmed critical or high financial test failure is accepted as a release exception.
 
-## File inventory
+## Hardening files relative to the reviewed commit
+
+- [NPark.Api/Controllers/TicketController.cs](../NPark.Api/Controllers/TicketController.cs)
+- [NPark.Api/Controllers/TicketExceedTransactionController.cs](../NPark.Api/Controllers/TicketExceedTransactionController.cs)
+- [NPark.Application/Feature/Finance/FinanceAccess.cs](../NPark.Application/Feature/Finance/FinanceAccess.cs)
+- [NPark.Application/Feature/Finance/FinanceQueries.cs](../NPark.Application/Feature/Finance/FinanceQueries.cs)
+- [NPark.Application/Feature/Finance/FinancialSources.cs](../NPark.Application/Feature/Finance/FinancialSources.cs)
+- [NPark.Application/Feature/Finance/ParkingSettlements.cs](../NPark.Application/Feature/Finance/ParkingSettlements.cs)
+- [NPark.Application/Feature/Reports/Query/GetEntranceCashierTicketsReport/GetEntranceCashierTicketsReportQueryHandler.cs](../NPark.Application/Feature/Reports/Query/GetEntranceCashierTicketsReport/GetEntranceCashierTicketsReportQueryHandler.cs)
+- [NPark.Application/Feature/Reports/Query/GetSupervisorCollectionsReport/GetSupervisorCollectionsReportQueryHandler.cs](../NPark.Application/Feature/Reports/Query/GetSupervisorCollectionsReport/GetSupervisorCollectionsReportQueryHandler.cs)
+- [NPark.Application/Feature/TicketsManagement/Command/CalculateSalary/CalculateSalaryCommandHandler.cs](../NPark.Application/Feature/TicketsManagement/Command/CalculateSalary/CalculateSalaryCommandHandler.cs)
+- [NPark.Application/Feature/TicketsManagement/Command/ColletByCachier/ColletByCachierCommandHandler.cs](../NPark.Application/Feature/TicketsManagement/Command/ColletByCachier/ColletByCachierCommandHandler.cs)
+- [NPark.Application/Feature/TicketsManagement/Command/ColletByCachier/VerifyBasePayment.cs](../NPark.Application/Feature/TicketsManagement/Command/ColletByCachier/VerifyBasePayment.cs)
+- [NPark.Application/Feature/TicketsManagement/Query/GetTicketForExitGate/GetTicketForExitGateQueryHandler.cs](../NPark.Application/Feature/TicketsManagement/Query/GetTicketForExitGate/GetTicketForExitGateQueryHandler.cs)
+- [NPark.Application/Feature/TicketsManagement/Query/GetUncollectedEnterTickets/GetUncollectedEnterTicketsQueryHandler.cs](../NPark.Application/Feature/TicketsManagement/Query/GetUncollectedEnterTickets/GetUncollectedEnterTicketsQueryHandler.cs)
+- [NPark.Application/Services/FinancialSettlementService.cs](../NPark.Application/Services/FinancialSettlementService.cs)
+- [NPark.Application/Specifications/TicketSpecification/TicketsCreatedTodayForExitGateSpec.cs](../NPark.Application/Specifications/TicketSpecification/TicketsCreatedTodayForExitGateSpec.cs)
+- [NPark.Domain/Entities/Ticket.cs](../NPark.Domain/Entities/Ticket.cs)
+- [NPark.Infrastructure/Services/DashboardService.cs](../NPark.Infrastructure/Services/DashboardService.cs)
+- [NPark.Tests/FinanceHardeningTests.cs](../NPark.Tests/FinanceHardeningTests.cs)
+- [docs/API_CONTRACT_CHANGES.md](../docs/API_CONTRACT_CHANGES.md)
+- [docs/DATABASE_MIGRATION.md](../docs/DATABASE_MIGRATION.md)
+- [docs/FINANCE_V2_HANDOVER.md](../docs/FINANCE_V2_HANDOVER.md)
+- [docs/FINANCE_V2_REPORT.md](../docs/FINANCE_V2_REPORT.md)
+- [docs/FINANCIAL_MANAGEMENT_V2.md](../docs/FINANCIAL_MANAGEMENT_V2.md)
+- [docs/FRONTEND_INTEGRATION.md](../docs/FRONTEND_INTEGRATION.md)
+- [docs/PARKING_FINANCE_DIAGNOSTICS.sql](../docs/PARKING_FINANCE_DIAGNOSTICS.sql)
+- [docs/TEST_RESULTS.md](../docs/TEST_RESULTS.md)
+
+## Original implementation file inventory
 
 ### Added (18)
 

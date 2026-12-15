@@ -19,6 +19,7 @@ public sealed class FinancialSource
     public decimal Amount { get; init; }
     public Guid? EmployeeUserId { get; init; }
     public Guid? GateId { get; init; }
+    internal Guid? EntryGateId { get; init; }
     public DateTime? ConfirmedUtc { get; init; }
     public DateOnly? RecordedDate { get; init; }
     public PriceType? PricingMode { get; init; }
@@ -40,72 +41,112 @@ public sealed record PaymentLine(string Category, Guid SourceRecordId, string So
 
 public sealed class FinancialSources(IDbContextProvider provider, ParkingBusinessClock clock)
 {
-    // Choose one representation before applying any employee, gate or period filter.
+    // Selection IDs can be pushed into each branch. Suppression still checks *all* gates,
+    // employees and dates, so a filter never resurrects a superseded payment.
     // Never use the entry/exit gate or the ticket creator as a missing payment attribution.
-    public IQueryable<FinancialSource> Query(bool parking = true, bool membership = true)
+    public IQueryable<FinancialSource> Query(bool parking = true, bool membership = true,
+        Guid[]? baseIds = null, Guid[]? sanctionIds = null, Guid? paymentGate = null)
     {
         var db = provider.Context;
-        var live = db.Set<Ticket>().AsNoTracking().Where(t => t.IsCashierCollected && t.Price > 0 &&
-            (t.BasePaymentStatus == BasePaymentStatus.Paid || t.BasePaymentStatus == BasePaymentStatus.Legacy));
-        var past = db.Set<TicketArchive>().AsNoTracking().Where(t => t.IsCashierCollected && t.Price > 0 &&
-            (t.BasePaymentStatus == BasePaymentStatus.Paid || t.BasePaymentStatus == BasePaymentStatus.Legacy));
-        var waiting = db.Set<PendingEntryRequest>().AsNoTracking().Where(t =>
-            t.Status != EntryRequestStatus.Issued && t.PaymentConfirmedAtUtc != null && t.BaseAmount > 0);
+        var live = db.Set<Ticket>().AsNoTracking().Where(t => t.Price > 0 &&
+            (t.BasePaymentStatus == BasePaymentStatus.Paid || t.IsCashierCollected && t.BasePaymentStatus == BasePaymentStatus.Legacy));
+        var past = db.Set<TicketArchive>().AsNoTracking().Where(t => t.Price > 0 &&
+            (t.BasePaymentStatus == BasePaymentStatus.Paid || t.IsCashierCollected && t.BasePaymentStatus == BasePaymentStatus.Legacy));
+        var entries = db.Set<PendingEntryRequest>().AsNoTracking().Where(t =>
+            t.PaymentConfirmedAtUtc != null && t.BaseAmount > 0);
+        var fines = db.Set<TicketExceedTransaction>().AsNoTracking()
+            .Where(t => t.PaymentStatus != SanctionPaymentStatus.Assessed && t.ExceedAmount > 0);
+        if (baseIds != null)
+        {
+            live = live.Where(t => baseIds.Contains(t.Id));
+            past = past.Where(t => baseIds.Contains(t.Id));
+            entries = entries.Where(t => baseIds.Contains(t.TicketId));
+        }
+        if (sanctionIds != null) fines = fines.Where(t => sanctionIds.Contains(t.Id));
+        var waiting = entries;
+        var tickets = live;
+        var archives = past;
+        if (paymentGate.HasValue)
+        {
+            waiting = waiting.Where(t => t.GateId == paymentGate);
+            tickets = tickets.Where(t => t.BasePaymentGateId == paymentGate);
+            archives = archives.Where(t => t.BasePaymentGateId == paymentGate);
+            fines = fines.Where(t => (t.PaymentGateId ?? t.GateId) == paymentGate);
+        }
 
+        // Retain the original positive confirmation for review if issuance lost its successor.
         var pending = waiting.Where(t => !live.Any(l => l.Id == t.TicketId) && !past.Any(a => a.Id == t.TicketId))
             .Select(t => new FinancialSource
             {
                 Category = PaymentCategory.Base, Source = PaymentSource.PendingEntry, SourceRecordId = t.TicketId,
-                ReferenceId = t.TicketId, Amount = t.BaseAmount, EmployeeUserId = t.UserId, GateId = t.GateId,
+                ReferenceId = t.TicketId, Amount = t.BaseAmount, EmployeeUserId = t.UserId, GateId = t.GateId, EntryGateId = t.GateId,
                 ConfirmedUtc = t.PaymentConfirmedAtUtc, RecordedDate = null, PricingMode = t.PricingMode,
                 Settled = t.SettledBy != null, SettlementId = null, SupervisorId = t.SettledBy, Subscriber = false,
-                Ambiguous = db.Set<Ticket>().Any(x => x.Id == t.TicketId) || db.Set<TicketArchive>().Any(x => x.Id == t.TicketId)
+                Ambiguous = t.Status == EntryRequestStatus.Issued || t.PricingMode != PriceType.Enter ||
+                    db.Set<Ticket>().Any(x => x.Id == t.TicketId) || db.Set<TicketArchive>().Any(x => x.Id == t.TicketId)
             });
-        var active = live.Where(t => !past.Any(a => a.Id == t.Id)).Select(t => new FinancialSource
+        var active = tickets.Where(t => !past.Any(a => a.Id == t.Id)).Select(t => new FinancialSource
         {
             Category = PaymentCategory.Base, Source = PaymentSource.Ticket, SourceRecordId = t.Id,
-            ReferenceId = t.Id, Amount = t.Price, EmployeeUserId = t.BasePaymentCashierId, GateId = t.BasePaymentGateId,
+            ReferenceId = t.Id, Amount = t.Price, EmployeeUserId = t.BasePaymentCashierId, GateId = t.BasePaymentGateId, EntryGateId = t.GateId,
             ConfirmedUtc = t.BasePaymentConfirmedAtUtc,
             RecordedDate = t.BasePaymentConfirmedAtUtc == null ? DateOnly.FromDateTime(t.StartDate) : null,
             PricingMode = t.PricingModeSnapshot, Settled = t.IsCollected || t.CollectedBy != null, SettlementId = null,
             SupervisorId = t.CollectedBy, Subscriber = t.IsSubscriber,
-            Ambiguous = waiting.Any(x => x.TicketId == t.Id) || db.Set<TicketArchive>().Any(x => x.Id == t.Id)
+            Ambiguous = !t.IsCashierCollected || t.BasePaymentGateId == null || t.BasePaymentCashierId == null ||
+                t.BasePaymentStatus == BasePaymentStatus.Paid && (t.BasePaymentConfirmedAtUtc == null || t.PricingModeSnapshot == null) ||
+                t.IsCollected != (t.CollectedBy != null) || t.IsCollected != (t.CollectedDate != null) ||
+                t.PricingModeSnapshot == PriceType.Enter && t.GateId != t.BasePaymentGateId ||
+                db.Set<TicketArchive>().Any(x => x.Id == t.Id)
         });
-        var archived = past.Select(t => new FinancialSource
+        var archived = archives.Select(t => new FinancialSource
         {
             Category = PaymentCategory.Base, Source = PaymentSource.Archive, SourceRecordId = t.Id,
-            ReferenceId = t.Id, Amount = t.Price, EmployeeUserId = t.BasePaymentCashierId, GateId = t.BasePaymentGateId,
+            ReferenceId = t.Id, Amount = t.Price, EmployeeUserId = t.BasePaymentCashierId, GateId = t.BasePaymentGateId, EntryGateId = t.GateId,
             ConfirmedUtc = t.BasePaymentConfirmedAtUtc,
             RecordedDate = t.BasePaymentConfirmedAtUtc == null
                 ? DateOnly.FromDateTime(t.PricingModeSnapshot == PriceType.Exit ? t.EndDate : t.StartDate) : null,
             PricingMode = t.PricingModeSnapshot, Settled = t.IsCollected || t.CollectedBy != null, SettlementId = null,
             SupervisorId = t.CollectedBy, Subscriber = t.IsSubscriber,
-            Ambiguous = waiting.Any(x => x.TicketId == t.Id) || db.Set<Ticket>().Any(x => x.Id == t.Id)
+            Ambiguous = !t.IsCashierCollected || t.BasePaymentGateId == null || t.BasePaymentCashierId == null ||
+                t.BasePaymentStatus == BasePaymentStatus.Paid && (t.BasePaymentConfirmedAtUtc == null || t.PricingModeSnapshot == null) ||
+                t.IsCollected != (t.CollectedBy != null) || t.IsCollected != (t.CollectedDate != null) ||
+                t.PricingModeSnapshot == PriceType.Enter && t.GateId != t.BasePaymentGateId ||
+                db.Set<Ticket>().Any(x => x.Id == t.Id)
         });
-        var sanctions = db.Set<TicketExceedTransaction>().AsNoTracking()
-            .Where(t => t.PaymentStatus != SanctionPaymentStatus.Assessed && t.ExceedAmount > 0)
+        var sanctions = fines
             .Select(t => new FinancialSource
             {
                 Category = PaymentCategory.Sanction, Source = PaymentSource.Sanction, SourceRecordId = t.Id,
                 ReferenceId = t.TicketIdSnapshot, Amount = t.ExceedAmount, EmployeeUserId = t.PaymentCashierId ?? t.UserCollectId,
-                GateId = t.PaymentGateId ?? t.GateId, ConfirmedUtc = t.PaymentConfirmedAtUtc,
+                GateId = t.PaymentGateId ?? t.GateId, EntryGateId = t.TicketGateId, ConfirmedUtc = t.PaymentConfirmedAtUtc,
                 RecordedDate = t.PaymentConfirmedAtUtc == null ? DateOnly.FromDateTime(t.CreatedAt) : null,
                 PricingMode = null, Settled = t.SuperVisorCollectorId != null, SettlementId = null,
-                SupervisorId = t.SuperVisorCollectorId, Subscriber = t.IsSubscriber, Ambiguous = false
+                SupervisorId = t.SuperVisorCollectorId, Subscriber = t.IsSubscriber,
+                Ambiguous = (t.SuperVisorCollectorId != null) != (t.SuperVisorCollectedAt != null) ||
+                    t.PaymentStatus == SanctionPaymentStatus.Confirmed && (t.PaymentConfirmedAtUtc == null ||
+                        t.PaymentCashierId != t.UserCollectId || t.PaymentGateId != t.GateId)
             });
         var fees = db.Set<MembershipTransaction>().AsNoTracking().Where(t => t.Amount > 0)
             .Select(t => new FinancialSource
             {
                 Category = PaymentCategory.Membership, Source = PaymentSource.Membership, SourceRecordId = t.Id,
                 ReferenceId = t.MembershipId, Amount = t.Amount, EmployeeUserId = t.ReceivedByUserId,
-                GateId = t.GateId, ConfirmedUtc = t.PaymentConfirmedAtUtc, RecordedDate = t.BusinessDate,
+                GateId = t.GateId, EntryGateId = null, ConfirmedUtc = t.PaymentConfirmedAtUtc, RecordedDate = t.BusinessDate,
                 PricingMode = null, Settled = t.SettlementId != null, SettlementId = t.SettlementId,
                 SupervisorId = null, Subscriber = true, Ambiguous = false
             });
 
         if (!parking) return membership ? fees : fees.Where(x => false);
-        var sources = pending.Concat(active).Concat(archived).Concat(sanctions);
+        var bases = pending.Concat(active).Concat(archived);
+        var sources = baseIds is { Length: 0 } ? sanctions :
+            sanctionIds is { Length: 0 } ? bases : bases.Concat(sanctions);
         if (membership) sources = sources.Concat(fees);
+
+        var gatePairs = from entry in db.Set<ParkingGate>()
+                        join payment in db.Set<ParkingGate>()
+                            on entry.ParkingSystemConfigurationId equals payment.ParkingSystemConfigurationId
+                        select new { Entry = entry.Id, Payment = payment.Id, payment.GateType };
 
         // A persisted detail is conclusive even if a legacy source flag disagrees.
         return from p in sources
@@ -120,7 +161,22 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
                    GateId = p.GateId, ConfirmedUtc = p.ConfirmedUtc, RecordedDate = p.RecordedDate,
                    PricingMode = p.PricingMode, Settled = p.Settled || detail != null,
                    SettlementId = detail == null ? p.SettlementId : detail.TicketCollectionTransactionId,
-                   SupervisorId = p.SupervisorId, Subscriber = p.Subscriber, Ambiguous = p.Ambiguous
+                   SupervisorId = p.SupervisorId, Subscriber = p.Subscriber,
+                   Ambiguous = p.Ambiguous ||
+                       p.Category != PaymentCategory.Membership && !gatePairs.Any(g =>
+                           g.Entry == p.EntryGateId && g.Payment == p.GateId &&
+                           (p.Category == PaymentCategory.Sanction ? g.GateType == GateType.Exit :
+                               p.PricingMode == null || p.PricingMode == PriceType.Enter && g.GateType == GateType.Entrance ||
+                               p.PricingMode == PriceType.Exit && g.GateType == GateType.Exit)) ||
+                       p.Category == PaymentCategory.Base && p.Source != PaymentSource.PendingEntry &&
+                           entries.Any(x => x.TicketId == p.SourceRecordId && (x.Status != EntryRequestStatus.Issued ||
+                               x.BaseAmount != p.Amount || x.GateId != p.GateId || x.UserId != p.EmployeeUserId ||
+                               x.PaymentConfirmedAtUtc != p.ConfirmedUtc || x.PricingMode != p.PricingMode ||
+                               x.SettledBy != null && x.SettledBy != p.SupervisorId)) ||
+                       detail != null && (!p.Settled || detail.AmountCollected != p.Amount ||
+                       detail.ResponsibleUserId != p.EmployeeUserId || detail.TicketIdSnapshot != p.ReferenceId ||
+                       detail.PaymentConfirmedAtUtc != null && detail.PaymentConfirmedAtUtc != p.ConfirmedUtc ||
+                       detail.PricingModeSnapshot != null && detail.PricingModeSnapshot != p.PricingMode)
                };
     }
 
@@ -129,12 +185,12 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
         if (from is DateOnly first)
         {
             var start = clock.StartOfDayUtc(first);
-            q = q.Where(x => x.RecordedDate != null ? x.RecordedDate >= first : x.ConfirmedUtc >= start);
+            q = q.Where(x => x.RecordedDate >= first || x.RecordedDate == null && x.ConfirmedUtc >= start);
         }
         if (to is DateOnly last)
         {
             var end = clock.StartOfDayUtc(last.AddDays(1));
-            q = q.Where(x => x.RecordedDate != null ? x.RecordedDate <= last : x.ConfirmedUtc < end);
+            q = q.Where(x => x.RecordedDate <= last || x.RecordedDate == null && x.ConfirmedUtc < end);
         }
         return q;
     }
