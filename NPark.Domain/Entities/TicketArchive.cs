@@ -117,11 +117,13 @@ namespace NPark.Domain.Entities
             return ticketArchive;
         }
 
-        public void SetCollected(Guid id, DateTime? now = null)
+        public void SetCollected(Guid collector, DateTime collectedAt)
         {
+            if (!IsCashierCollected || Price <= 0 || IsCollected || CollectedBy != null || collector == Guid.Empty)
+                throw new InvalidOperationException("This payment cannot be settled.");
             IsCollected = true;
-            CollectedBy = id;
-            CollectedDate = now ?? DateTime.Now;
+            CollectedBy = collector;
+            CollectedDate = collectedAt;
         }
 
         private void CopyAttachmentsFromTicket(Ticket ticket)

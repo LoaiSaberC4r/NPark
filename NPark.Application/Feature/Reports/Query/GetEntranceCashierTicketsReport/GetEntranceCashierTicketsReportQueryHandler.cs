@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using NPark.Application.Feature.Finance;
 using NPark.Application.Services;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Enums;
@@ -20,17 +22,22 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
     {
         private readonly IUnitOfWork _db;
         private readonly ParkingBusinessClock _clock;
+        private readonly FinancialSources _sources;
+        private readonly FinanceAccess _access;
         private readonly IGenericRepository<User> _userRepository;
         private readonly IGenericRepository<Ticket> _ticketRepository;
         private readonly IGenericRepository<TicketArchive> _ticketArchiveRepository;
 
         public GetEntranceCashierTicketsReportQueryHandler(
+            FinanceAccess access, FinancialSources sources,
             IGenericRepository<User> userRepository,
             IGenericRepository<Ticket> ticketRepository,
             IGenericRepository<TicketArchive> ticketArchiveRepository, IUnitOfWork db, ParkingBusinessClock clock)
         {
             _db = db;
             _clock = clock;
+            _sources = sources;
+            _access = access;
             _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
             _ticketRepository = ticketRepository ?? throw new ArgumentNullException(nameof(ticketRepository));
             _ticketArchiveRepository = ticketArchiveRepository ?? throw new ArgumentNullException(nameof(ticketArchiveRepository));
@@ -41,6 +48,10 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var actor = await _access.ReadAsync(cancellationToken);
+            if (actor is not { Parking: true })
+                return Result<EntranceCashierTicketsReportResponse>.Fail(FinanceAccess.Denied);
+            var gate = actor.GateId;
 
             var cashier = await _userRepository.FirstOrDefaultWithSpecAsync(
                 new GetEntranceCashierInfoSpec(request.UserId),
@@ -73,33 +84,34 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
                 x.TicketIdSnapshot != null), cancellationToken);
             var acknowledgedIds = unsettledExits.Select(x => x.TicketIdSnapshot!.Value).ToArray();
             var issued = await _db.ListWithSpecAsync(new Matching<Ticket>(x => x.UserId == request.UserId &&
+                (!gate.HasValue || x.GateId == gate) &&
                 x.StartDate >= fromDate && x.StartDate < toDateExclusive &&
                 (x.EntryConfirmationStatus == EntryConfirmationStatus.Pending || acknowledgedIds.Contains(x.Id))),
                 cancellationToken);
 
-            var utcStart = _clock.ToUtc(fromDate);
-            var utcEnd = _clock.ToUtc(toDateExclusive);
+            var utcStart = _clock.StartOfDayUtc(DateOnly.FromDateTime(fromDate));
+            var utcEnd = _clock.StartOfDayUtc(DateOnly.FromDateTime(toDateExclusive));
+            await using var read = await _db.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
             var entryPayments = await _db.ListWithSpecAsync(new Matching<PendingEntryRequest>(x => x.UserId == request.UserId &&
+                (!gate.HasValue || x.GateId == gate) &&
                 x.BaseAmount > 0 && x.PaymentConfirmedAtUtc >= utcStart && x.PaymentConfirmedAtUtc < utcEnd), cancellationToken);
-            var newPaymentIds = entryPayments.Select(x => x.TicketId).ToHashSet();
-            var paidActive = await _db.ListWithSpecAsync(new Matching<Ticket>(x => x.BasePaymentCashierId == request.UserId &&
-                x.BasePaymentConfirmedAtUtc >= utcStart && x.BasePaymentConfirmedAtUtc < utcEnd), cancellationToken);
-            var paidArchived = await _db.ListWithSpecAsync(new Matching<TicketArchive>(x => x.BasePaymentCashierId == request.UserId &&
-                x.BasePaymentConfirmedAtUtc >= utcStart && x.BasePaymentConfirmedAtUtc < utcEnd), cancellationToken);
-            var paidArchivedIds = paidArchived.Select(x => x.Id).ToHashSet();
+            var paid = _sources.Period(_sources.Query(membership: false, sanctionIds: [], paymentGate: gate), DateOnly.FromDateTime(fromDate), DateOnly.FromDateTime(toDate))
+                .Where(x => x.Category == PaymentCategory.Base && x.EmployeeUserId == request.UserId);
+            var confirmedAmount = await paid.SumAsync(x => x.Amount, cancellationToken);
+            await read.CommitAsync(cancellationToken);
 
             var insideTickets = await _ticketRepository.ListWithSpecAsync(
                 new GetEntranceCashierInsideTicketsSpec(
                     request.UserId,
                     fromDate,
-                    toDateExclusive, acknowledgedIds),
+                    toDateExclusive, acknowledgedIds, gate),
                 cancellationToken);
 
             var outsideTickets = await _ticketArchiveRepository.ListWithSpecAsync(
                 new GetEntranceCashierOutsideTicketsSpec(
                     request.UserId,
                     fromDate,
-                    toDateExclusive),
+                    toDateExclusive, gate),
                 cancellationToken);
 
             var insideTicketsList = insideTickets?.ToList()
@@ -142,9 +154,7 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
 
                     PendingEntryTicketsCount = issued.Count(x => x.EntryConfirmationStatus == EntryConfirmationStatus.Pending),
                     AcknowledgedExitPendingArchiveCount = issued.Count(x => acknowledgedIds.Contains(x.Id)),
-                    ConfirmedBasePaidToCashier = entryPayments.Sum(x => x.BaseAmount) +
-                        paidActive.Where(x => !paidArchivedIds.Contains(x.Id) && !newPaymentIds.Contains(x.Id)).Sum(x => x.Price) +
-                        paidArchived.Where(x => !newPaymentIds.Contains(x.Id)).Sum(x => x.Price),
+                    ConfirmedBasePaidToCashier = confirmedAmount,
                     InsideParkTicketsCount = insideParkTicketsCount,
                     OutsideParkTicketsCount = outsideParkTicketsCount,
 

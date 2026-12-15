@@ -38,8 +38,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
                 Member("D U P123", "CARD05", now.AddDays(1)),
                 Member("IN\t123", "CARD06", now.AddDays(1)),
                 Member(" \t\u00A0", "CARD07", now.AddDays(1)));
-            var active = (await db.Set<Ticket>().FindAsync(seed.TicketId))!;
+            var active = Ticket.Create(now, 0, seed.EntryGate, seed.EntryCashier, fixture.Clock.BusinessDate, PriceType.Enter);
             active.SetSubscriber("Other national ID", "I N 123", "OTHER-CARD");
+            active.ConfirmEntry(fixture.Clock.UtcNow);
+            db.Add(active);
             await db.SaveChangesAsync();
         }
 

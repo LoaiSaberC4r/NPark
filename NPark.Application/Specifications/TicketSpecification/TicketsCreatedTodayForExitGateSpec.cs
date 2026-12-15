@@ -6,10 +6,10 @@ namespace NPark.Application.Specifications.TicketSpecification
 {
     internal class TicketsCreatedTodayForExitGateSpec : Specification<TicketArchive, GetTicketInfo>
     {
-        public TicketsCreatedTodayForExitGateSpec(DateTime start)
+        public TicketsCreatedTodayForExitGateSpec(Guid gateId, DateTime start)
         {
             var end = start.AddDays(1);
-            AddCriteria(t => t.EndDate >= start && t.EndDate < end);
+            AddCriteria(t => t.ExitGateId == gateId && t.EndDate >= start && t.EndDate < end);
             AddCriteria(x => !x.IsCollected);
             UseNoTracking();
             Select(x => new GetTicketInfo

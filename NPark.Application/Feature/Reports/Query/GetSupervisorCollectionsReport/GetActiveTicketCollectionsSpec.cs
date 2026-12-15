@@ -14,9 +14,9 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
         public GetActiveTicketCollectionsSpec(
             Guid supervisorId,
             DateTime fromDate,
-            DateTime toDateExclusive)
+            DateTime toDateExclusive, Guid? gate)
         {
-            AddCriteria(x =>
+            AddCriteria(x => (!gate.HasValue || x.BasePaymentGateId == gate) &&
                 x.IsCollected &&
                 x.CollectedBy == supervisorId &&
                 x.CollectedDate != null &&

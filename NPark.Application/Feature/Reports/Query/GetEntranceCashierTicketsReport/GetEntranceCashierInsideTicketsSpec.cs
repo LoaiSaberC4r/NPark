@@ -16,9 +16,9 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
         public GetEntranceCashierInsideTicketsSpec(
             Guid userId,
             DateTime fromDate,
-            DateTime toDateExclusive, Guid[] acknowledgedExits)
+            DateTime toDateExclusive, Guid[] acknowledgedExits, Guid? gate)
         {
-            AddCriteria(x =>
+            AddCriteria(x => (!gate.HasValue || x.GateId == gate) &&
                 x.UserId == userId && x.EndDate == null &&
                 x.EntryConfirmationStatus != EntryConfirmationStatus.Pending &&
                 !acknowledgedExits.Contains(x.Id) &&

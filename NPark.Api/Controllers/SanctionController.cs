@@ -2,6 +2,8 @@
 using BuildingBlock.Api.ControllerTemplate;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
+using NPark.Api.Attribute;
 using NPark.Application.Feature.SanctionManagement.Command.Add;
 using NPark.Application.Feature.SanctionManagement.Command.Delete;
 using NPark.Application.Feature.SanctionManagement.Command.Update;
@@ -10,6 +12,7 @@ using NPark.Application.Feature.SanctionManagement.Query.GetAll;
 
 namespace NPark.Api.Controllers
 {
+    [Authorize]
     [Route("api/[controller]")]
     public class SanctionController : ControllerTemplate
     {
@@ -17,6 +20,7 @@ namespace NPark.Api.Controllers
         {
         }
 
+        [Permission("Create")]
         [HttpPost(nameof(Add))]
         public async Task<IActionResult> Add(
             [FromBody] AddSanctionCommand command,
@@ -26,6 +30,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("Update")]
         [HttpPut(nameof(Update))]
         public async Task<IActionResult> Update(
             [FromBody] UpdateSanctionCommand command,
@@ -35,6 +40,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Permission("Delete")]
         [HttpDelete(nameof(Delete) + "/{id:guid}")]
         public async Task<IActionResult> Delete(
             [FromRoute] Guid id,

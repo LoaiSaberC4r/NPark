@@ -4,6 +4,7 @@ using MediatR;
 using Microsoft.AspNetCore.Mvc;
 using NPark.Api.Attribute;
 using NPark.Application.Feature.ParkingSystemConfigurationManagement.Command.Update;
+using NPark.Application.Feature.ParkingSystemConfigurationManagement.Query.GetOperationalConfiguration;
 using NPark.Application.Feature.ParkingSystemConfigurationManagement.Query.GetSystemConfiguration;
 
 namespace NPark.Api.Controllers
@@ -21,6 +22,15 @@ namespace NPark.Api.Controllers
         {
             var result = await sender.Send(command, cancellationToken);
             return result.ToIActionResult();
+        }
+
+        [Permission("GetTickets")]
+        [HttpGet(nameof(Operational))]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> Operational(CancellationToken cancellationToken)
+        {
+            var result = await sender.Send(new GetOperationalConfigurationQuery(), cancellationToken);
+            return result.ToIActionResult(cancellationToken);
         }
 
         [Permission("Read")]

@@ -28,7 +28,7 @@ namespace NPark.Infrastructure.Configuration
                   .IsRequired()
                   .HasColumnType("BINARY(4)");
             builder.Property(t => t.ExceedPrice).IsRequired().HasDefaultValue(0);
-            builder.Property(t => t.IsCollected).IsRequired().HasDefaultValue(true);
+            builder.Property(t => t.IsCollected).IsRequired().HasDefaultValue(true).ValueGeneratedNever();
             builder.HasIndex(x => x.UniqueGuidPart).IsUnique();
 
             builder.HasOne(x => x.ParkingGate)

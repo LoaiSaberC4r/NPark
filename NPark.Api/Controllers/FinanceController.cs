@@ -1,0 +1,43 @@
+using BuildingBlock.Api;
+using MediatR;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using NPark.Application.Feature.Finance;
+
+namespace NPark.Api.Controllers;
+
+[ApiController, Authorize, Route("api/[controller]")]
+public sealed class FinanceController(ISender sender) : ControllerBase
+{
+    [HttpGet("unsettled")]
+    public async Task<IActionResult> Unsettled([FromQuery] PaymentFilter filter, CancellationToken ct) =>
+        (await sender.Send(new GetFinancePayments(filter, true), ct)).ToIActionResult(ct);
+
+    [HttpGet("payments")]
+    public async Task<IActionResult> Payments([FromQuery] PaymentFilter filter, CancellationToken ct) =>
+        (await sender.Send(new GetFinancePayments(filter, false), ct)).ToIActionResult(ct);
+
+    [HttpGet("employees")]
+    public async Task<IActionResult> Employees([FromQuery] PaymentFilter filter, CancellationToken ct) =>
+        (await sender.Send(new GetEmployeeBalances(filter), ct)).ToIActionResult(ct);
+
+    [HttpPost("settlements/preview")]
+    public async Task<IActionResult> Preview(PreviewParkingSettlement command, CancellationToken ct) =>
+        (await sender.Send(command, ct)).ToIActionResult(ct);
+
+    [HttpPost("settlements")]
+    public async Task<IActionResult> Confirm(ConfirmParkingSettlement command, CancellationToken ct) =>
+        (await sender.Send(command, ct)).ToIActionResult(ct);
+
+    [HttpGet("settlements")]
+    public async Task<IActionResult> History([FromQuery] FinanceFilter filter, CancellationToken ct) =>
+        (await sender.Send(new GetParkingHistory(filter), ct)).ToIActionResult(ct);
+
+    [HttpGet("settlements/{id:guid}")]
+    public async Task<IActionResult> Receipt(Guid id, CancellationToken ct) =>
+        (await sender.Send(new GetParkingReceipt(id, false), ct)).ToIActionResult(ct);
+
+    [HttpGet("settlements/by-request/{requestId:guid}")]
+    public async Task<IActionResult> ByRequest(Guid requestId, CancellationToken ct) =>
+        (await sender.Send(new GetParkingReceipt(requestId, true), ct)).ToIActionResult(ct);
+}

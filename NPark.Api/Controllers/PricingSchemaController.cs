@@ -48,7 +48,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
-        // [Permission("Read")]
+        [Microsoft.AspNetCore.Authorization.Authorize]
         [HttpGet(nameof(GetWithoudPagination))]
         public async Task<IActionResult> GetWithoudPagination([FromQuery] GetPricingSchemaQuery query, CancellationToken cancellationToken)
         {
@@ -105,6 +105,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult(cancellationToken);
         }
 
+        [Microsoft.AspNetCore.Authorization.Authorize]
         [HttpGet("enter-price-schema-for-selection")]
         public async Task<IActionResult> GetForSelection(CancellationToken cancellationToken)
         {

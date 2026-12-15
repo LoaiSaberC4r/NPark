@@ -1,3 +1,4 @@
+using NPark.Application.Feature.Finance;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
@@ -18,10 +19,12 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
         : IQueryHandler<GetSupervisorCollectionReportQuery, SupervisorCollectionReportResponse>
     {
         private readonly IGenericRepository<TicketCollectionTransaction> _collectionTransactionRepository;
+        private readonly FinanceAccess _access;
         private readonly IGenericRepository<User> _userRepository;
         private readonly ILogger<GetSupervisorCollectionReportQueryHandler> _logger;
 
         public GetSupervisorCollectionReportQueryHandler(
+            FinanceAccess access,
             IGenericRepository<TicketCollectionTransaction> collectionTransactionRepository,
             IGenericRepository<User> userRepository,
             ILogger<GetSupervisorCollectionReportQueryHandler> logger)
@@ -29,6 +32,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
             _collectionTransactionRepository = collectionTransactionRepository
                 ?? throw new ArgumentNullException(nameof(collectionTransactionRepository));
 
+            _access = access;
             _userRepository = userRepository
                 ?? throw new ArgumentNullException(nameof(userRepository));
 
@@ -41,6 +45,10 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var actor = await _access.ReadAsync(cancellationToken);
+            if (actor is not { Parking: true } || !actor.Global && actor.Id != request.SupervisorId)
+                return Result<SupervisorCollectionReportResponse>.Fail(FinanceAccess.Denied);
+            var gate = actor.GateId;
 
             try
             {
@@ -81,7 +89,7 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
                 var spec = new SupervisorCollectionTransactionsReportSpec(
                     supervisorId: request.SupervisorId,
                     fromDate: fromDate,
-                    toDate: toDate);
+                    toDate: toDate, gate: gate);
 
                 var transactionsResult = await _collectionTransactionRepository
                     .ListWithSpecAsync(spec, cancellationToken);
@@ -176,13 +184,14 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
                     })
                     .ToList();
 
-                var enterTransactions = transactions
-                    .Where(x => x.Type == TicketCollectionTransactionType.EnterTickets)
-                    .ToList();
-
-                var exceedTransactions = transactions
-                    .Where(x => x.Type == TicketCollectionTransactionType.ExceedTransactions)
-                    .ToList();
+                var details = transactions.SelectMany(t => t.Tickets).ToList();
+                var enter = details.Where(x => x.FinancialItemType == FinancialItemType.BaseTicketPayment &&
+                    (x.PricingModeSnapshot == PriceType.Enter || x.PricingModeSnapshot == null &&
+                     x.Transaction.Type == TicketCollectionTransactionType.EnterTickets)).ToList();
+                var exit = details.Where(x => x.FinancialItemType == FinancialItemType.BaseTicketPayment &&
+                    (x.PricingModeSnapshot == PriceType.Exit || x.PricingModeSnapshot == null &&
+                     x.Transaction.Type == TicketCollectionTransactionType.ExitTickets)).ToList();
+                var sanctions = details.Where(x => x.FinancialItemType == FinancialItemType.ExceedPayment).ToList();
 
                 var response = new SupervisorCollectionReportResponse
                 {
@@ -195,13 +204,12 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionReport
                     TotalItemsCollected = transactions.Sum(x => x.TotalItemsCollected),
                     TotalAmountCollected = transactions.Sum(x => x.TotalAmountCollected),
 
-                    TotalEnterTicketsCollected = enterTransactions.Sum(x => x.TotalItemsCollected),
-                    TotalEnterTicketsAmount = enterTransactions.Sum(x => x.TotalAmountCollected),
-
-                    TotalExitTicketsCollected = transactions.Where(x => x.Type == TicketCollectionTransactionType.ExitTickets).Sum(x => x.TotalItemsCollected),
-                    TotalExitTicketsAmount = transactions.Where(x => x.Type == TicketCollectionTransactionType.ExitTickets).Sum(x => x.TotalAmountCollected),
-                    TotalExceedTransactionsCollected = exceedTransactions.Sum(x => x.TotalItemsCollected),
-                    TotalExceedAmount = exceedTransactions.Sum(x => x.TotalAmountCollected),
+                    TotalEnterTicketsCollected = enter.Count,
+                    TotalEnterTicketsAmount = enter.Sum(x => x.AmountCollected),
+                    TotalExitTicketsCollected = exit.Count,
+                    TotalExitTicketsAmount = exit.Sum(x => x.AmountCollected),
+                    TotalExceedTransactionsCollected = sanctions.Count,
+                    TotalExceedAmount = sanctions.Sum(x => x.AmountCollected),
 
                     Transactions = transactionItems
                 };

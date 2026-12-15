@@ -15,9 +15,9 @@ namespace NPark.Application.Feature.Reports.Query.GetEntranceCashierTicketsRepor
         public GetEntranceCashierOutsideTicketsSpec(
             Guid userId,
             DateTime fromDate,
-            DateTime toDateExclusive)
+            DateTime toDateExclusive, Guid? gate)
         {
-            AddCriteria(x =>
+            AddCriteria(x => (!gate.HasValue || x.GateId == gate) &&
                 x.UserId == userId &&
                 x.StartDate >= fromDate &&
                 x.StartDate < toDateExclusive);

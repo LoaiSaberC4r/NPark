@@ -10,6 +10,8 @@ namespace NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport
 {
     public sealed record SupervisorCollectionsReportResponse
     {
+        public string OutstandingScope { get; init; } = string.Empty;
+        public Guid? OutstandingGateId { get; init; }
         public SupervisorReportInfoResponse Supervisor { get; init; } = new();
 
         public SupervisorCollectionsPeriodResponse Period { get; init; } = new();

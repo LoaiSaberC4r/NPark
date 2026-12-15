@@ -72,11 +72,13 @@ namespace NPark.Domain.Entities
             return ticket;
         }
 
-        public void SetCollected(Guid Id, DateTime? now)
+        public void SetCollected(Guid collector, DateTime collectedAt)
         {
+            if (!IsCashierCollected || Price <= 0 || IsCollected || CollectedBy != null || collector == Guid.Empty)
+                throw new InvalidOperationException("This payment cannot be settled.");
             IsCollected = true;
-            CollectedBy = Id;
-            CollectedDate = now ?? DateTime.Now;
+            CollectedBy = collector;
+            CollectedDate = collectedAt;
         }
 
         public void SetVehicleNumber(string vehicleNumber) => VehicleNumber = vehicleNumber;
@@ -99,13 +101,21 @@ namespace NPark.Domain.Entities
             EntryConfirmationStatus = EntryConfirmationStatus.Confirmed;
         }
 
-        public void ConfirmBasePayment(Guid cashierId, Guid gateId, DateTime utc)
+        public bool HasBasePaymentEvidence() =>
+            IsCashierCollected || BasePaymentStatus is BasePaymentStatus.Paid or BasePaymentStatus.NoCharge ||
+            BasePaymentConfirmedAtUtc.HasValue || BasePaymentGateId.HasValue || BasePaymentCashierId.HasValue ||
+            IsCollected || CollectedBy.HasValue || CollectedDate.HasValue;
+
+        public void ConfirmBasePayment(Guid cashierId, Guid gateId, DateTime utc, PriceType? mode = null)
         {
             if (IsCashierCollected)
                 return;
-            if (EndDate.HasValue || !BasePriceCalculated && BasePaymentStatus != BasePaymentStatus.Legacy)
+            if (HasBasePaymentEvidence() || EndDate.HasValue || !BasePriceCalculated && BasePaymentStatus != BasePaymentStatus.Legacy)
                 throw new InvalidOperationException("The ticket has no collectible base quote.");
 
+            if (Price < 0 || cashierId == Guid.Empty || gateId == Guid.Empty || utc.Kind != DateTimeKind.Utc)
+                throw new ArgumentException("Invalid base payment attribution or amount.");
+            PricingModeSnapshot ??= mode;
             IsCashierCollected = true;
             BasePaymentStatus = Price == 0 ? BasePaymentStatus.NoCharge : BasePaymentStatus.Paid;
             if (Price > 0)
@@ -130,13 +140,6 @@ namespace NPark.Domain.Entities
             EndDate = confirmedAt;
         }
 
-        public void SetCollectedBy(Guid collectedBy)
-        {
-            CollectedBy = collectedBy;
-            IsCollected = true;
-            CollectedDate = DateTime.Now;
-        }
-
         internal static byte[] GetGuidUniquePart(Guid guid)
         {
             var first8 = guid.ToString("N").AsSpan(0, 8);
@@ -148,6 +151,8 @@ namespace NPark.Domain.Entities
 
         public void SetSubscriber(string nationalId, string? vehicleNumber = null, string? cardNumber = null)
         {
+            if (Price > 0 && HasBasePaymentEvidence() || EndDate.HasValue)
+                throw new InvalidOperationException("Cannot replace a confirmed payment with a subscription.");
             Price = 0;
             IsSubscriber = true;
             BasePriceCalculated = true;
@@ -160,7 +165,7 @@ namespace NPark.Domain.Entities
 
         public void SetPrice(decimal price)
         {
-            if (IsCashierCollected || EndDate.HasValue || price < 0)
+            if (HasBasePaymentEvidence() || EndDate.HasValue || price < 0)
                 throw new InvalidOperationException("The base price cannot be changed.");
             Price = price;
             BasePriceCalculated = true;

@@ -14,7 +14,7 @@ namespace NPark.Infrastructure.Configuration
     {
         public void Configure(EntityTypeBuilder<TicketCollectionTransactionTicket> builder)
         {
-            builder.ToTable("TicketCollectionTransactionTickets");
+            builder.ToTable("TicketCollectionTransactionTickets", t => t.UseSqlOutputClause(false));
 
             builder.HasKey(x => x.Id);
 

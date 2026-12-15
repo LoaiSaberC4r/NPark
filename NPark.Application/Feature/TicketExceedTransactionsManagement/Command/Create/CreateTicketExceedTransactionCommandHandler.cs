@@ -1,3 +1,4 @@
+using NPark.Application.Feature.Finance;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -16,7 +17,8 @@ namespace NPark.Application.Feature.TicketExceedTransactionsManagement.Command.C
 
 internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db, IQRCodeService qr,
     IByteVerificationService verification, IHttpContextAccessor http, ITokenReader tokens,
-    OvernightPenaltyPolicy overnight, ParkingBusinessClock clock, SanctionCatalogSelection catalog)
+    OvernightPenaltyPolicy overnight, ParkingBusinessClock clock, SanctionCatalogSelection catalog,
+    ExitPricingAccess access, IParkingFinanceLock locks)
     : ICommandHandler<CreateTicketExceedTransactionCommand, CreateTicketExceedTransactionCommandResponse>
 {
     public async Task<Result<CreateTicketExceedTransactionCommandResponse>> Handle(
@@ -26,35 +28,44 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
         if (principal?.Identity?.IsAuthenticated != true || principal.GetGateId(tokens) is not Guid gateId ||
             principal.GetUserId(tokens) is not Guid cashierId || !principal.IsInRole("ExitCashier"))
             return Fail("Payment.CashierRequired", ErrorMessage.TokenInfo_Missing, ErrorType.Security);
-        var gate = await db.Repository<ParkingGate>().GetByIdAsync(gateId, ct);
+        var gate = await access.GateAsync(ct);
         if (gate?.GateType != GateType.Exit)
             return Fail("InvalidExitGate", ErrorMessage.GateNotFound, ErrorType.Security);
 
+        await locks.TicketAsync(request.TicketId, ct);
         var ticket = await db.Repository<Ticket>().GetByIdAsync(request.TicketId, ct);
-        if (await db.AnyWithSpecAsync(new Matching<TicketArchive>(x => x.Id == request.TicketId), ct))
-            return Result<CreateTicketExceedTransactionCommandResponse>.Fail(TicketExitEligibilityService.AsError("TicketArchived"));
-        if (ticket is null)
+        var archive = await db.Repository<TicketArchive>().GetByIdAsync(request.TicketId, ct);
+        if (ticket == null && archive == null)
             return Fail("TicketNotFound", ErrorMessage.Ticket_NotFound, ErrorType.NotFound);
-        if (ticket.EndDate.HasValue)
-            return Result<CreateTicketExceedTransactionCommandResponse>.Fail(TicketExitEligibilityService.AsError("TicketAlreadyExited"));
+        var entryGate = ticket?.GateId ?? archive!.GateId;
+        if (!await db.AnyWithSpecAsync(new Matching<ParkingGate>(g => g.Id == entryGate &&
+            g.ParkingSystemConfigurationId == gate.ParkingSystemConfigurationId), ct))
+            return Result<CreateTicketExceedTransactionCommandResponse>.Fail(FinanceAccess.Denied);
 
         var ids = request.SanctionIds.Order().ToArray();
         var key = request.IdempotencyKey is string supplied
             ? "client:" + supplied.Trim()
             : "selection:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(",", ids))));
 
-        var prior = await db.ListWithSpecAsync(new TicketSanctionsSpec(ticket.Id), ct);
-        var replay = prior.SingleOrDefault(x => x.IdempotencyKey == key);
+        var prior = await db.ListWithSpecAsync(new TicketSanctionsSpec(request.TicketId), ct);
+        var replay = prior.SingleOrDefault(x => string.Equals(x.IdempotencyKey, key, StringComparison.OrdinalIgnoreCase));
         if (replay is not null)
         {
             if (replay.PaymentStatus != SanctionPaymentStatus.Confirmed ||
                 replay.PaymentCashierId != cashierId || replay.PaymentGateId != gateId ||
                 !ids.SequenceEqual(replay.Sanctions.Select(x => x.Id).Order()) ||
-                request.ExpectedAmount is decimal expected && expected != replay.ExceedAmount)
+                replay.IdempotencyKey != key || request.ExpectedAmount != replay.ExceedAmount ||
+                replay.ExpectedValidExitDate.HasValue && request.ExpectedValidExitDate != replay.ExpectedValidExitDate)
                 return PaymentError("Payment.IdempotencyConflict");
 
-            return Respond(ticket, replay, prior, ids);
+            return Respond(ticket, archive, replay, prior, ids);
         }
+
+        if (ticket == null || archive != null)
+            return Result<CreateTicketExceedTransactionCommandResponse>.Fail(TicketExitEligibilityService.AsError("TicketArchived"));
+        if (ticket.EndDate.HasValue || ticket.EntryConfirmationStatus == EntryConfirmationStatus.Pending)
+            return Result<CreateTicketExceedTransactionCommandResponse>.Fail(TicketExitEligibilityService.AsError(
+                ticket.EndDate.HasValue ? "TicketAlreadyExited" : "EntryNotConfirmed"));
 
         if (await TicketExitEligibilityService.FindReservationAsync(db, ticket.Id, ct) != null)
             return Result<CreateTicketExceedTransactionCommandResponse>.Fail(TicketExitEligibilityService.AsError("GateOperationPending"));
@@ -66,7 +77,8 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
         if (renewsValidity && request.IdempotencyKey is null)
             return PaymentError("Payment.IdempotencyKeyRequired");
 
-        if (request.ExpectedValidExitDate is DateOnly expectedDate && expectedDate != ticket.ValidExitDate)
+        if (renewsValidity && request.ExpectedValidExitDate == null ||
+            request.ExpectedValidExitDate is DateOnly expectedDate && expectedDate != ticket.ValidExitDate)
             return PaymentError("Payment.ValidityChanged");
 
         // A request that did not submit the observed date cannot be distinguished from
@@ -95,7 +107,7 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
         var classification = renewsValidity ? SanctionClassification.Overnight : SanctionClassification.Ordinary;
         DateOnly? penaltyDate = renewsValidity ? day : null;
         var payment = TicketExceedTransaction.Create(ticket, ticket.ExceedPrice, amount, gateId, cashierId,
-            sanctions, utc, local, key, classification, penaltyDate, penaltyDate, JsonSerializer.Serialize(amounts));
+            sanctions, utc, local, key, classification, penaltyDate, penaltyDate, JsonSerializer.Serialize(amounts), request.ExpectedValidExitDate);
         ticket.AddExceedPrice(amount);
         if (renewsValidity)
         {
@@ -104,27 +116,30 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
         }
         await db.Repository<TicketExceedTransaction>().AddAsync(payment, ct);
         prior.Add(payment);
-        return Respond(ticket, payment, prior, ids);
+        return Respond(ticket, null, payment, prior, ids);
     }
 
-    private Result<CreateTicketExceedTransactionCommandResponse> Respond(Ticket ticket,
+    private Result<CreateTicketExceedTransactionCommandResponse> Respond(Ticket? ticket, TicketArchive? archive,
         TicketExceedTransaction payment, IEnumerable<TicketExceedTransaction> history, Guid[] ids)
     {
-        var bytes = ticket.UniqueGuidPart.Concat([verification.GenerateComplexByte5FromGuid(ticket.UniqueGuidPart)]).ToArray();
+        var part = ticket?.UniqueGuidPart ?? archive!.UniqueGuidPart;
+        var bytes = part.Concat([verification.GenerateComplexByte5FromGuid(part)]).ToArray();
         var qrText = Convert.ToHexString(bytes);
-        var paid = (ticket.IsCashierCollected ? ticket.Price : 0) + Math.Min(ticket.ExceedPrice,
+        var exceed = ticket?.ExceedPrice ?? archive!.ExceedPrice;
+        var price = ticket?.Price ?? archive!.Price;
+        var paid = ((ticket?.IsCashierCollected ?? archive!.IsCashierCollected) ? price : 0) + Math.Min(exceed,
             history.Where(x => x.PaymentStatus != SanctionPaymentStatus.Assessed).Sum(x => x.ExceedAmount));
         return Result<CreateTicketExceedTransactionCommandResponse>.Ok(new()
         {
             TicketExceedTransactionId = payment.Id,
-            TicketId = ticket.Id,
+            TicketId = payment.TicketIdSnapshot,
             ExceedAmount = payment.ExceedAmount,
-            ExceedPrice = ticket.ExceedPrice,
+            ExceedPrice = exceed,
             TicketPrice = payment.TicketPrice,
             TotalPriceAfterExceed = payment.TotalPriceAfterExceed,
             PaidAmount = paid,
-            OutstandingAmount = Math.Max(0, ticket.TotalPrice - paid),
-            ValidExitDate = ticket.ValidExitDate,
+            OutstandingAmount = Math.Max(0, price + exceed - paid),
+            ValidExitDate = ticket?.ValidExitDate ?? archive!.ValidExitDate,
             GateId = payment.GateId,
             UserCollectId = payment.UserCollectId,
             SuperVisorCollectorId = payment.SuperVisorCollectorId,

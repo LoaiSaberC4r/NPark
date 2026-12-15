@@ -11,7 +11,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CollectEnterTicket
             Include(t => t.User);
 
             AddCriteria(t =>
-                (t.BasePaymentGateId ?? t.GateId) == gateId &&
+                t.BasePaymentGateId == gateId &&
                 (t.PricingModeSnapshot == null || t.PricingModeSnapshot == PriceType.Enter) &&
                 t.IsCashierCollected && t.Price > 0 &&
                 t.CollectedBy == null &&

@@ -1,5 +1,16 @@
 # Angular integration
 
+## Parking payments and settlement V2
+
+Use the [complete Finance V2 handover](FINANCE_V2_HANDOVER.md) for the new routes, roles, request and response types, money and date formats, recovery state machine and required UI tests. The current Angular release can continue posting separate daily and sanction requests. Preserve its independently confirmed amounts and IDs. Switch to the explicit-selection parking flow per screen when ready. Keep membership settlement separate. Activate the strict customer amount routes only after the client can retain and resend the confirmed quote.
+
+### Rollout checks for Angular
+
+1. Ship the [base payment recovery flow](FINANCE_V2_HANDOVER.md#base-payment-recovery) with the updated API. Save the exact ticket and original amount under the current cashier and gate before sending payment. Treat a lost response as unknown. After refresh or exit, use `POST /api/Ticket/VerifyBasePayment`. A matching 200 resolves the attempt once. All other states keep automatic recharging disabled.
+2. Keep `AddTicket` and `CollectCashier` for existing clients during the rollout. Enable `AddTicketV2` and `CollectCashierV2` when the UI can preserve the initial quote, handle a changed tariff, distinguish free tickets and recover without another charge. For an unissued ticket use entry-request status and the original client request identity. Use the original idempotency key and expected terms for sanction replay.
+3. Restrict global overview and ticket-report navigation to authorized admins. Display payment date and settlement date separately. Use `/api/Finance/unsettled` for funds, including previous days. Traffic overviews cannot establish cash outstanding. Flag `ambiguous` payments for reconciliation, even when positive. Keep them out of selections.
+4. Switch each supervisor workflow to preview and confirmation as a unit. Test both directions of legacy/V2 contention, retain both old response IDs during cutover, and keep membership submission independent. Run the [frontend release tests](FINANCE_V2_HANDOVER.md#frontend-release-tests) before enabling the new screens.
+
 ## Membership payments and settlement
 
 The [route and permission matrix](API_CONTRACT_CHANGES.md#membership-lifecycle-and-finance) covers the backend release. These instructions replace earlier membership edit guidance. All paths are relative to the API host. Use a fresh bearer token with the appropriate claims. Send JSON with camel-case names and monetary amounts as decimal numbers. Preserve UUIDs as strings. The Angular repository has no changes in this release.

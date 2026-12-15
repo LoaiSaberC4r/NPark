@@ -29,7 +29,7 @@ namespace NPark.Application.Specifications.ParkingSystemConfigurationSpec
 
                 gracePeriodMinutes = x.GracePeriod == null
                     ? null
-                    : (int)x.GracePeriod.Value.TotalMinutes,
+                    : (int)x.GracePeriod.GetValueOrDefault().TotalMinutes,
 
                 EntryGates = x.ParkingGates
                     .Where(g => g.GateType == GateType.Entrance)

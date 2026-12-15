@@ -1507,7 +1507,6 @@ namespace NPark.Infrastructure.Migrations
                         .HasDefaultValue(false);
 
                     b.Property<bool>("IsCollected")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
                         .HasDefaultValue(true);
 
@@ -1642,6 +1641,17 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<DateTime?>("ModifiedOnUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("RequestFingerprint")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("SettledAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<decimal>("TotalAmountCollected")
                         .HasColumnType("decimal(18,2)");
 
@@ -1655,11 +1665,19 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasIndex("CollectedBy");
 
+                    b.HasIndex("RequestId")
+                        .IsUnique()
+                        .HasFilter("[RequestId] IS NOT NULL");
+
                     b.HasIndex("GateId");
+
+                    b.HasIndex("GateId", "CollectedBy", "CollectedAt");
 
                     b.HasIndex("Type", "GateId", "CollectedAt");
 
                     b.ToTable("TicketCollectionTransactions", (string)null);
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.TicketCollectionTransactionLine", b =>
@@ -1693,6 +1711,8 @@ namespace NPark.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("TicketCollectionTransactionLines", (string)null);
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.TicketCollectionTransactionTicket", b =>
@@ -1724,6 +1744,12 @@ namespace NPark.Infrastructure.Migrations
 
                     b.Property<decimal>("OriginalPrice")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime?>("PaymentConfirmedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("PricingModeSnapshot")
+                        .HasColumnType("int");
 
                     b.Property<Guid?>("ResponsibleUserId")
                         .HasColumnType("uniqueidentifier");
@@ -1780,6 +1806,8 @@ namespace NPark.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("TicketCollectionTransactionTickets", (string)null);
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.TicketExceedTransaction", b =>
@@ -1807,6 +1835,9 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<decimal>("ExceedAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateOnly?>("ExpectedValidExitDate")
+                        .HasColumnType("date");
 
                     b.Property<Guid>("GateId")
                         .HasColumnType("uniqueidentifier");

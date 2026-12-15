@@ -12,6 +12,8 @@ using NPark.Domain.FileNames;
 using NPark.Infrastructure.Services;
 using Xunit;
 
+using FeatureFinance = NPark.Application.Feature.Finance;
+
 namespace NPark.Tests;
 
 public sealed partial class ParkingWorkflowIntegrationTests
@@ -149,6 +151,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(HttpStatusCode.OK, result.StatusCode);
         var after = (await client.GetFromJsonAsync<DashboardDto>("/api/Dashboard" + period))!;
         Assert.Equal((1025m, 500m, 525m), (after.TotalRevenue, after.CollectedRevenue, after.PendingRevenue));
+        var unified = await client.GetFromJsonAsync<FeatureFinance.FinancePage<FeatureFinance.PaymentLine>>("/api/Finance/payments" + period);
+        Assert.Equal((1025m, 500m, 525m), (unified!.Totals.ConfirmedRevenue, unified.Totals.SettledRevenue,
+            unified.Totals.UnsettledRevenue));
+        Assert.Equal((25m, 1000m), (unified.Totals.SanctionAmount, unified.Totals.MembershipAmount));
         Assert.Equal((1, 1, 1, 1), (after.NewMembershipTransactionsCount, after.RenewalTransactionsCount,
             after.SettledMembershipTransactionsCount, after.UnsettledMembershipTransactionsCount));
         Assert.Equal(0m, (await client.GetFromJsonAsync<DashboardDto>("/api/Dashboard"))!.TotalMembershipRevenue);
@@ -482,6 +488,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var transaction = await db.Set<MembershipTransaction>().SingleAsync();
         Assert.Null(transaction.GateId);
+        var officeBalances = await office.GetFromJsonAsync<FeatureFinance.FinancePage<FeatureFinance.EmployeeBalance>>("/api/Finance/employees");
+        Assert.Equal(500m, Assert.Single(officeBalances!.Data).MembershipAmount);
+        Assert.Null(officeBalances.Data.Single().GateId);
+        Assert.Equal(HttpStatusCode.Forbidden, (await office.GetAsync("/api/Finance/unsettled?category=Base")).StatusCode);
         Assert.Empty((await gate.GetFromJsonAsync<PaymentReport>(Settlements + "/unsettled"))!.Data);
         var batch = new ConfirmMembershipSettlement(Guid.NewGuid(), admin.Id, [transaction.Id], 500);
         Assert.Equal(HttpStatusCode.Conflict, (await gate.PostAsJsonAsync(Settlements, batch)).StatusCode);
