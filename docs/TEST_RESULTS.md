@@ -1,5 +1,48 @@
 # Verification
 
+## Entry page backend verification
+
+16 December 2026 · branch `fix/entry-page-backend-improvements` · implementation `f17f076` · base `3b671da`.
+
+**Final Release verification passed all 186 cases.** Six TRX files contained 186 distinct test IDs and 186 distinct names. Comparing the multiset of final names with discovery showed no missing or additional cases. Failed 0, skipped 0, unavailable automated cases 0. Focused runs overlap this count.
+
+### Environment and commands
+
+Windows host with .NET SDK 11.0.101 targeting .NET 8, test runtime 8.0.34, EF CLI 9.0.10, SQL Server 2025 LocalDB 17.0.4025.3 instance `NParkEntryBE` and independent loopback Mosquitto brokers. The existing SQL fixtures used `NPARK_TEST_SQL` and disposable databases with actual EF migrations. Test processes used scoped `NPARK_TEST_MQTT_PORT`. Each port passed a local publish probe. Only simulated hardware and isolated databases were used.
+
+| Repository root command | Result |
+|---|---|
+| `dotnet --info` | Confirmed SDK, Windows x64 host and installed .NET 8 runtime |
+| `dotnet restore NPark.sln` | Passed. Existing NuGet advisories and Serilog.Expressions fallback remain |
+| `dotnet build NPark.sln --configuration Release --no-restore` | Passed with 51 warnings and 0 errors on the final verification build. Diagnostics include existing MailKit, MimeKit and ImageSharp advisories, nullable, obsolete API and test analyzer warnings |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --list-tests` | 186 discovered, including 74 methods in the partial workflow integration class |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --logger "console;verbosity=normal" --no-build --filter "$filter" --logger "trx;LogFileName=verified$i.trx" --results-directory "$dir"` | Six disjoint test processes on the Release build, all successful |
+| `dotnet ef migrations add EntryPageIntegrity --project NPark.Infrastructure --startup-project NPark.Api --configuration Release` | Created the final migration, designer and snapshot including the payment and unissued request indexes |
+| `dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build` | Passed, no pending model changes |
+| [Idempotent script generation](DATABASE_MIGRATION.md#verification-and-rollback) and `dotnet ef database update 20261216111533_AddPricingSchemeHierarchy --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build` | Used `NPARK_EF_CONNECTION` on the isolated rehearsal database. Applied prerequisites, exercised the SQL delta, rolled back to the preceding version, ran preflight again and reapplied the delta twice. One new history row and all four new indexes. EF confirmed the database was up to date |
+| `sqlcmd` with integrated authentication, stop-on-error and quoted identifiers | [Preflight](ENTRY_PREFLIGHT.sql) returned no findings on the blank rehearsal schema. In a separate rolled-back synthetic transaction it caught a missing owner, two normalized duplicate active tickets and a payment with missing attribution. A punctuation-distinct control was excluded. Zero fixture tickets remained. [Upgrade](ENTRY_PAGE_INTEGRITY.sql) was idempotent |
+| API example and link checks | Five JSON response examples parsed. All 46 implementation and test files are linked from the report |
+
+### Full suite selection
+
+Assign the discovered `ParkingWorkflowIntegrationTests` methods to groups by zero-based discovery index modulo six. Add the classes below. Combine exact `FullyQualifiedName=NPark.Tests.ParkingWorkflowIntegrationTests.<method>` and `FullyQualifiedName~NPark.Tests.<class>.` clauses with the VSTest OR operator. The local results directory was `%TEMP%/npark-entry-verify`. Ports are local to this verification.
+
+| Group | Additional classes | Port | Passed | Failed | Skipped |
+|---|---|---|---:|---:|---:|
+| 0 | DatabaseStartupTests | 39975 | 24 | 0 | 0 |
+| 1 | LegacyMigrationTests, MembershipLifecycleTests, GateProtocolTests | 39976 | 49 | 0 | 0 |
+| 2 | MembershipMigrationTests, VehicleNumberNormalizerTests | 39977 | 44 | 0 | 0 |
+| 3 | PricingSchemeMigrationTests, PricingSchemeDomainTests | 39978 | 25 | 0 | 0 |
+| 4 | ParkingFinanceTests, PricingHierarchyDomainTests | 39979 | 20 | 0 | 0 |
+| 5 | ParkingEventProtocolTests | 39980 | 24 | 0 | 0 |
+| **Total** | **All cases** | | **186** | **0** | **0** |
+
+### Earlier failures and verification limits
+
+An initial compile found the application layer needed its existing unit-of-work transaction overload. A later overlapping build hit Windows testhost file locks. Both were resolved before final verification. The initial complete run had 183 passes, three failures and no skips. Historical membership and pricing fixtures attempted to insert columns introduced after their target schemas. Their inserts now use the historical mapping. FIN021 used the same active vehicle for two successful route tests. The updated case uses two vehicles and asserts a second entry on each route returns 409. The three corrected cases passed in a focused run, followed by the complete rerun above.
+
+The gate races, filtered uniqueness failure, failed paid retry, cross-type and LPR competition, ACK delay, request recovery and concurrent settlement/read cases ran against SQL Server. The small fixture plan for the grouped financial read showed a SQL stream aggregate, seeks on gate and request keys and scans of small tables. Production plan choice, large-volume latency, target data and deployment-account permissions were not tested. The test databases cannot establish that an operational system has no legacy conflicts. Run the [administrative preflight](DATABASE_MIGRATION.md#review-before-upgrade) before any approved rollout.
+
 ## NPARK-HPR-001 · 16 December 2026
 
 **Release passed all 180 discovered cases.** There were 180 distinct TRX test IDs, 180 distinct names using ordinal comparison, 180 passes, no failures and no skipped tests. The multiset of discovered names matched the six final TRX files exactly. Focused runs below overlap this total.

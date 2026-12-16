@@ -1,5 +1,146 @@
 # API contracts
 
+## Entry page backend · ENTRY-BE-001 through ENTRY-BE-006
+
+These contracts take precedence over earlier entry notes below. All examples use synthetic IDs. Technical timestamps carry UTC `Z`. Subscription dates and ticket start times use the existing Cairo business clock. HTTP 400 covers malformed JSON and query binding. JWT-protected routes can return 401 for absent or invalid credentials and 403 for denied permissions. Authentication challenges may have an empty body. Business failures retain ProblemDetails with `type`, `title`, `status`, `detail`, `instance`, `traceId` and `errors[]`. Read `errors[0].code` and the localized message. The optional extensions below are top-level fields. A database conflict can return 409 `Common.Conflict` and a database outage can return 503 `Database.Unavailable`.
+
+### Selecting and releasing a gate
+
+`POST /api/auth/CheckGate` requires the authenticated login or gate JWT. Send JSON `{"gateId":"10000000-0000-0000-0000-000000000001"}`. User identity and role must match the current database record. Entrance and exit cashiers can select their own gate type. Assignment checks run before disclosure. The Supervisor assignment exemption remains. Admin and Supervisor gate selection supplies gate context without taking cashier occupancy. A successful response is HTTP 200 with the existing token, role, permissions array and peripheral object.
+
+```json
+{
+  "token": "<signed JWT>",
+  "roleName": "EntranceCashier",
+  "permissions": ["GenerateTicket", "GetTickets"],
+  "gateDevicePeripheral": {
+    "pcIp": null, "lprIp": null, "hasPc": false, "hasLpr": false,
+    "gateNumber": 1, "gateType": 1
+  }
+}
+```
+
+The IPs are nullable. Gate types 1 and 2 mean entrance and exit. Replace the active token on success. Same-gate replay within the same login preserves the grant and start time. Selecting that gate from a fresh login of the same cashier replaces the grant while preserving the start time. Token field names and request shape stay compatible.
+
+| HTTP | Code | Meaning and additional fields |
+|---|---|---|
+| 403 | `Auth.Token.Invalid`, `Gate.RoleMismatch` | Missing authenticated identity, missing user, stale role or wrong gate type. No owner details. |
+| 404 | `Gate.NotFound` | The requested gate does not exist. |
+| 409 | `Gate.Assigned` | Another user has the assignment. No occupant details. |
+| 409 | `Gate.UserAlreadyOccupiesAnotherGate` | `gateId` UUID and `gateNumber` integer identify the caller's existing gate. |
+| 409 | `Gate.Occupied` | The requested gate is occupied. See below. |
+| 409 | `Gate.ConcurrencyConflict` | Concurrent update or lock timeout. Refresh the selection. |
+| 422 | `Validation.NotEmptyValidator` | Missing or empty gate ID. |
+| 503 | `Gate.Select.Unexpected` | Token generation failed. No new occupancy is committed. |
+
+```json
+{
+  "type": "about:blank#conflict", "title": "Conflict", "status": 409,
+  "detail": "Gate is occupied by another user", "instance": "/api/auth/CheckGate",
+  "traceId": "example-trace",
+  "errors": [{"code":"Gate.Occupied","message":"Gate is occupied by another user","type":"Conflict","retryAfter":null}],
+  "gateId": "10000000-0000-0000-0000-000000000001",
+  "gateNumber": 1,
+  "occupiedBy": {"userId":"20000000-0000-0000-0000-000000000001","displayName":"Cashier A"},
+  "occupiedSinceUtc": "2026-12-16T09:00:00Z"
+}
+```
+
+`occupiedBy` is null when an owner cannot be resolved. `occupiedSinceUtc` is independently nullable. Neither condition frees a gate.
+
+`POST /api/auth/Logout` takes JSON `{}` and returns 204 with no body. Only the current cashier, gate and signed occupancy grant can release a gate. Replays, stale grants, pre-selection tokens, pre-upgrade tokens and temporary Supervisor logouts are harmless 204 responses. Missing identity or a role mismatch on release gives 403 `Gate.RoleMismatch`. Lock contention can give 409 `Gate.ConcurrencyConflict`. To release an existing legacy occupancy, the correct cashier must first select that same gate and use the refreshed JWT.
+
+`POST /api/auth/SuperVisorLogin` accepts JSON `{"userName":"supervisor","password":"<credential>","gateNumber":1,"gateType":1}`. This credential exchange requires a database Supervisor. Success is the same 200 token structure with `roleName` equal to `Supervisor`, the account's permissions and the selected peripherals. The temporary token has no occupancy grant. Errors include 403 `Auth.InvalidCredentials` for invalid credentials or a different role, 404 `Gate.NotFound`, 422 `Validation.*` for invalid fields and 503 `Auth.SupervisorLogin.Unexpected`. Keep that JWT separate from the cashier session.
+
+### Membership lookup
+
+`GET /api/ParkingMemberships/IsMemberShip?VehicleNumber=ABC1234` requires a nonblank vehicle number. The existing public boolean remains available. Only an authenticated JWT with `GenerateTicket` receives the additional display data. No frontend change is needed for callers reading only `isExist`.
+
+```json
+{"isExist":true,"summary":{"name":"Example member","cardNumber":"00123456","vehicleNumber":"A B C 1234","endDate":"2027-01-31T23:59:59"}}
+```
+
+HTTP 200 for no match is `{"isExist":false,"summary":null}`. Multiple matching identities or a caller lacking summary access gets `{"isExist":true,"summary":null}` when a match exists. One expired member still returns true. Card and vehicle numbers are strings. Display stored values exactly. Comparison strips Unicode whitespace and folds only ASCII a–z. Arabic letters, digit scripts and punctuation stay distinct. Invalid input can produce 422 `Validation.NotEmptyValidator` or `Validation.NotNullValidator`. The existing automatic subscriber path and entry eligibility checks remain authoritative.
+
+### Entry creation, attempts and recovery
+
+All routes in the table require a signed JWT, `GenerateTicket` and gate context. The [existing ACK response](#ack-based-ticket-issuance) remains the shared schema. POST continues to return 202 with a status Location while in progress or acknowledged and 200 for a terminal result. GET returns 200 for any accessible state.
+
+| Method and route | Parameters and scope |
+|---|---|
+| `POST /api/Ticket/AddTicketV2` | Multipart `clientRequestId` (nonempty UUID), `isSubscriber` (boolean), `vehicleNumber` and `cardNumber` (optional strings up to 50), `pricingSchemaId` (entrance tariff UUID), `expectedBasePrice` (required decimal for entrance-priced visitors), optional repeated `ticketsImages` and `scannerPhoto`. LPR/manual and scanner gate rules still apply. |
+| `POST /api/Ticket/AddTicket` | Same legacy multipart contract. The expected price remains optional. Both creation routes apply the same duplicate checks. |
+| `GET /api/Ticket/EntryRequests/by-client-request/{clientRequestId:guid}` | The original manual request UUID alone. Requires the original user and entrance gate, an existing EntranceCashier or Admin database role with ticket generation permission, and the correlated current operation. No uploads, price or body. |
+| `GET /api/Ticket/EntryRequests/{entryRequestId:guid}` | Original gate and manual request owner. Existing hardware request reads remain available at the originating gate. |
+| `POST /api/Ticket/EntryRequests/{entryRequestId:guid}/Attempts` | Same scope as request-ID status. JSON `{"attemptRequestId":"44444444-4444-4444-4444-444444444444"}`. Reuse that ID on transport replay. Use a fresh one only for a deliberate new attempt. |
+
+A failed paid request recovered by either GET, or replayed with the same POST fingerprint, can return the following HTTP 200 body.
+
+```json
+{
+  "entryRequestId":"11111111-1111-1111-1111-111111111111",
+  "operationId":"22222222-2222-2222-2222-222222222222",
+  "commandId":"9007199254740993","entryStatus":"AttemptFailed","status":"TimedOut",
+  "isAutomatic":false,"isSubscriber":false,"ticketIssued":false,
+  "paymentConfirmed":true,"paidAmount":20.00,"retryAllowed":true,
+  "reasonCode":"GateAckTimeout","reasonMessage":"Gate opening was not confirmed. Ticket entry or exit was not recorded. You can request a new attempt.",
+  "validExitDate":null,"entryConfirmationStatus":null,"isCashierCollected":null,
+  "qrCode":null,"ticketId":null,"createdAt":null,"price":null,"ticketInfo":null
+}
+```
+
+`commandId` is a decimal string. Optional reason fields describe the latest operation. Printable fields stay null until issued. See [issued and pending payloads](#ack-based-ticket-issuance) below. Same-key POST still verifies the original fields and file fingerprints. The new GET performs a repeatable read only. A 404 immediately after a lost response can race the original transaction. Keep the UUID and retry the GET with bounded backoff. Never infer permission to collect payment again from that result.
+
+| HTTP | Code or behavior |
+|---|---|
+| 403 | Missing permission or `EntryActorRequired` when the authenticated user/gate context is incomplete. |
+| 404 | `EntryRequestNotFound` covers missing, cross-user and cross-gate requests. A malformed route UUID does not match the route and returns routing 404. |
+| 422 | `EntryClientRequestIdRequired` for the all-zero recovery UUID. POST validation remains `Validation.EntryClientRequestIdRequired`. See existing entry validation codes below. V2 also returns `BaseQuoteRequired`. |
+| 409 | `VehicleAlreadyInsideParking` for an active normalized plate across gates and entry types. Existing subscriber identity conflicts retain `Subscriber.AlreadyInsidePark`, now 409. `VisitorCardAlreadyInUse` remains a conflict. |
+| 409 | `EntryResourceReserved` for a reserved plate, subscriber, card, capture or busy identity lock. An acknowledged entry retains its reservation through the ticket commit. |
+| 409 | `EntryPaidRequestPending` for a different confirmed positive, unissued request after reservation release. A single matching manual request owned by the same cashier at the same gate adds top-level `entryRequestId`. Otherwise the field is omitted. |
+| 409 | `EntryClientRequestConflict` on a changed POST fingerprint or scope, `BaseQuoteChanged` on a changed price, and the existing operation and eligibility errors below. |
+
+A controller-only visitor without a plate remains supported. Card protections continue. Physical vehicle duplication cannot be ruled out without a known identity. A successful exit removes the live-ticket conflict. A failed operation releases the controller. Retrying preserves the original payment, cashier, ticket ID, start date and QR identity and uses a fresh command ID.
+
+### Outstanding entrance cash
+
+`GET /api/Finance/gate-outstanding-balance?employeeUserId=20000000-0000-0000-0000-000000000001&pageNumber=1&pageSize=25` returns 200. The JWT and database must agree on the role and applicable permission. An EntranceCashier needs `GetTickets` and the current occupancy grant at the entrance gate. A Supervisor needs `CollectTickets` and a JWT scoped to the entrance gate. Both can read all employees there. This endpoint grants no settlement rights.
+
+Optional `gateId` only asserts the JWT gate. Optional `employeeUserId` filters the transaction page and its totals. Both IDs must be nonempty UUIDs. Page numbers start at 1. Page size defaults to 25 and accepts 1–100. The product of page and size must fit a signed 32-bit integer. There is no date filter.
+
+```json
+{
+  "gateId":"10000000-0000-0000-0000-000000000001","currency":"EGP",
+  "totalOutstandingAmount":27.50,"totalPaymentCount":2,
+  "settlementEligibleAmount":20.00,"reviewAmount":7.50,
+  "employees":[
+    {"employeeUserId":null,"employeeName":null,"paymentCount":1,"outstandingAmount":7.50,"settlementEligibleAmount":0,"reviewAmount":7.50},
+    {"employeeUserId":"20000000-0000-0000-0000-000000000001","employeeName":"Cashier A","paymentCount":1,"outstandingAmount":20.00,"settlementEligibleAmount":20.00,"reviewAmount":0}
+  ],
+  "transactions":{
+    "pageNumber":1,"pageSize":25,"employeeUserId":"20000000-0000-0000-0000-000000000001",
+    "totalItems":1,"filteredOutstandingAmount":20.00,
+    "data":[{
+      "sourceRecordId":"75a714a3-3333-3333-3333-333333333333","ticketId":"75a714a3-3333-3333-3333-333333333333",
+      "entryRequestId":"11111111-1111-1111-1111-111111111111","ticketNumber":null,
+      "vehicleNumber":"ABC 1234","cardNumber":null,
+      "employeeUserId":"20000000-0000-0000-0000-000000000001","employeeName":"Cashier A",
+      "paymentGateId":"10000000-0000-0000-0000-000000000001",
+      "paymentConfirmedAtUtc":"2026-12-15T22:30:00Z","businessDate":"2026-12-16","legacyDate":false,
+      "amount":20.00,"pricingMode":"Enter","source":"PendingEntry","lifecycleStatus":"AttemptFailed",
+      "settled":false,"ambiguous":false,"settlementEligible":true
+    }]
+  }
+}
+```
+
+The full totals and employee groups always include every outstanding confirmed positive base payment attributed to this entrance gate across business dates. Finance V2 controls confirmation, suppression and settlement evidence. Explicit Exit pricing, sanctions and membership fees are excluded. Paid archive takes precedence over paid live ticket, then paid pending request. The payment ID stays equal to the reserved ticket ID through issuance and archival. The gate total equals employee balances and also equals eligible plus review amounts. The page is sorted by descending UTC confirmation time and then source ID. Empty pages return `data: []` and retain full totals.
+
+Employee ID/name, vehicle, card, ticket number, entry request ID, confirmation time, business date, pricing mode and lifecycle status can be null. `ticketNumber` is the stored unique code once issued. Entry IDs appear only for matching gate requests owned by the reader or visible to a scoped Supervisor. The ID alone never grants access to the entry status API. Source values are `PendingEntry`, `Ticket` and `Archive`. Lifecycle values are the pending request state, `Active`, `Exited` or `Archived`. `legacyDate` flags a missing UTC confirmation time. The business date uses the Finance V2 fallback in that case. Unattributed employees and ambiguous records remain visible for review. A missing payment gate cannot be assigned to any gate. Eligibility is advisory until the privileged settlement preview revalidates the selected IDs.
+
+Errors include 400 for malformed parameters, 401 for missing authentication, 403 `Finance.Forbidden` for insufficient role, permission or scope, and 422 `Finance.InvalidFilter` for empty IDs or invalid page bounds. Existing `GetTicketForEntry`, Finance V2, settlement and membership finance contracts are unchanged. Use the [frontend checklist](FRONTEND_INTEGRATION.md#entry-page-integration) for refresh and retry behavior.
+
 ## NPARK-HPR-001 · Pricing categories and grouped selections
 
 Use numeric `pricingSchemeType` values 1 Entrance, 2 Subscription and 3 Exit. Duration values are 1 Days, 2 Hours and 3 Years. All IDs below are UUIDs. Only schemes carry financial terms. [Angular handover](FRONTEND_INTEGRATION.md#npark-hpr-001--angular-handover) covers client changes.
@@ -255,7 +396,7 @@ This section supersedes earlier membership creation and update guidance. The [fr
 
 All new successes return HTTP 200. An accepted retry returns the original operation result. For current settlement state read the ledger. Responses use numeric enums and camel case. Errors follow the existing ProblemDetails convention with stable `errors[].code` values. Middleware authentication and binding failures can use their own default responses.
 
-Existing GET paths under `/api/ParkingMemberships` keep their parameters and response shapes. `GetAll`, `GetCardSummary`, `IsMemberShip`, `membership-exists` and `check-by-card-number` retain their lookup semantics. `GetActiveMembership`, `GetInactiveMembership` and `GetMembershipExpireNextSevenDays` use the Cairo clock and the exact expiration boundary. Existing ticket, sanction, supervisor collection and gate APIs are unchanged.
+Existing GET paths under `/api/ParkingMemberships` keep their parameters. The entry page update above adds the optional subscriber summary to `IsMemberShip`. `GetAll`, `GetCardSummary`, `IsMemberShip`, `membership-exists` and `check-by-card-number` retain their lookup semantics. `GetActiveMembership`, `GetInactiveMembership` and `GetMembershipExpireNextSevenDays` use the Cairo clock and the exact expiration boundary. Existing ticket, sanction, supervisor collection and gate APIs are unchanged.
 
 ## NPARK-LPR-001 vehicle numbers
 
@@ -301,7 +442,7 @@ All three routes require JWT authentication, `GenerateTicket` and a gate claim. 
 }
 ```
 
-`Location: /api/Ticket/EntryRequests/11111111-1111-1111-1111-111111111111` identifies the resource. The response may carry an absolute URL. Reuse `clientRequestId` with the exact fields and uploads after a lost response. A completed response keeps the status and payment fields and provides the original issuance data:
+`Location: /api/Ticket/EntryRequests/11111111-1111-1111-1111-111111111111` identifies the resource. The response may carry an absolute URL. After a lost response, recover by client UUID first. Any POST replay must reuse `clientRequestId` with the exact fields and uploads. A completed response keeps the status and payment fields and provides the original issuance data:
 
 ```json
 {
