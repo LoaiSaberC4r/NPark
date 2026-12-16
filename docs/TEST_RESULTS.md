@@ -1,5 +1,81 @@
 # Verification
 
+## Exit page backend V2
+
+16 December 2026 · `codex/npark-exit-backend-v2` · implementation `425cd54` · base `82182e2`. See the [implementation report](EXIT_BACKEND_REPORT.md).
+
+**206 distinct cases passed, 0 failed and 0 skipped after one group rerun.** The first final-build pass had one SQL fixture setup error. Counts use the latest result for each group and exclude overlapping focused and intermediate runs.
+
+### Environment and executed commands
+
+Windows x64, .NET SDK 11.0.101, .NET 8.0.34 test runtime, EF CLI 9.0.10, SQL Server 2025 LocalDB 17.0.4025.3 dedicated instance `NParkExitV2`. The existing SQL fixtures used migrations and disposable databases. No in-memory substitute. Six temporary Mosquitto listeners bound to 127.0.0.1 on ports 39861–39866 with no persistence. No shared broker, deployed sender, live database or physical controller.
+
+Commands ran from the repository root in PowerShell. Redirections for local logs omitted. `$dir` is `$env:TEMP\npark-exit-backend-verify`. Each worker received its own NPARK_TEST_MQTT_PORT environment value. The SQL environment below was scoped to these processes.
+
+```powershell
+$dir = Join-Path $env:TEMP 'npark-exit-backend-verify'
+$env:NPARK_TEST_SQL = 'Server=(localdb)\NParkExitV2;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=30'
+$env:NPARK_EF_CONNECTION = $env:NPARK_TEST_SQL + ';Database=NParkExitV2Rehearsal'
+```
+
+| Command | Exit and evidence |
+|---|---|
+| `git status --short`, `git log -1 --oneline`, `git -c credential.interactive=false fetch origin master` | 0 each. Clean start and matching master |
+| `dotnet --info`, `dotnet ef --version`, `dotnet restore NPark.sln` | 0 each. NPark project dependencies available |
+| `sqllocaldb create NParkExitV2 17.0 -s` | 0. Dedicated SQL instance |
+| `mosquitto_pub -h 127.0.0.1 -p $port -t test/connect -m ping -q 1` | 0 on each dedicated port |
+| `dotnet build NPark.Api/NPark.Api.csproj --configuration Release --no-restore` | 0. 8 warnings and 0 errors on the final API build |
+| `dotnet build NPark.Tests/NPark.Tests.csproj -c Release --no-restore` | 0. 45 warnings and 0 errors on the final test build |
+| `dotnet test NPark.Tests/NPark.Tests.csproj -c Release --no-build --list-tests` | 0. 206 test cases discovered |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --logger "console;verbosity=normal" --filter $filter --logger "trx;LogFileName=release$i.trx" --results-directory "$dir"` | Groups 0, 1, 2, 4 and 5 returned 0. Group 3 returned 1 on SQL database setup. Combined first run 205 passed, 1 failed, 0 skipped |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --logger "console;verbosity=normal" --filter $filter --logger "trx;LogFileName=repeat3.trx" --results-directory "$dir"` | 0. All 27 group 3 cases passed, 0 skipped |
+| `git diff --check` and `git diff --cached --check` | 0 on reviewed changes. Working-copy line-ending warnings are from Git autocrlf |
+
+The package resolver reported NU1603 (Serilog.Expressions requested 3.4.2, selected 4.0.0) and NU1902/NU1903 advisories including ImageSharp 3.1.12, MailKit 4.14.1 and MimeKit 4.14.0. Other warnings included nullability, obsolete API, platform and xUnit analyzer diagnostics. No package upgrades in this task.
+
+### Test selection and evidence
+
+In test discovery order assign `NPark.Tests.ParkingWorkflowIntegrationTests` cases by zero-based index modulo six. Assign the other distinct classes sorted by name the same way. For each group concatenate exact `FullyQualifiedName=NPark.Tests.ParkingWorkflowIntegrationTests.<method>` clauses with one `FullyQualifiedName~NPark.Tests.<class>.` per additional class, using VSTest OR. Each `release<i>.filter` was saved with the local logs. Group 3 used the identical filter, port, build and settings on rerun.
+
+| Group | Additional classes | Port | First passed | First failed | Skipped |
+|---|---|---:|---:|---:|---:|
+| 0 | DatabaseStartupTests, ParkingEventProtocolTests | 39861 | 38 | 0 | 0 |
+| 1 | ExitConfigurationTests, ParkingFinanceTests | 39862 | 23 | 0 | 0 |
+| 2 | GateProtocolTests, PricingHierarchyDomainTests | 39863 | 46 | 0 | 0 |
+| 3 | LegacyMigrationTests, PricingSchemeDomainTests | 39864 | 26 | 1 | 0 |
+| 4 | MembershipLifecycleTests, PricingSchemeMigrationTests | 39865 | 26 | 0 | 0 |
+| 5 | MembershipMigrationTests, VehicleNumberNormalizerTests | 39866 | 46 | 0 | 0 |
+
+The first final-build failure was `FinancePriorExitAndSanctionMixedBatchRollbackSnapshotAndPricingSwitch`. SQL Server could not obtain an exclusive lock on the LocalDB model database during CREATE DATABASE. The fixture failed before the financial assertions. The earlier 201-case and 203-case runs both passed this test. The repeat passed the finance test and all 26 other cases without changing the build. An XML comparison using release0, release1, release2, repeat3, release4 and release5 found 206 unique test IDs and 206 unique case-sensitive names. The multiset matched discovery exactly, with no missing or extra tests.
+
+Earlier runs are excluded from the final count.
+
+- An exploratory six-way run of 186 existing cases returned 177 passed and 9 failed. Parallel workers initially shared the same port through a process-wide environment variable. Isolated child process environments fixed broker interference. The run also exposed a missing test Supervisor permission, an existing overview compatibility requirement and a changed request fingerprint response. These were corrected.
+- `dotnet test NPark.Tests/NPark.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~ExitV2|FullyQualifiedName~ExitConfigurationTests" --logger "console;verbosity=normal" --logger "trx;LogFileName=new.trx" --results-directory "$dir"` returned 1, with 12 passes and 1 concurrent capture failure. Moving the vehicle lock before the receipt range lookup addressed the Lpr.Busy race. Later versions also discover the ticket lock key before serializable ticket reads. The two full intermediate runs returned 0 with 201 and 203 distinct cases respectively.
+- `dotnet build NPark.Tests/NPark.Tests.csproj --configuration Release --no-restore --output "$dir/candidate"` and `dotnet vstest "$dir/candidate/NPark.Tests.dll" --TestCaseFilter:"$selection" --Logger:"console;verbosity=normal" --Logger:"trx;LogFileName=$name.trx" --ResultsDirectory:"$dir"` returned 0. The extra selection combined FullyQualifiedName contains filters for ExitV2LprManual, ExitV2LprTimeout, ExitV2ActiveTickets and ExitV2Hub (4/4). The plus selection covered ExitV2Dashboard, ExitV2LprRequiresOne and ExitV2ActiveReads (3/3). These overlap the full suite.
+- Intermediate compiler diagnostics, including ambiguous IResult and nullable gate identity, were corrected. Temporary assembly locks from overlapping test builds were avoided with a separate output folder. No test or command retries were added to the product for these environment issues.
+
+### EF migration and SQL checks
+
+The following commands each returned 0 against the isolated design-time settings. The SQL command was executed twice and reapplied after normalizing the final newline. A subsequent metadata read showed one migration history row, primary key and three receipt indexes. No pending EF model changes. The rehearsal schema started at EntryPageIntegrity and no production deployment was attempted.
+
+```powershell
+dotnet ef migrations add ExitCaptureReceipts --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build
+dotnet ef migrations script 20261216150105_EntryPageIntegrity 20261216192346_ExitCaptureReceipts --idempotent --output docs/EXIT_CAPTURE_RECEIPTS.sql --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build
+dotnet ef database update 20261216150105_EntryPageIntegrity --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build
+sqlcmd -S '(localdb)\NParkExitV2' -d NParkExitV2Rehearsal -E -b -I -i docs/EXIT_CAPTURE_RECEIPTS.sql
+```
+
+The active V2 interceptor observed separate COUNT and page statements with an entry gate join, parking filter, NOT EXISTS for archive and acknowledged exit, ORDER BY StartDate DESC then Id, OFFSET/FETCH and correlated SUM over positive non-assessed sanctions. The search SQL used TRANSLATE. No application-wide list of acknowledged IDs, per-row pricing calls or per-row queries. Production query plans and scan cost under load remain unmeasured.
+
+### Coverage and limitations
+
+- Authorization and realtime tests exercised stale and replaced sessions, concurrent logout, role/permission scope, JWT rejection, real hub negotiation, a WebSocket query token, attempted client group joining, dashboard delivery, cross-gate filtering, reconnection and revocation. The LPR stream isolation test sends through the real hub context using the production audience resolver. The capture fixture uses a test notifier.
+- SQL and HTTP tests covered payment snapshots, mixed settlement through archive, same-ticket sanctions, replay, review items, previous days, repeated terminal operations, scoped paging, assessments, subscriber identity, ambiguous plates, an independently paid overnight renewal, a forced receipt constraint failure and a cross-gate race between LPR, manual and QR paths.
+- MQTTnet simulator tests used actual loopback broker traffic. They covered binary commands, ACK gates, replay, restart, no-cashier authorization, successful archive and the existing timeout and recovery regressions. Mapping rejection for Entry, Exit, Manual and LockCardButton was exercised at the SQL dispatch transition. Some failure and status tests inject states in the database. Simulator results do not prove relay movement.
+- No deployed camera credentials, real firmware, physical gate, broker ACL/TLS environment, multi-host SignalR backplane, IIS recycling, Angular acceptance, sustained load or production-sized financial reconciliation was tested. Verify sender rotation, failover and all site-specific combinations of delayed ACK, occupancy changes and concurrent settlement in controlled staging. The automated suite does not exhaust every permutation of the acceptance matrix.
+
 ## Entry page backend verification
 
 16 December 2026 · branch `fix/entry-page-backend-improvements` · implementation `f17f076` · base `3b671da`.
