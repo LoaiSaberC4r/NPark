@@ -30,6 +30,8 @@ namespace NPark.Infrastructure.Configuration
             builder.Property(t => t.ExceedPrice).IsRequired().HasDefaultValue(0);
             builder.Property(t => t.IsCollected).IsRequired().HasDefaultValue(true).ValueGeneratedNever();
             builder.HasIndex(x => x.UniqueGuidPart).IsUnique();
+            builder.HasIndex(x => new { x.BasePaymentGateId, x.BasePaymentConfirmedAtUtc })
+                .HasFilter("[BasePaymentGateId] IS NOT NULL AND [Price] > 0");
 
             builder.HasOne(x => x.ParkingGate)
                 .WithMany()

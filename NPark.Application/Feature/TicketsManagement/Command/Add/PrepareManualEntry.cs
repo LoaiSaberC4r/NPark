@@ -18,6 +18,8 @@ internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparation
 {
     public async Task<Result<Guid>> Handle(PrepareManualEntry request, CancellationToken ct)
     {
+        if (!await preparation.LockVehicleAsync(request.VehicleNumber, ct))
+            return Result<Guid>.Fail(EntryRequestReader.Error("EntryResourceReserved"));
         if (await db.FirstOrDefaultWithSpecAsync(new Matching<PendingEntryRequest>(x => x.ClientRequestId == request.ClientRequestId), ct)
             is { } replay)
             return EntryRequestReader.IsReplay(replay, request.Actor, request.Fingerprint) ? Result<Guid>.Ok(replay.Id) :
@@ -45,6 +47,8 @@ internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparation
             if (eligibility.IsFailure)
                 return Result<Guid>.Fail(eligibility.Errors);
             subscriber = eligibility.Value;
+            if (string.IsNullOrWhiteSpace(request.VehicleNumber) && !await preparation.LockVehicleAsync(subscriber.VehicleNumber, ct))
+                return Result<Guid>.Fail(EntryRequestReader.Error("EntryResourceReserved"));
         }
         else if (configuration.PriceType == PriceType.Enter)
         {

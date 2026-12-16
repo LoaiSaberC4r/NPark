@@ -43,6 +43,8 @@ namespace NPark.Application.Abstraction.Security
         public const string UserName = "userName";
         public const string Email = "email";
         public const string PhoneNumber = "phoneNumber";
+        public const string SessionId = "sessionId";
+        public const string OccupancyId = "occupancyId";
         public const string GateId = "gateId";
         public const string Permission = "permission";
     }

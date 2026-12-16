@@ -52,6 +52,11 @@ namespace NPark.Api.Controllers
         }
 
         [Permission("GenerateTicket")]
+        [HttpGet("EntryRequests/by-client-request/{clientRequestId:guid}")]
+        public async Task<IActionResult> GetEntryRequestByClient(Guid clientRequestId, CancellationToken ct) =>
+            (await sender.Send(new GetEntryRequestByClientId(clientRequestId), ct)).ToIActionResult(ct);
+
+        [Permission("GenerateTicket")]
         [HttpGet("EntryRequests/{entryRequestId:guid}")]
         public async Task<IActionResult> GetEntryRequestStatus(Guid entryRequestId, CancellationToken cancellationToken) =>
             (await sender.Send(new GetEntryRequest(entryRequestId), cancellationToken)).ToIActionResult();

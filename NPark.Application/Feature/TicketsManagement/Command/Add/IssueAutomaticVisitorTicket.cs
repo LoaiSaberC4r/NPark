@@ -75,6 +75,8 @@ internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, EntryPr
                 capture = latest;
         }
 
+        if (!await preparation.LockVehicleAsync(capture?.VehicleNumber, ct))
+            return Finish(ParkingEventProcessingStatus.Failed, "EntryResourceReserved");
         var ticketId = await preparation.ReserveTicketIdentityAsync(ct);
         var entry = new PendingEntryRequest(ticketId, gate.Id, userId, mapping.Value.Controller, PriceType.Exit, 0m,
             null, clock.ToBusinessTime(hardware.ReceivedAtUtc), now, null, null,

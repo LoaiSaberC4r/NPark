@@ -43,6 +43,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
         finally { await db.Database.CloseConnectionAsync(); }
 
         Assert.Single(await db.Database.GetAppliedMigrationsAsync(), id => id == current);
+        Assert.Equal(current, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        await db.Database.MigrateAsync(); // Bring later, independent migrations back before using the current model.
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Empty(await db.Set<PricingSchemeCategory>().ToListAsync());

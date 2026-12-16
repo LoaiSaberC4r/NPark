@@ -10,6 +10,8 @@ namespace NPark.Domain.Entities
 
         public bool? IsOccupied { get; private set; }
         public Guid? OccupiedBy { get; private set; }
+        public Guid? OccupancyId { get; private set; }
+        public Guid? OccupancySessionId { get; private set; }
         public DateTime? OccupiedTime { get; private set; }
 
         public string? PcIp { get; private set; } = string.Empty;
@@ -96,14 +98,32 @@ namespace NPark.Domain.Entities
             ParkingSystemConfigurationId = parkingSystemConfigurationId;
         }
 
-        public void SetIsOccupied(
-            bool isOccupied,
-            Guid? occupiedBy = null,
-            DateTime? occupiedTime = null)
+        public void Occupy(Guid userId, Guid sessionId, DateTime utc)
         {
-            IsOccupied = isOccupied;
-            OccupiedBy = occupiedBy;
-            OccupiedTime = occupiedTime;
+            if (userId == Guid.Empty || sessionId == Guid.Empty || IsOccupied == true && OccupiedBy != userId)
+                throw new InvalidOperationException("Invalid gate occupancy.");
+
+            // Re-login can replace the session grant without resetting the shift start.
+            if (IsOccupied != true)
+                OccupiedTime = utc;
+            if (OccupancySessionId != sessionId || OccupancyId == null)
+                OccupancyId = Guid.NewGuid();
+            OccupancySessionId = sessionId;
+            IsOccupied = true;
+            OccupiedBy = userId;
+        }
+
+        public bool Release(Guid userId, Guid occupancyId)
+        {
+            if (IsOccupied != true || OccupiedBy != userId || OccupancyId != occupancyId)
+                return false;
+
+            IsOccupied = false;
+            OccupiedBy = null;
+            OccupiedTime = null;
+            OccupancyId = null;
+            OccupancySessionId = null;
+            return true;
         }
 
         public void UpdatePrinters(

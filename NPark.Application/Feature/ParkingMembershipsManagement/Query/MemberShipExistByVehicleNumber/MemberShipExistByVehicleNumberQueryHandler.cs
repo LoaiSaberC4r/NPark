@@ -1,31 +1,34 @@
 ﻿using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using Microsoft.AspNetCore.Http;
+using NPark.Application.Abstraction.Security;
 using NPark.Domain.Entities;
 
-namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShipExistByVehicleNumber
+namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShipExistByVehicleNumber;
+
+internal sealed class MemberShipExistByVehicleNumberQueryHandler(
+    IGenericRepository<ParkingMemberships> repository, IHttpContextAccessor http)
+    : IQueryHandler<MemberShipExistByVehicleNumberQuery, MemberShipExistByVehicleNumberQueryResponse>
 {
-    internal sealed class MemberShipExistByVehicleNumberQueryHandler
-        : IQueryHandler<MemberShipExistByVehicleNumberQuery, MemberShipExistByVehicleNumberQueryResponse>
+    public async Task<Result<MemberShipExistByVehicleNumberQueryResponse>> Handle(
+        MemberShipExistByVehicleNumberQuery request, CancellationToken ct)
     {
-        private readonly IGenericRepository<ParkingMemberships> _repository;
-
-        public MemberShipExistByVehicleNumberQueryHandler(IGenericRepository<ParkingMemberships> repository)
-        {
-            _repository = repository ?? throw new ArgumentNullException(nameof(repository));
-        }
-
-        public async Task<Result<MemberShipExistByVehicleNumberQueryResponse>> Handle(MemberShipExistByVehicleNumberQuery request, CancellationToken cancellationToken)
-        {
-            var spec = new MemberShipExistByVehicleNumberSpec(request.VehicleNumber);
-
-            var exists = await _repository.AnyWithSpecAsync(spec, cancellationToken);
-            var response = new MemberShipExistByVehicleNumberQueryResponse
+        var spec = new MemberShipExistByVehicleNumberSpec(request.VehicleNumber);
+        var principal = http.HttpContext?.User;
+        // Preserve the existing boolean for callers without ticket generation privileges.
+        if (principal?.Identity?.IsAuthenticated != true ||
+            !principal.GetPermissions().Contains("GenerateTicket", StringComparer.OrdinalIgnoreCase))
+            return Result<MemberShipExistByVehicleNumberQueryResponse>.Ok(new()
             {
-                IsExist = exists
-            };
+                IsExist = await repository.AnyWithSpecAsync(spec, ct)
+            });
 
-            return Result<MemberShipExistByVehicleNumberQueryResponse>.Ok(response);
-        }
+        var matches = await repository.ListWithSpecAsync<SubscriberSummary>(spec, ct);
+        return Result<MemberShipExistByVehicleNumberQueryResponse>.Ok(new()
+        {
+            IsExist = matches.Count != 0,
+            Summary = matches.Count == 1 ? matches[0] : null
+        });
     }
 }

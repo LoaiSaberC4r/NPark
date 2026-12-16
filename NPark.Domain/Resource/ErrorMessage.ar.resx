@@ -794,4 +794,8 @@
   <data name="PricingScheme.SelectionView.Invalid" xml:space="preserve"><value>اختر flat أو tree لعرض خطط التسعير.</value></data>
   <data name="PricingScheme.CategoryFilter.Conflict" xml:space="preserve"><value>اختر التصفية حسب الفئة أو عرض الخطط المستقلة فقط.</value></data>
   <data name="PricingScheme.Operation.Unexpected" xml:space="preserve"><value>تعذر إتمام عملية التسعير.</value></data>
+  <data name="ParkingWorkflow_VehicleAlreadyInsideParking" xml:space="preserve"><value>توجد بالفعل تذكرة نشطة لهذه المركبة داخل الموقف.</value></data>
+  <data name="ParkingWorkflow_EntryPaidRequestPending" xml:space="preserve"><value>استرجع طلب الدخول المدفوع قبل محاولة الدخول مجدداً.</value></data>
+  <data name="ParkingWorkflow_UserAlreadyOccupiesAnotherGate" xml:space="preserve"><value>سجل الخروج من البوابة الحالية قبل اختيار بوابة أخرى.</value></data>
+  <data name="ParkingWorkflow_GateConcurrencyConflict" xml:space="preserve"><value>تغيرت حالة إشغال البوابة. حدّث البيانات وحاول مرة أخرى.</value></data>
 </root>

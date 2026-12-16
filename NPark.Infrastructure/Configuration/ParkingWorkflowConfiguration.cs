@@ -64,6 +64,9 @@ internal sealed class PendingEntryRequestConfiguration : IEntityTypeConfiguratio
         builder.HasIndex(x => x.HardwareEventId).IsUnique();
         builder.HasIndex(x => new { x.GateId, x.PaymentConfirmedAtUtc });
         builder.HasIndex(x => new { x.UserId, x.PaymentConfirmedAtUtc });
+        // Keep normalized legacy plate checks off the full issued-request history.
+        builder.HasIndex(x => x.Status).HasFilter("[Status] <> 4 AND [ResourcesReserved] = 0 AND [BaseAmount] > 0")
+            .IncludeProperties(x => new { x.VehicleNumber, x.PaymentConfirmedAtUtc, x.GateId, x.UserId });
         builder.HasIndex(x => x.SubscriberId).IsUnique().HasFilter("[ResourcesReserved] = 1 AND [SubscriberId] IS NOT NULL");
         builder.HasIndex(x => x.SubscriberNationalId).IsUnique()
             .HasFilter("[ResourcesReserved] = 1 AND [SubscriberNationalId] IS NOT NULL AND [SubscriberNationalId] <> N''");

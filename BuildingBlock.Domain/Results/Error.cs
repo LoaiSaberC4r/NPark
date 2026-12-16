@@ -21,6 +21,9 @@
         string? CorrelationId = null,
         TimeSpan? RetryAfter = null)
     {
+        // Only explicitly public metadata is serialized by the ProblemDetails mappers.
+        public IReadOnlyDictionary<string, object?>? PublicExtensions { get; init; }
+
         public static Error Validation(string code, string message, string? details = null, string? source = null)
             => new(code, message, ErrorType.Validation, details, source);
 

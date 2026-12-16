@@ -10,12 +10,23 @@ using NPark.Domain.Enums;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.Add;
 
+public sealed record GetEntryRequestByClientId(Guid ClientRequestId) : IQuery<AddTicketCommandResponse>;
 public sealed record GetEntryRequest(Guid EntryRequestId) : IQuery<AddTicketCommandResponse>;
 public sealed record RetryEntryRequest(Guid EntryRequestId, Guid AttemptRequestId) : ICommand<AddTicketCommandResponse>;
 
 internal sealed class EntryRequestActionsHandler(EntryRequestReader entries, IUnitOfWork db, ISender sender)
-    : IQueryHandler<GetEntryRequest, AddTicketCommandResponse>, ICommandHandler<RetryEntryRequest, AddTicketCommandResponse>
+    : IQueryHandler<GetEntryRequestByClientId, AddTicketCommandResponse>,
+      IQueryHandler<GetEntryRequest, AddTicketCommandResponse>, ICommandHandler<RetryEntryRequest, AddTicketCommandResponse>
 {
+    public Task<Result<AddTicketCommandResponse>> Handle(GetEntryRequestByClientId request, CancellationToken ct)
+    {
+        if (entries.Actor() is not { } actor) return Task.FromResult(InvalidActor());
+        if (request.ClientRequestId == Guid.Empty)
+            return Task.FromResult(Result<AddTicketCommandResponse>.Fail(
+                EntryRequestReader.Error("EntryClientRequestIdRequired", ErrorType.Validation)));
+        return entries.ReadAsync(request.ClientRequestId, actor, ct, byClientId: true);
+    }
+
     public Task<Result<AddTicketCommandResponse>> Handle(GetEntryRequest request, CancellationToken ct) =>
         entries.Actor() is { } actor ? entries.ReadAsync(request.EntryRequestId, actor, ct) : Task.FromResult(InvalidActor());
 
@@ -55,6 +66,9 @@ internal sealed class StartFreshEntryAttemptHandler(IUnitOfWork db, EntryPrepara
             return Result.Ok();
         if (entry.Status != EntryRequestStatus.AttemptFailed)
             return Result.Fail(EntryRequestReader.Error("EntryAttemptInProgress"));
+
+        if (!await preparation.LockVehicleAsync(entry.VehicleNumber, ct))
+            return Result.Fail(EntryRequestReader.Error("EntryResourceReserved"));
 
         var mapping = await AuthorizeGateOperationHandler.ResolveGateAsync(db, entry.GateId, (ushort)entry.ControllerId, ct);
         if (mapping is not { Gate.GateType: GateType.Entrance })

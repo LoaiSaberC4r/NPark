@@ -792,4 +792,8 @@
   <data name="PricingScheme.SelectionView.Invalid" xml:space="preserve"><value>Select flat or tree as the pricing view.</value></data>
   <data name="PricingScheme.CategoryFilter.Conflict" xml:space="preserve"><value>Use either a category filter or standalone schemes only.</value></data>
   <data name="PricingScheme.Operation.Unexpected" xml:space="preserve"><value>The pricing operation could not be completed.</value></data>
+  <data name="ParkingWorkflow_VehicleAlreadyInsideParking" xml:space="preserve"><value>This vehicle already has an active parking ticket.</value></data>
+  <data name="ParkingWorkflow_EntryPaidRequestPending" xml:space="preserve"><value>Recover the existing paid entry request before starting another entry.</value></data>
+  <data name="ParkingWorkflow_UserAlreadyOccupiesAnotherGate" xml:space="preserve"><value>Log out of the current gate before selecting a different gate.</value></data>
+  <data name="ParkingWorkflow_GateConcurrencyConflict" xml:space="preserve"><value>Gate occupancy changed. Refresh the gate and try again.</value></data>
 </root>

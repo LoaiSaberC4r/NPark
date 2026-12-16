@@ -15,6 +15,34 @@ internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAcc
 {
     internal static readonly Error Denied = Error.Security("Finance.Forbidden", "Financial access denied.");
 
+    // This authorization is deliberately separate from settlement and general finance access.
+    public async Task<(Guid User, Guid Gate, bool Supervisor)?> EntranceBalanceAsync(Guid? requestedGate, CancellationToken ct)
+    {
+        var principal = http.HttpContext?.User;
+        if (principal?.Identity?.IsAuthenticated != true ||
+            !Guid.TryParse(principal.FindFirst(JwtClaimTypesCustom.UserId)?.Value, out var user) ||
+            !Guid.TryParse(principal.FindFirst(JwtClaimTypesCustom.GateId)?.Value, out var gate) ||
+            requestedGate.HasValue && requestedGate != gate)
+            return null;
+
+        var supervisor = principal.IsInRole("Supervisor");
+        var role = supervisor ? SystemRoles.SupervisorRoleId : SystemRoles.EntranceCashierRoleId;
+        var permission = supervisor ? "CollectTickets" : "GetTickets";
+        var hasGrant = Guid.TryParse(principal.FindFirst(JwtClaimTypesCustom.OccupancyId)?.Value, out var grant);
+        if (!principal.GetPermissions().Contains(permission, StringComparer.OrdinalIgnoreCase) ||
+            !supervisor && (!principal.IsInRole("EntranceCashier") || !hasGrant || grant == Guid.Empty))
+            return null;
+
+        var db = provider.Context;
+        if (!await db.Set<User>().AsNoTracking().AnyAsync(u => u.Id == user && u.RoleId == role &&
+                u.Role.GetPermissions.Any(p => p.Permission.NameEn == permission), ct) ||
+            !await db.Set<ParkingGate>().AsNoTracking().AnyAsync(g => g.Id == gate && g.GateType == GateType.Entrance &&
+                (supervisor || g.IsOccupied == true && g.OccupiedBy == user && g.OccupancyId == grant &&
+                    (!g.IsAssigned || g.AssignedTo == null || g.AssignedTo == user)), ct))
+            return null;
+        return (user, gate, supervisor);
+    }
+
     // A missing gate can mean a membership office. A malformed or deleted gate never does.
     public async Task<FinanceActor?> ReadAsync(CancellationToken ct, bool settlement = false)
     {
