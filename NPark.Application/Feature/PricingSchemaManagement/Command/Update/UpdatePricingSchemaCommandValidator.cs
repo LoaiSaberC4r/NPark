@@ -8,6 +8,9 @@ public sealed class UpdatePricingSchemaCommandValidator : AbstractValidator<Upda
     public UpdatePricingSchemaCommandValidator()
     {
         RuleFor(x => x.Id).NotEmpty().WithMessage(ErrorMessage.PricingSchemeId);
+        RuleFor(x => x.CategoryId).NotEqual(Guid.Empty)
+            .WithErrorCode("PricingScheme.CategoryId.Invalid")
+            .WithMessage(PricingSchemeRules.Message("PricingScheme.CategoryId.Invalid"));
         RuleFor(x => x.Name)
             .Cascade(CascadeMode.Stop)
             .NotEmpty().WithMessage(ErrorMessage.IsRequired)

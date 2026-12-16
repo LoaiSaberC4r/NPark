@@ -5,6 +5,8 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetAll
     public sealed record GetAllPricingSchemaQueryResponse
     {
         public PricingSchemeType PricingSchemeType { get; set; }
+        public Guid? CategoryId { get; set; }
+        public string? CategoryName { get; set; }
         public Guid Id { get; set; }
         public string Name { get; set; } = string.Empty;
         public DurationType DurationType { get; set; }

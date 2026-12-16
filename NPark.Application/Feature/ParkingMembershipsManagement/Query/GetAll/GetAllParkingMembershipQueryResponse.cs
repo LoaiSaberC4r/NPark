@@ -10,6 +10,9 @@
         public string VehicleNumber { get; set; } = string.Empty;
         public string CardNumber { get; set; } = string.Empty;
         public Guid PricingSchemeId { get; set; }
+        public string PricingSchemeName { get; set; } = null!;
+        public Guid? PricingCategoryId { get; set; }
+        public string? PricingCategoryName { get; set; }
         public TimeSpan? StartTime { get; set; }
         public TimeSpan? EndTime { get; set; }
         public DateTime CreatedAt { get; set; }

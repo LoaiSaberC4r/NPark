@@ -10,6 +10,8 @@ public class PricingScheme : Entity<Guid>
 
     public string Name { get; private set; } = string.Empty;
     public PricingSchemeType Type { get; private set; }
+    public Guid? CategoryId { get; private set; }
+    public PricingSchemeCategory? Category { get; private set; }
     public DurationType DurationType { get; private set; }
     public TimeSpan? StartTime { get; private set; }
     public TimeSpan? EndTime { get; private set; }
@@ -28,6 +30,22 @@ public class PricingScheme : Entity<Guid>
     private static readonly Func<PricingScheme, bool> IsEligibleForExit = EligibleForExit.Compile();
 
     private PricingScheme() { }
+
+    public void AssignCategory(PricingSchemeCategory category)
+    {
+        ArgumentNullException.ThrowIfNull(category);
+        if (category.Type != Type)
+            throw new InvalidOperationException("Pricing scheme and category types must match.");
+
+        CategoryId = category.Id;
+        Category = category;
+    }
+
+    public void RemoveCategory()
+    {
+        CategoryId = null;
+        Category = null;
+    }
 
     public static PricingScheme CreateEntrance(string name, decimal salary)
     {

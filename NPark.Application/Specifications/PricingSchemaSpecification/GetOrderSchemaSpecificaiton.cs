@@ -12,6 +12,8 @@ namespace NPark.Application.Specifications.PricingSchemaSpecification
             AddOrderBy(x => x.Count);
             Select(x => new GetOrderSchemaQueryResponse
             {
+                CategoryId = x.PricingScheme.CategoryId,
+                CategoryName = x.PricingScheme.Category == null ? null : x.PricingScheme.Category.Name,
                 PricingSchemeType = x.PricingScheme.Type,
                 Id = x.PricingSchemaId,
                 Name = x.PricingScheme.Name,

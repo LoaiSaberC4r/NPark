@@ -466,7 +466,8 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         public static async Task<Fixture> StartAsync(TimeProvider? time = null, bool seedCatalog = true,
             bool includeObsoleteSettings = false, int? brokerPort = null, bool enableMqttNetworkServices = false,
             int recoveryIntervalSeconds = 1, IMqttPublisher? publisher = null, bool failNotifications = false,
-            Dictionary<string, string?>? entranceSettings = null)
+            Dictionary<string, string?>? entranceSettings = null,
+            Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor? sqlProbe = null)
         {
             var port = brokerPort ?? (int.TryParse(Environment.GetEnvironmentVariable("NPARK_TEST_MQTT_PORT"), out var configuredPort)
                 ? configuredPort : 1);
@@ -521,6 +522,8 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
                 hostBuilder.Services.AddHttpContextAccessor();
                 NPark.Application.Bootstrap.Bootstrap.AddApplicationBootstrap(hostBuilder.Services);
                 NPark.Infrastructure.Bootstrap.Bootstrap.InfrastructureInjection(hostBuilder.Services, hostBuilder.Configuration);
+                if (sqlProbe is not null)
+                    hostBuilder.Services.AddDbContext<NParkDBContext>(options => options.AddInterceptors(sqlProbe));
                 hostBuilder.Services.AddSingleton(testTime);
                 hostBuilder.Services.AddSingleton<IRealtimeNotifier>(notifications);
                 hostBuilder.Services.AddSingleton<IMqttCaptureSignalRNotifier>(notifications);

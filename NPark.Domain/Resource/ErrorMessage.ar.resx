@@ -782,4 +782,16 @@
   <data name="ParkingWorkflow_EntrySubscriberIdentityMismatch" xml:space="preserve"><value>بطاقة المشترك والمركبة لا تطابقان الاشتراك المؤهل نفسه.</value></data>
   <data name="ParkingWorkflow_EntryInvalidImage" xml:space="preserve"><value>أرفق صورة صالحة لكل مرفق وصورة ماسح ضوئي.</value></data>
   <data name="ParkingWorkflow_VisitorCardAlreadyInUse" xml:space="preserve"><value>هذه البطاقة مرتبطة بتذكرة نشطة بالفعل.</value></data>
+  <data name="PricingCategory.NotFound" xml:space="preserve"><value>لم يتم العثور على فئة التسعير.</value></data>
+  <data name="PricingCategory.Name.AlreadyExists" xml:space="preserve"><value>توجد فئة بهذا الاسم لنوع التسعير المحدد.</value></data>
+  <data name="PricingCategory.Name.Invalid" xml:space="preserve"><value>أدخل اسم فئة من حرف واحد إلى 100 حرف.</value></data>
+  <data name="PricingCategory.Type.Invalid" xml:space="preserve"><value>اختر نوع تسعير صالحًا.</value></data>
+  <data name="PricingCategory.Type.Immutable" xml:space="preserve"><value>لا يمكن تغيير نوع فئة التسعير.</value></data>
+  <data name="PricingCategory.Delete.HasChildren" xml:space="preserve"><value>انقل جميع خطط التسعير من هذه الفئة أو أزل ارتباطها بها قبل حذف الفئة.</value></data>
+  <data name="PricingCategory.TypeMismatch" xml:space="preserve"><value>يجب أن يتطابق نوع خطة التسعير مع نوع الفئة.</value></data>
+  <data name="PricingScheme.Name.AlreadyExistsInCategory" xml:space="preserve"><value>توجد خطة تسعير بهذا الاسم في هذه الفئة.</value></data>
+  <data name="PricingScheme.CategoryId.Invalid" xml:space="preserve"><value>لا يمكن أن يكون معرّف فئة التسعير فارغًا.</value></data>
+  <data name="PricingScheme.SelectionView.Invalid" xml:space="preserve"><value>اختر flat أو tree لعرض خطط التسعير.</value></data>
+  <data name="PricingScheme.CategoryFilter.Conflict" xml:space="preserve"><value>اختر التصفية حسب الفئة أو عرض الخطط المستقلة فقط.</value></data>
+  <data name="PricingScheme.Operation.Unexpected" xml:space="preserve"><value>تعذر إتمام عملية التسعير.</value></data>
 </root>

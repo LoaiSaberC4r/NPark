@@ -1,5 +1,75 @@
 # Angular integration
 
+## NPARK-HPR-001 · Angular handover
+
+Reviewed [NParkAngular at 6a288db](https://github.com/NileTronixRepositories/NParkAngular/tree/6a288db24652bf045dc60b474350200aee567e77/src/app) read-only. No Angular changes were made. The [route matrix and JSON examples](API_CONTRACT_CHANGES.md#route-matrix) describe the backend contract. Existing callers may keep requesting arrays by omitting `view`. New callers should request `view=tree` explicitly and keep separate return types. The old parsers expect arrays and may discard a tree.
+
+### TypeScript contracts
+
+```ts
+type Id = string
+type PricingType = 1 | 2 | 3
+type Duration = 1 | 2 | 3
+type Category = { id: Id, name: string, pricingSchemeType: PricingType, childrenCount: number }
+type CreateCategory = Pick<Category, 'name' | 'pricingSchemeType'>
+type RenameCategory = Pick<Category, 'id' | 'name'>
+type CategoryEdit = { categoryId?: Id | null }
+type Classification = { categoryId: Id | null, categoryName: string | null }
+type Leaf<T extends PricingType> = { id: Id, name: string, pricingSchemeType: T }
+type Entrance = Leaf<1> & { salary: number }
+type Plan = Leaf<2> & { price: number, durationType: Duration, durationValue: number }
+type Exit = Leaf<3> & { price: number, durationType: 2, totalHours: number, isRepeated: true }
+type PricingTree<T extends Leaf<PricingType>> = {
+  pricingSchemeType: T['pricingSchemeType']
+  categories: Array<{ id: Id, name: string, children: T[] }>
+  standaloneSchemes: T[]
+}
+type CreateEntrance = Pick<Entrance, 'name' | 'salary'> & CategoryEdit
+type EntranceCreated = Entrance & Classification & { isEnterPriceSchema: true }
+type PricingRow = Leaf<PricingType> & Classification & {
+  price: number, isEnterPriceSchema: boolean, isRepeated: boolean,
+  durationType: Duration, totalDays: number | null, totalHours: number | null,
+  startTime: string | null, endTime: string | null
+}
+type OrderRow = Exit & Classification & { count: number }
+type OrderRequest = { orderSchema: Array<{ pricingSchemaId: Id, count: number }> }
+type CurrentPlan = {
+  pricingSchemeId: Id, pricingSchemeName: string,
+  pricingCategoryId: Id | null, pricingCategoryName: string | null
+}
+type PricingFilters = { pricingSchemeType?: PricingType, categoryId?: Id, standaloneOnly?: boolean }
+
+function indexLeaves<T extends Leaf<PricingType>>(tree: PricingTree<T>) {
+  const leaves = [...tree.standaloneSchemes, ...tree.categories.flatMap(c => c.children)]
+  const byId = new Map<Id, T>()
+  for (const leaf of leaves) {
+    if (!leaf.id || leaf.pricingSchemeType !== tree.pricingSchemeType || byId.has(leaf.id))
+      throw new Error('Invalid pricing selection')
+    byId.set(leaf.id, leaf)
+  }
+  return { leaves, byId }
+}
+```
+
+Build the map once per successful load. Render `standaloneSchemes` directly and each category as an expand button with `aria-expanded`. Toggle local state keyed by category ID. Every expansion uses the existing `children` array. Only leaves emit selection events. Use IDs for tracking and reconciliation because two groups may both contain “Monthly”. Display the group alongside ambiguous names.
+
+While loading, disable new confirmations. Distinguish an empty map from a failed request. Show a retry action for failures and a no-available-plans message for an empty map. On refresh, clear a missing selection. Reconfirm changed terms before any new purchase. Keep a previously submitted request snapshot for recovery. On 401 renew authentication, on 403 hide the denied action, on 404 refresh stale data, on 409 reread current state, and on 422 show localized `errors[]` details. Never automatically replay a financial request with different terms.
+
+### Management
+
+- In `pricing-scheme.models.ts` keep the existing enum and type normalization. Extend `subscription-type.models.ts` with category DTOs, `Classification` on rows/Entrance results and `CategoryEdit` on each existing write DTO.
+- In `subscription-type.ts` add `/api/PricingSchemeCategory` operations for GET GetAll with optional numeric type, POST Add, PUT Update and DELETE Delete with `Id`. They require Read, Create, Update and Delete respectively. List includes empty categories. Disable type editing and explain a nonempty delete conflict. Refresh counts after a move. In `Altaeriffa-component.ts` offer only same-type categories plus a standalone choice.
+- Keep paged `/api/PricingSchema/GetAll`. Reset to page 1 when changing filters. Send either `categoryId` or `standaloneOnly=true`. Extend the explicit row and creation normalizers to retain both metadata fields. Forward category edits through every payload builder, including the Entrance and Exit branches and Subscription cleanup. Omit untouched keys. Use `...(edit.categoryId === undefined ? {} : { categoryId: edit.categoryId })` so explicit null clears an assignment. Use `salary` for Entrance creation and `price` for updates.
+- Existing `registration-model.ts` and `membership-finance.models.ts` can keep the financial DTOs. Extend current membership rows with `CurrentPlan`. Do not copy it into historical receipts or transaction models.
+
+### Operational workflows
+
+1. **Cashier.** Add a typed call in `registrationservice.ts` for `GET /api/PricingSchema/enter-price-schema-for-selection?view=tree`. In `ticket-component.ts` retain `selectedPricingSchemaId` and resolve the selected leaf through `byId`. In `issue-ticket-block-component.ts` and `issue-ticket-block-component.html` render grouped controls and show `salary`. Pass only the leaf ID and confirmed base price through the existing `tickets-services.ts` multipart `PricingSchemaId` and `ExpectedBasePrice` fields to `POST /api/Ticket/AddTicketV2`. Preserve the locked payload and `ClientRequestId` on retries, payment confirmation, hardware ACK and pending-entry recovery. Subscriber/LPR and exit-priced entry still omit visitor price fields. No administrative category call is needed.
+2. **Registration.** Load `GET /api/PricingSchema/GetWithoudPagination?view=tree` once through `registrationservice.ts`. Validate every plan as before, including finite price and positive duration. Bind `registration-component.ts` and its template to leaf IDs. The form key `pricingSchemaId` resolves to `pricingSchemeId` in `POST /api/ParkingMemberships/Add`. Preserve `membership-purchase.ts` and send the confirmed `requestId`, `expectedAmount`, `expectedDurationType`, `expectedDurationValue` and `paymentConfirmed`. One calendar year has value 1. Profile-only edits keep their existing behavior.
+3. **Renewal.** Give `membership-renew-modal.component.ts` the same plan tree and local index. Preselect the current `pricingSchemeId` when still available. Keep the price, duration and expiration checks and send the purchase fields plus the current unzoned Cairo `expectedEndDate` to `POST /api/ParkingMemberships/{id}/Renew`. Keep the original request ID and exact payload for an uncertain result. Start a new request only for a newly confirmed operation.
+4. **Exit setup.** In `visitor-services.ts` request `GET /api/PricingSchema/GetRepeated?view=tree` and preserve eligibility checks. In `visitor-component.ts` use the tree for adding leaves. Load the saved sequence independently via flat `GET /api/PricingSchema/GetOrder` and preserve nullable category labels in the normalizer. Save one `OrderRequest` to `POST /api/PricingSchema/AddOrder` with distinct positive counts. Keep all positions across categories and refresh after conflicts. A category is never an order item.
+5. **Current display.** Use `pricingCategoryName` and `pricingSchemeName` in the registration list, `overview.model.ts`, `overview-services.ts` and `overview-component.ts` / `overview-component.html`. Null category means standalone. The active, inactive and expiring lists reflect current classification. Show original snapshot names in history, receipts and settlement screens. See the [report authorization finding](API_CONTRACT_CHANGES.md#route-matrix).
+
 ## Parking payments and settlement V2
 
 Use the [complete Finance V2 handover](FINANCE_V2_HANDOVER.md) for the new routes, roles, request and response types, money and date formats, recovery state machine and required UI tests. The current Angular release can continue posting separate daily and sanction requests. Preserve its independently confirmed amounts and IDs. Switch to the explicit-selection parking flow per screen when ready. Keep membership settlement separate. Activate the strict customer amount routes only after the client can retain and resend the confirmed quote.

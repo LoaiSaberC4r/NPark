@@ -58,7 +58,9 @@ public sealed class PricingSchemeMigrationTests
             await ExecuteMigrationScriptAsync(db, script);
             await ExecuteMigrationScriptAsync(db, script);
             Assert.Equal(Migration, (await db.Database.GetAppliedMigrationsAsync()).Last());
-            var schemes = await db.Set<PricingScheme>().AsNoTracking().ToDictionaryAsync(x => x.Id);
+            // This historical schema predates CategoryId.
+            var schemes = await db.Set<PricingScheme>().AsNoTracking()
+                .Select(x => new { x.Id, x.Type, x.Salary }).ToDictionaryAsync(x => x.Id);
             Assert.Equal(3, schemes.Count);
             Assert.Equal((PricingSchemeType.Entrance, 20.50m), (schemes[entrance].Type, schemes[entrance].Salary));
             Assert.Equal((PricingSchemeType.Subscription, 500m), (schemes[subscription].Type, schemes[subscription].Salary));
@@ -160,7 +162,7 @@ public sealed class PricingSchemeMigrationTests
                     INSERT #NParkApprovedPricingSubscriptions VALUES ({unused});
                     """);
                 await ExecuteMigrationScriptAsync(db, script);
-                var plan = await db.Set<PricingScheme>().SingleAsync();
+                var plan = await db.Set<PricingScheme>().Select(x => new { x.Id, x.Type, x.Salary }).SingleAsync();
                 Assert.Equal((unused, PricingSchemeType.Subscription, 80m), (plan.Id, plan.Type, plan.Salary));
             }
             finally

@@ -1,5 +1,110 @@
 # File inventory
 
+## NPARK-HPR-001 · Pricing hierarchy
+
+71 files relative to `85be2532281f9148829280e1d9b92d0bd3e46579`. Paths are relative to the repository root.
+
+### NPark.Domain
+
+| File | Purpose |
+|---|---|
+| [`NPark.Domain/Entities/PricingScheme.cs`](../NPark.Domain/Entities/PricingScheme.cs) | Assign and detach matching categories without altering tariff factories or calculations. |
+| [`NPark.Domain/Entities/PricingSchemeCategory.cs`](../NPark.Domain/Entities/PricingSchemeCategory.cs) | Define a single-level audited category, validate its name and type, and allow renames. |
+| [`NPark.Domain/Resource/ErrorMessage.ar.resx`](../NPark.Domain/Resource/ErrorMessage.ar.resx) | Provide Arabic translations of the hierarchy errors. |
+| [`NPark.Domain/Resource/ErrorMessage.resx`](../NPark.Domain/Resource/ErrorMessage.resx) | Add localized English hierarchy errors. |
+
+### NPark.Application
+
+| File | Purpose |
+|---|---|
+| [`NPark.Application/Feature/ParkingMembershipsManagement/Query/GetActiveMembership/GetActiveMembershipQueryResponse.cs`](../NPark.Application/Feature/ParkingMembershipsManagement/Query/GetActiveMembership/GetActiveMembershipQueryResponse.cs) | Expose current plan and category fields in the active report. |
+| [`NPark.Application/Feature/ParkingMembershipsManagement/Query/GetAll/GetAllParkingMembershipQueryResponse.cs`](../NPark.Application/Feature/ParkingMembershipsManagement/Query/GetAll/GetAllParkingMembershipQueryResponse.cs) | Expose current plan and category fields in the membership list. |
+| [`NPark.Application/Feature/ParkingMembershipsManagement/Query/GetInactiveMembership/GetInactiveMembershipQueryResponse.cs`](../NPark.Application/Feature/ParkingMembershipsManagement/Query/GetInactiveMembership/GetInactiveMembershipQueryResponse.cs) | Expose current plan and category fields in the inactive report. |
+| [`NPark.Application/Feature/ParkingMembershipsManagement/Query/GetMembershipExpireNextSevenDays/GetMembershipExpireNextSevenDaysQueryResponse.cs`](../NPark.Application/Feature/ParkingMembershipsManagement/Query/GetMembershipExpireNextSevenDays/GetMembershipExpireNextSevenDaysQueryResponse.cs) | Expose current plan and category fields in the expiring report. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/Add/AddPricingSchemaCommand.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/Add/AddPricingSchemaCommand.cs) | Carry optional assignment through a transactional Subscription or Exit create. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/Add/AddPricingSchemaCommandHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/Add/AddPricingSchemaCommandHandler.cs) | Resolve the type, categorize the new leaf and flush in the unit of work. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/Add/AddPricingSchemaCommandValidation.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/Add/AddPricingSchemaCommandValidation.cs) | Reject empty IDs and defer scope-sensitive uniqueness to the transactional handler. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/CreateEnterPriceSchemaCommand.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/CreateEnterPriceSchemaCommand.cs) | Carry category ID into the transaction and return current category ID and name. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/CreateEnterPriceSchemaCommandHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/CreateEnterPriceSchemaCommandHandler.cs) | Apply scoped uniqueness, persist the Entrance leaf and return its parent metadata. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/CreateEnterPriceSchemaCommandValidator.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/CreateEnterPriceSchemaCommandValidator.cs) | Validate a supplied UUID and the trimmed name length. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/EnterPriceSchemaByNameSpec.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/CreateEnterPriceSchema/EnterPriceSchemaByNameSpec.cs) | Limit the legacy name predicate to other standalone Entrance tariffs. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/Update/UpdatePricingSchemaCommand.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/Update/UpdatePricingSchemaCommand.cs) | Track category field presence independently of its nullable value. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/Update/UpdatePricingSchemaCommandHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/Update/UpdatePricingSchemaCommandHandler.cs) | Apply the effective category and financial edits in one transaction. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Command/Update/UpdatePricingSchemaCommandValidator.cs`](../NPark.Application/Feature/PricingSchemaManagement/Command/Update/UpdatePricingSchemaCommandValidator.cs) | Reject the empty UUID while allowing omission and explicit null. |
+| [`NPark.Application/Feature/PricingSchemaManagement/PricingSchemeRules.cs`](../NPark.Application/Feature/PricingSchemaManagement/PricingSchemeRules.cs) | Resolve a same-type parent, enforce effective name scope and preserve standalone edits. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetAll/GetAllPricingSchemaQuery.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetAll/GetAllPricingSchemaQuery.cs) | Accept optional category and standalone filters. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetAll/GetAllPricingSchemaQueryHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetAll/GetAllPricingSchemaQueryHandler.cs) | Reject contradictory filters and empty category IDs. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetAll/GetAllPricingSchemaQueryResponse.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetAll/GetAllPricingSchemaQueryResponse.cs) | Expose current category ID and name on each pricing row. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetEnterPriceSchemasForSelection/GetEnterPriceSchemasForSelectionQuery.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetEnterPriceSchemasForSelection/GetEnterPriceSchemasForSelectionQuery.cs) | Request typed Entrance projection rows for flat or grouped selection. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetEnterPriceSchemasForSelection/GetEnterPriceSchemasForSelectionQueryHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetEnterPriceSchemasForSelection/GetEnterPriceSchemasForSelectionQueryHandler.cs) | Run one cancellable selection projection for Entrance leaves. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetEnterPriceSchemasForSelection/GetEnterPriceSchemasForSelectionSpec.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetEnterPriceSchemasForSelection/GetEnterPriceSchemasForSelectionSpec.cs) | Order Entrance leaves and project parent fields for tree mode using the existing eligibility predicate. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetOrderSchema/GetOrderSchemaQueryResponse.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetOrderSchema/GetOrderSchemaQueryResponse.cs) | Add nullable category fields to the existing flat tier DTO. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetPricingSchema/GetPricingSchemaQuery.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetPricingSchema/GetPricingSchemaQuery.cs) | Request typed Subscription projection rows for flat or grouped selection. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetPricingSchema/GetPricingSchemaQueryHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetPricingSchema/GetPricingSchemaQueryHandler.cs) | Run one cancellable selection projection for Subscription leaves. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetRepeatedPricingSchema/GetRepeatedPricingSchemaQuery.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetRepeatedPricingSchema/GetRepeatedPricingSchemaQuery.cs) | Request typed Exit projection rows for flat or grouped selection. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/GetRepeatedPricingSchema/GetRepeatedPricingSchemaQueryHandler.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/GetRepeatedPricingSchema/GetRepeatedPricingSchemaQueryHandler.cs) | Run one cancellable selection projection for Exit leaves. |
+| [`NPark.Application/Feature/PricingSchemaManagement/Query/PricingSelection.cs`](../NPark.Application/Feature/PricingSchemaManagement/Query/PricingSelection.cs) | Partition projected rows into typed, nonempty groups and standalone leaves in memory. |
+| [`NPark.Application/Feature/PricingSchemeCategoryManagement/Command/Add/AddPricingCategoryCommand.cs`](../NPark.Application/Feature/PricingSchemeCategoryManagement/Command/Add/AddPricingCategoryCommand.cs) | Validate and create an empty typed category in a serializable transaction. |
+| [`NPark.Application/Feature/PricingSchemeCategoryManagement/Command/Delete/DeletePricingCategoryCommand.cs`](../NPark.Application/Feature/PricingSchemeCategoryManagement/Command/Delete/DeletePricingCategoryCommand.cs) | Check references and delete only an empty category inside the transaction. |
+| [`NPark.Application/Feature/PricingSchemeCategoryManagement/Command/Update/UpdatePricingCategoryCommand.cs`](../NPark.Application/Feature/PricingSchemeCategoryManagement/Command/Update/UpdatePricingCategoryCommand.cs) | Validate rename, exclude the current ID and guard type immutability. |
+| [`NPark.Application/Feature/PricingSchemeCategoryManagement/Query/GetAll/GetPricingCategoriesQuery.cs`](../NPark.Application/Feature/PricingSchemeCategoryManagement/Query/GetAll/GetPricingCategoriesQuery.cs) | Validate the optional filter and project ordered parents and child counts. |
+| [`NPark.Application/Feature/PricingSchemeCategoryManagement/Shared/PricingCategoryRules.cs`](../NPark.Application/Feature/PricingSchemeCategoryManagement/Shared/PricingCategoryRules.cs) | Share the management DTO, localized validation, duplicate checks and named SQL constraint mapping. |
+| [`NPark.Application/Specifications/ParkingMembershipSpecification/GetActiveMembershipSpecification.cs`](../NPark.Application/Specifications/ParkingMembershipSpecification/GetActiveMembershipSpecification.cs) | Project the current plan and category without changing filters for the active report. |
+| [`NPark.Application/Specifications/ParkingMembershipSpecification/GetInactiveMembershipSpecification.cs`](../NPark.Application/Specifications/ParkingMembershipSpecification/GetInactiveMembershipSpecification.cs) | Project the current plan and category without changing filters for the inactive report. |
+| [`NPark.Application/Specifications/ParkingMembershipSpecification/GetMembershipExpireNextSevenDaysSpecification.cs`](../NPark.Application/Specifications/ParkingMembershipSpecification/GetMembershipExpireNextSevenDaysSpecification.cs) | Project the current plan and category without changing filters for the expiring report. |
+| [`NPark.Application/Specifications/ParkingMembershipSpecification/GetParkingMembershipWithPriceSchemaSpec.cs`](../NPark.Application/Specifications/ParkingMembershipSpecification/GetParkingMembershipWithPriceSchemaSpec.cs) | Project the current plan and category without changing filters for the membership list. |
+| [`NPark.Application/Specifications/PricingSchemaSpecification/GetAllPricingSchemaSpecification.cs`](../NPark.Application/Specifications/PricingSchemaSpecification/GetAllPricingSchemaSpecification.cs) | Filter before pagination and project nullable classification. |
+| [`NPark.Application/Specifications/PricingSchemaSpecification/GetOrderSchemaSpecificaiton.cs`](../NPark.Application/Specifications/PricingSchemaSpecification/GetOrderSchemaSpecificaiton.cs) | Project category metadata alongside the saved global position. |
+| [`NPark.Application/Specifications/PricingSchemaSpecification/GetPricingSchemaQuerySpecification.cs`](../NPark.Application/Specifications/PricingSchemaSpecification/GetPricingSchemaQuerySpecification.cs) | Order Subscription leaves and project parent fields for tree mode using the existing eligibility predicate. |
+| [`NPark.Application/Specifications/PricingSchemaSpecification/GetRepeatedPricingSchemaSpecification.cs`](../NPark.Application/Specifications/PricingSchemaSpecification/GetRepeatedPricingSchemaSpecification.cs) | Order Exit leaves and project parent fields for tree mode using the existing eligibility predicate. |
+
+### NPark.Api
+
+| File | Purpose |
+|---|---|
+| [`NPark.Api/Attribute/PricingSelectionAttribute.cs`](../NPark.Api/Attribute/PricingSelectionAttribute.cs) | Describe both selection response shapes and view choices in OpenAPI. |
+| [`NPark.Api/Contracts/EnterPriceSchemas/CreateEnterPriceSchemaRequest.cs`](../NPark.Api/Contracts/EnterPriceSchemas/CreateEnterPriceSchemaRequest.cs) | Bind the optional Entrance category ID. |
+| [`NPark.Api/Controllers/ParkingMembershipsController.cs`](../NPark.Api/Controllers/ParkingMembershipsController.cs) | Protect current membership lists and reports against exception text in unexpected failures. |
+| [`NPark.Api/Controllers/PricingResultMapping.cs`](../NPark.Api/Controllers/PricingResultMapping.cs) | Preserve shared status, codes and retry semantics while replacing internal exception text with a localized message. |
+| [`NPark.Api/Controllers/PricingSchemaController.cs`](../NPark.Api/Controllers/PricingSchemaController.cs) | Forward Entrance category selection and map the optional view to a typed array or tree. |
+| [`NPark.Api/Controllers/PricingSchemeCategoryController.cs`](../NPark.Api/Controllers/PricingSchemeCategoryController.cs) | Expose four permission-checked category operations with Result mapping. |
+| [`NPark.Api/Program.cs`](../NPark.Api/Program.cs) | Register the pricing-specific Swagger operation filter. |
+
+### NPark.Infrastructure
+
+| File | Purpose |
+|---|---|
+| [`NPark.Infrastructure/Configuration/PricingSchemeCategoryConfiguration.cs`](../NPark.Infrastructure/Configuration/PricingSchemeCategoryConfiguration.cs) | Map the parent table, valid types and type-scoped name index. |
+| [`NPark.Infrastructure/Configuration/PricingSchemeConfiguration.cs`](../NPark.Infrastructure/Configuration/PricingSchemeConfiguration.cs) | Enforce the composite FK, restrictive deletion and filtered leaf uniqueness. |
+| [`NPark.Infrastructure/Migrations/20261216111533_AddPricingSchemeHierarchy.Designer.cs`](../NPark.Infrastructure/Migrations/20261216111533_AddPricingSchemeHierarchy.Designer.cs) | Capture the migration target model for EF. |
+| [`NPark.Infrastructure/Migrations/20261216111533_AddPricingSchemeHierarchy.cs`](../NPark.Infrastructure/Migrations/20261216111533_AddPricingSchemeHierarchy.cs) | Add the nullable relationship and parent storage with an explicit Down path. |
+| [`NPark.Infrastructure/Migrations/NParkDBContextModelSnapshot.cs`](../NPark.Infrastructure/Migrations/NParkDBContextModelSnapshot.cs) | Track the resulting model for subsequent migrations. |
+
+### NPark.Tests
+
+| File | Purpose |
+|---|---|
+| [`NPark.Tests/MembershipMigrationTests.cs`](../NPark.Tests/MembershipMigrationTests.cs) | Seed through the historical schema and retain finance assertions before checking the latest model. |
+| [`NPark.Tests/ParkingWorkflowIntegrationTests.cs`](../NPark.Tests/ParkingWorkflowIntegrationTests.cs) | Allow an optional SQL interceptor in the test host to count selection reads. |
+| [`NPark.Tests/PricingHierarchyConcurrencyTests.cs`](../NPark.Tests/PricingHierarchyConcurrencyTests.cs) | Exercise direct SQL guards and competing writes, moves and deletes. |
+| [`NPark.Tests/PricingHierarchyDomainTests.cs`](../NPark.Tests/PricingHierarchyDomainTests.cs) | Exercise all three types, domain invariants, Arabic lookup and JSON field presence. |
+| [`NPark.Tests/PricingHierarchyFinancialTests.cs`](../NPark.Tests/PricingHierarchyFinancialTests.cs) | Check actual tickets, subscriber entry, membership validity, reports, replay and unchanged exit quotes. |
+| [`NPark.Tests/PricingHierarchyHttpTests.cs`](../NPark.Tests/PricingHierarchyHttpTests.cs) | Test authorization, CRUD, filters, scoped naming, JSON contracts, Swagger, one-query selection and safe error responses under simulated read failures. |
+| [`NPark.Tests/PricingHierarchyMigrationTests.cs`](../NPark.Tests/PricingHierarchyMigrationTests.cs) | Verify a populated upgrade, repeated deployment, data preservation and disposable rollback. |
+| [`NPark.Tests/PricingSchemeMigrationTests.cs`](../NPark.Tests/PricingSchemeMigrationTests.cs) | Read only the columns available at the historical pricing milestone. |
+
+### docs
+
+| File | Purpose |
+|---|---|
+| [`docs/API_CONTRACT_CHANGES.md`](../docs/API_CONTRACT_CHANGES.md) | Document routes, status codes, permissions, examples and naming semantics. |
+| [`docs/CHANGED_FILES.md`](../docs/CHANGED_FILES.md) | Inventory the implementation and explain each file. |
+| [`docs/DATABASE_MIGRATION.md`](../docs/DATABASE_MIGRATION.md) | Describe preflight, backup, schema changes, deployment and rollback limits. |
+| [`docs/FRONTEND_INTEGRATION.md`](../docs/FRONTEND_INTEGRATION.md) | Map verified Angular consumers to typed trees and confirmation-safe integration. |
+| [`docs/PRICING_SCHEME_HIERARCHY.md`](../docs/PRICING_SCHEME_HIERARCHY.md) | Summarize implementation, decisions, risks and release evidence. |
+| [`docs/PRICING_SCHEME_HIERARCHY.sql`](../docs/PRICING_SCHEME_HIERARCHY.sql) | Supply the idempotent SQL Server delta from the finance baseline. |
+| [`docs/TEST_RESULTS.md`](../docs/TEST_RESULTS.md) | Record commands, test coverage, environment and observed verification results. |
+
 ## NPARK-LPR-001 vehicle numbers
 
 | File or entry point | Change and reason |

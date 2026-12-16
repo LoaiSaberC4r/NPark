@@ -1,4 +1,7 @@
+using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
+using NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterPriceSchema;
+using NPark.Application.Feature.PricingSchemeCategoryManagement.Shared;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
@@ -37,6 +40,45 @@ internal static class PricingSchemeRules
 
         return validFields ? null : Error.Validation(
             "PricingScheme.Fields.Invalid", Message("PricingScheme.Fields.Invalid"));
+    }
+
+    internal static async Task<Error?> ApplyCategoryAsync(IUnitOfWork db, PricingScheme scheme,
+        Guid? categoryId, string name, bool creating, CancellationToken ct)
+    {
+        var schemes = db.Repository<PricingScheme>();
+        name = name.Trim();
+
+        if (categoryId is { } id)
+        {
+            var category = await db.Repository<PricingSchemeCategory>().GetByIdAsync(id, ct);
+            if (category is null)
+                return PricingCategoryRules.NotFound();
+            if (category.Type != scheme.Type)
+                return Error.Validation("PricingCategory.TypeMismatch", Message("PricingCategory.TypeMismatch"));
+            if (await schemes.IsExistAsync(x => x.CategoryId == id && x.Id != scheme.Id && x.Name == name, ct))
+                return PricingCategoryRules.DuplicateLeaf();
+
+            scheme.AssignCategory(category);
+            return null;
+        }
+
+        // Legacy standalone edits have no duplicate check. Only creation and detachment enter this scope.
+        if (!creating && scheme.CategoryId is null)
+            return null;
+
+        if (scheme.Type == PricingSchemeType.Entrance)
+        {
+            if (await schemes.AnyWithSpecAsync(new EnterPriceSchemaByNameSpec(name, scheme.Id), ct))
+                return Error.Conflict("EnterPriceSchema.Name.AlreadyExists", ErrorMessage.EnterPriceSchema_Name_AlreadyExists);
+        }
+        else if (await schemes.IsExistAsync(x => x.CategoryId == null && x.Id != scheme.Id && x.Name == name, ct))
+        {
+            // Retain the original FluentValidation response for general standalone creation.
+            return Error.Validation("Validation.AsyncPredicateValidator", ErrorMessage.PricingSchemaNameExist);
+        }
+
+        scheme.RemoveCategory();
+        return null;
     }
 
     internal static Error SubscriptionRequired() =>

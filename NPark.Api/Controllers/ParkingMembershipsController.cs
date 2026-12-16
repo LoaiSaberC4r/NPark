@@ -78,7 +78,7 @@ namespace NPark.Api.Controllers
         public async Task<IActionResult> GetAll([FromQuery] GetAllParkingMembershipQuery query, CancellationToken cancellationToken)
         {
             var result = await sender.Send(query, cancellationToken);
-            return result.ToIActionResult();
+            return result.ToPricingActionResult(cancellationToken);
         }
 
         [HttpGet(nameof(GetCardSummary))]
@@ -92,21 +92,21 @@ namespace NPark.Api.Controllers
         public async Task<IActionResult> GetActiveMembership([FromQuery] GetActiveMembershipQuery query, CancellationToken cancellationToken)
         {
             var result = await sender.Send(query, cancellationToken);
-            return result.ToIActionResult();
+            return result.ToPricingActionResult(cancellationToken);
         }
 
         [HttpGet(nameof(GetInactiveMembership))]
         public async Task<IActionResult> GetInactiveMembership([FromQuery] GetInactiveMembershipQuery query, CancellationToken cancellationToken)
         {
             var result = await sender.Send(query, cancellationToken);
-            return result.ToIActionResult();
+            return result.ToPricingActionResult(cancellationToken);
         }
 
         [HttpGet(nameof(GetMembershipExpireNextSevenDays))]
         public async Task<IActionResult> GetMembershipExpireNextSevenDays([FromQuery] GetMembershipExpireNextSevenDaysQuery query, CancellationToken cancellationToken)
         {
             var result = await sender.Send(query, cancellationToken);
-            return result.ToIActionResult();
+            return result.ToPricingActionResult(cancellationToken);
         }
 
         [Permission("Update")]

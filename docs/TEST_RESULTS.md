@@ -1,5 +1,53 @@
 # Verification
 
+## NPARK-HPR-001 · 16 December 2026
+
+**Release passed all 180 discovered cases.** There were 180 distinct TRX test IDs, 180 distinct names using ordinal comparison, 180 passes, no failures and no skipped tests. The multiset of discovered names matched the six final TRX files exactly. Focused runs below overlap this total.
+
+The verified base was `85be2532281f9148829280e1d9b92d0bd3e46579`. Windows host, .NET SDK 11.0.101 targeting .NET 8, test runtime 8.0.34, EF CLI 9.0.10 and SQL Server 2025 LocalDB 17.0.4025.3. A fresh instance `NParkHPR001` supplied disposable databases. Test processes used scoped `NPARK_TEST_SQL` and `NPARK_TEST_MQTT_PORT`. Independent loopback Mosquitto ports 39861–39866 each passed a publish probe. No production database, external broker or physical gate was used.
+
+### Commands and results
+
+| Command from repository root | Outcome |
+|---|---|
+| `dotnet restore NPark.sln` | Succeeded. Existing package advisories and Serilog.Expressions fallback warnings remain |
+| `dotnet build NPark.sln --configuration Release --no-restore` | Succeeded, 51 warnings and 0 errors on the initial full build, 21 warnings and 0 errors on the final incremental build. Existing compiler, analyzer and NuGet diagnostics include MailKit, MimeKit and ImageSharp advisories. No package upgrades |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --list-tests` | 180 discovered |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~Pricing"` | 31/31 passed, group 0 below |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~MembershipLifecycleTests\|FullyQualifiedName~MembershipFinance\|FullyQualifiedName~ParkingWorkflowIntegrationTests.Membership\|FullyQualifiedName~Acknowledged\|FullyQualifiedName~GateOperation\|FullyQualifiedName~Finance\|FullyQualifiedName~Settlement"` | 34/34 passed during implementation. Full run includes all methods in the partial workflow class, including those without these substrings |
+| `dotnet build NPark.Tests/NPark.Tests.csproj -c Release --no-restore -o "$d/check"` and `dotnet test "$d/check/NPark.Tests.dll" --filter "FullyQualifiedName~PricingHierarchy"` | All 13 new cases passed. Earlier focused run including pricing and membership migration tests passed 12/12 |
+| `dotnet ef migrations add AddPricingSchemeHierarchy --project NPark.Infrastructure --startup-project NPark.Api --configuration Release` | Created migration, designer and snapshot |
+| `dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build` | Exit 0, no model changes |
+| [Idempotent script command](DATABASE_MIGRATION.md#preflight-and-deployment) | Exit 0. Regenerated SQL matched the saved script after trimming trailing whitespace |
+| `dotnet ef database update 20261214200240_ParkingFinancialSettlementV2 --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build` | Applied prerequisites to a new isolated rehearsal database via `NPARK_EF_CONNECTION` |
+| `sqlcmd -S '(localdb)\NParkHPR001' -E -C -b -I -d NParkHPR001_Rehearsal -i docs/PRICING_SCHEME_HIERARCHY.sql` | Two successful executions, one history row, zero parents, trusted NO ACTION FK, expected indexes. Another execution after trimming the final blank line also succeeded |
+| `tsc --noEmit --strict --target ES2022 --lib ES2022 --skipLibCheck` on the extracted handover example | TypeScript 5.9.3 passed. All 21 new API JSON blocks parsed |
+| `git diff --check` and `git diff --no-index --check` for new files | Clean after trimming the generated SQL terminal blank line |
+
+### Full suite partition
+
+Each process ran `dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "$filter" --logger "trx;LogFileName=final$group.trx" --logger "console;verbosity=normal" --results-directory "$d"`. Results were written under the local temporary directory `npark-hpr-001`. The split follows the repository pattern of separating MQTT listeners for independent runs. An earlier complete 180-case run passed in five groups. The final run separated database startup into group 5 after adding the exception-message safeguard. No test was disabled or retried to replace a failure.
+
+| Group | Selection | MQTT port | Passed | Failed | Skipped |
+|---|---|---|---:|---:|---:|
+| 0 | All fully qualified names containing Pricing | 39861 | 31 | 0 | 0 |
+| 1 | Workflow remainder 0 | 39863 | 14 | 0 | 0 |
+| 2 | Workflow remainder 1, LegacyMigrationTests, MembershipLifecycleTests and GateProtocolTests | 39864 | 50 | 0 | 0 |
+| 3 | Workflow remainder 2, MembershipMigrationTests and VehicleNumberNormalizerTests | 39865 | 46 | 0 | 0 |
+| 4 | Workflow remainder 3, ParkingEventProtocolTests and ParkingFinanceTests | 39866 | 28 | 0 | 0 |
+| 5 | DatabaseStartupTests | 39862 | 11 | 0 | 0 |
+| **Total** | **All Release tests** | | **180** | **0** | **0** |
+
+To reconstruct groups 1–4, remove Pricing matches from `ParkingWorkflowIntegrationTests` in discovery order. Assign the remaining methods by zero-based index modulo four. Combine `FullyQualifiedName=NPark.Tests.ParkingWorkflowIntegrationTests.<method>` and `FullyQualifiedName~NPark.Tests.<class>.` clauses with the VSTest OR operator. The repository organizes pricing, membership, ACK, finance and gate integration cases as partials of this workflow class. A file name filter alone would miss several of them.
+
+### Coverage and limits
+
+- Five domain cases cover each pricing type, rename, trimming, invalid data, immutability, removal, mismatch, monetary and duration invariants, Arabic resource lookup and omitted/null JSON behavior.
+- Real HTTP tests exercise admin and cashier permissions, anonymous rejection, listing and counts, filtered pages, standalone rules, rollback after rejected moves, all three view contracts and invalid views. Swagger generation exposed array and tree alternatives. A command interceptor also simulated private failures on tree, category list and current membership reads to test redaction. An EF command interceptor observed one pricing read per populated tree with three nonempty parents, one empty parent and two standalone leaves per type.
+- SQL Server rejected cross-type writes, deletion of referenced categories, invalid category type and duplicate names. Concurrent requests covered duplicate inserts, conflicting parent and leaf renames and deletion racing with insert and reassignment. The tests check final database state. They do not force every SQL Server scheduling order or every exception number.
+- Seeded migration coverage used actual membership payments, history, ticket row version, plan references, validity, prices and order position. It executed the idempotent delta twice, verified standalone rows, populated a category, rolled back only the disposable schema, and reapplied. Existing pricing migrations still assert their original columns. The legacy membership seeder excludes the new mapping before the column exists.
+- Financial tests include acknowledged visitor entry, stale quote rejection, zero subscriber base price, invalid parent IDs, unchanged global exit quotes and order, registration replay, renewal and all three current reports. Existing pending recovery, hardware simulation, settlement and startup regressions ran. Production performance, live hardware, a deployed Angular UI and production rollback were outside this verification.
+
 ## Final finance hardening · 15 December 2026
 
 Reviewed `02a628949a515c6fba4b9fa27bb047500f66d94b` on `codex/financial-management-v2` for [PR #12](https://github.com/LoaiSaberC4r/NPark/pull/12). Only this local checkout was changed. Tests used a new isolated LocalDB instance, per-test databases and separate loopback Mosquitto processes on 39142–39146. Each listener passed a publish check. No production SQL, shared MQTT broker or physical controller was used.
