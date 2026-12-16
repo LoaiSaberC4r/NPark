@@ -8,6 +8,8 @@ namespace NPark.Infrastructure.Services;
 
 internal sealed class EntryLock(NParkDBContext db) : IEntryLock
 {
+    public Task<bool> MappingAsync(CancellationToken ct) => AcquireAsync("controller-mapping", ct);
+
     public async Task<bool> OccupancyAsync(Guid userId, Guid gateId, CancellationToken ct) =>
         await AcquireAsync($"cashier:{userId:N}", ct) && await AcquireAsync($"gate:{gateId:N}", ct);
 

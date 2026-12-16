@@ -1,16 +1,12 @@
 using System.Data;
-using System.Security.Claims;
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
-using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
-using NPark.Application.Abstraction.Security;
 using NPark.Application.Feature.Finance;
 using NPark.Application.Services;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
-using NPark.Domain.FileNames;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.ColletByCachier;
 
@@ -22,16 +18,6 @@ internal static class BasePaymentChecks
 {
     internal static readonly Error Unverified = Error.Conflict("BasePayment.Unverified",
         "The original payment cannot be verified. Reconcile before taking any further payment.");
-
-    internal static async Task<bool> IsCashierAsync(IUnitOfWork db, ClaimsPrincipal principal, Guid user,
-        ParkingGate gate, CancellationToken ct)
-    {
-        var entry = gate.GateType == GateType.Entrance;
-        var role = entry ? SystemRoles.EntranceCashierRoleId : SystemRoles.ExitCashierRoleId;
-        return gate.GateType is GateType.Entrance or GateType.Exit &&
-            principal.IsInRole(entry ? "EntranceCashier" : "ExitCashier") &&
-            await db.AnyWithSpecAsync(new Matching<User>(x => x.Id == user && x.RoleId == role), ct);
-    }
 
     internal static Task<bool> InScopeAsync(IUnitOfWork db, ParkingGate gate, Guid entryGate, CancellationToken ct) =>
         db.AnyWithSpecAsync(new Matching<ParkingGate>(x => x.Id == entryGate &&
@@ -62,17 +48,10 @@ internal static class BasePaymentChecks
 }
 
 internal sealed class VerifyBasePaymentHandler(IDbContextProvider provider, IUnitOfWork unit,
-    IHttpContextAccessor http, ITokenReader tokens) : IQueryHandler<VerifyBasePayment, BasePaymentReceipt>
+    OperationalGateAccess access) : IQueryHandler<VerifyBasePayment, BasePaymentReceipt>
 {
     public async Task<Result<BasePaymentReceipt>> Handle(VerifyBasePayment request, CancellationToken ct)
     {
-        var principal = http.HttpContext?.User;
-        if (principal?.Identity?.IsAuthenticated != true ||
-            !principal.GetPermissions().Contains("GetTickets", StringComparer.OrdinalIgnoreCase) ||
-            principal.GetUserId(tokens) is not Guid user || principal.GetGateId(tokens) is not Guid gateId ||
-            !(principal.IsInRole("EntranceCashier") || principal.IsInRole("ExitCashier")))
-            return Fail(FinanceAccess.Denied);
-
         var id = request.TicketId;
         if (id == Guid.Empty || request.ExpectedBasePrice is not decimal expected || expected < 0 ||
             expected > 9999999999999999.99m || decimal.Round(expected, 2) != expected)
@@ -81,9 +60,10 @@ internal sealed class VerifyBasePaymentHandler(IDbContextProvider provider, IUni
         // One consistent view across the atomic insert/delete at archival. No command, receipt write or repricing.
         var db = provider.Context;
         await using var read = await unit.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var gate = await db.Set<ParkingGate>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == gateId, ct);
-        if (gate == null || !await BasePaymentChecks.IsCashierAsync(unit, principal, user, gate, ct))
+        if (await access.CurrentAsync(GatePurpose.Verify, ct) is not { } actor)
             return Fail(FinanceAccess.Denied);
+        var (user, gate, _) = actor;
+        var gateId = gate.Id;
         var archived = db.Set<TicketArchive>().AsNoTracking().Where(x => x.Id == id).Select(x => new
         {
             Source = "Archive", x.GateId, x.PricingModeSnapshot, x.Price, x.BasePaymentStatus,

@@ -1,17 +1,11 @@
-﻿using Microsoft.AspNetCore.SignalR;
+﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.SignalR;
+using NPark.Api.RealTime;
 
-namespace NPark.Api.Hubs
+namespace NPark.Api.Hubs;
+
+[Authorize]
+public sealed class LprHub(NotificationAudience audience) : Hub
 {
-    public sealed class LprHub : Hub
-    {
-        public override async Task OnConnectedAsync()
-        {
-            await base.OnConnectedAsync();
-        }
-
-        public override async Task OnDisconnectedAsync(Exception? exception)
-        {
-            await base.OnDisconnectedAsync(exception);
-        }
-    }
+    public override Task OnConnectedAsync() => audience.ConnectAsync(Context, Groups, allowDashboard: false);
 }

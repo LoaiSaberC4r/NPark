@@ -16,6 +16,7 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
     public sealed class UpdateParkingConfigurationCommandHandler
         : ICommandHandler<UpdateParkingConfigurationCommand>
     {
+        private readonly NPark.Application.Services.IEntryLock _locks;
         private readonly IGenericRepository<ParkingSystemConfiguration> _parkingSystemConfigurationRepository;
         private readonly IGenericRepository<ParkingGate> _parkingGateRepository;
         private readonly IGenericRepository<Ticket> _ticketRepository;
@@ -25,6 +26,7 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
         private readonly IGenericRepository<ONVIFCameraSetting> _onvifCameraSettingRepository;
 
         public UpdateParkingConfigurationCommandHandler(
+            NPark.Application.Services.IEntryLock locks,
             IGenericRepository<ParkingSystemConfiguration> parkingSystemConfigurationRepository,
             IGenericRepository<ParkingGate> parkingGateRepository,
             IGenericRepository<Ticket> ticketRepository,
@@ -33,6 +35,7 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
             IGenericRepository<User> userRepository,
             IGenericRepository<ONVIFCameraSetting> onvifCameraSettingRepository)
         {
+            _locks = locks;
             _parkingSystemConfigurationRepository = parkingSystemConfigurationRepository
                 ?? throw new ArgumentNullException(nameof(parkingSystemConfigurationRepository));
 
@@ -63,6 +66,8 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
 
             try
             {
+                if (!await _locks.MappingAsync(cancellationToken))
+                    return Result.Fail(Error.Conflict("Gate.MappingBusy", "Gate dispatch in progress."));
                 var spec = new GetParkingSystemConfigurationForUpdateSpecification();
 
                 var configuration = await _parkingSystemConfigurationRepository

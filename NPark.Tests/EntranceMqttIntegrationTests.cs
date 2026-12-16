@@ -57,15 +57,18 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var commands = Channel.CreateUnbounded<MqttApplicationMessage>();
         await SubscribeToCommandsAsync(simulator, fixture.Port, commands.Writer);
         await fixture.Logs.WaitForAsync(log => log.Contains("Gate ACK subscription confirmed"));
-        using var cashier = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
-        using var forbidden = await cashier.PostAsJsonAsync("/api/Gate/open",
+        using var cashier = await fixture.DeviceAsync(seed.EntryGate);
+        using var human = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
+        using var forbidden = await human.PostAsJsonAsync("/api/Gate/open",
             new { controllerId = EntranceController.ToString(), operationType = "LockCardButton" });
         Assert.False(forbidden.IsSuccessStatusCode);
 
+        Guid otherGate = Guid.Empty;
         var visitor = await DetectWithDisplayAsync(EntranceCamera, "أبج 123");
         Assert.Equal("أ ب ج 123", visitor.VehicleNumber);
         await DetectAsync(cashier, EntranceCamera, "OLD 101");
-        await DetectAsync(cashier, ExitCamera, "SUB 101");
+        using var exitCamera = await fixture.DeviceAsync(seed.ExitGate);
+        await DetectAsync(exitCamera, ExitCamera, "SUB 101");
         Assert.Equal("S U B 101", (await DetectWithDisplayAsync(EntranceCamera, "S-UB101")).VehicleNumber);
         Assert.Equal(4, fixture.Notifications.Lpr.Count);
         Assert.False(commands.Reader.TryRead(out _));
@@ -109,7 +112,6 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await DetectAsync(cashier, EntranceCamera, "SUB101");
         Assert.False(commands.Reader.TryRead(out _));
 
-        Guid otherGate;
         await using (var db = fixture.OpenDb())
         {
             var original = (await db.Set<ParkingGate>().FindAsync(seed.EntryGate))!;
@@ -163,7 +165,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
 
         async Task<LprVehicleDetectedCommandResponse> DetectWithDisplayAsync(string camera, string vehicle)
         {
-            using var response = await cashier.PostAsJsonAsync("/api/lpr-signalr/vehicle-detected",
+            using var other = camera == secondCamera ? await fixture.DeviceAsync(otherGate) : null;
+            using var response = await (other ?? cashier).PostAsJsonAsync("/api/lpr-signalr/vehicle-detected",
                 new LprVehicleDetectedCommand { LprIp = camera, VehicleNumber = vehicle });
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             return (await response.Content.ReadFromJsonAsync<LprVehicleDetectedCommandResponse>())!;
@@ -215,14 +218,15 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var commands = Channel.CreateUnbounded<MqttApplicationMessage>();
         await SubscribeToCommandsAsync(simulator, fixture.Port, commands.Writer);
         await fixture.Logs.WaitForAsync(log => log.Contains("Gate ACK subscription confirmed"));
-        using var cashier = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
+        using var cashier = await fixture.DeviceAsync(seed.EntryGate);
         using var unknown = await cashier.PostAsJsonAsync(detectionPath,
             new LprVehicleDetectedCommand { LprIp = "192.0.2.30", VehicleNumber = "SUB 101" });
-        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
-        Assert.Contains("LPR_IP_NOT_FOUND", await unknown.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, unknown.StatusCode);
+        Assert.Contains("Lpr.Forbidden", await unknown.Content.ReadAsStringAsync());
 
         await DetectAsync(cashier, registeredCamera, "SUB 101");
-        await DetectAsync(cashier, ExitCamera, "SUB 101");
+        using var exitCamera = await fixture.DeviceAsync(seed.ExitGate);
+        await DetectAsync(exitCamera, ExitCamera, "SUB 101");
         Assert.Equal(new[] { seed.EntryGate, seed.ExitGate }, fixture.Notifications.Lpr.Select(x => x.GateId).ToArray());
         await using (var db = fixture.OpenDb())
         {
@@ -262,7 +266,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
 
         settings["SubscriberButtonLock:Enabled"] = "false";
         await fixture.RestartAsync();
-        using var disabledCashier = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
+        using var disabledCashier = await fixture.DeviceAsync(seed.EntryGate);
         await DetectAsync(disabledCashier, registeredCamera, "SUB 101");
         Assert.False(commands.Reader.TryRead(out _));
         Assert.Equal(5, fixture.Notifications.Lpr.Count);
@@ -299,7 +303,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var commands = Channel.CreateUnbounded<MqttApplicationMessage>();
         await SubscribeToCommandsAsync(simulator, fixture.Port, commands.Writer);
         await fixture.Logs.WaitForAsync(log => log.Contains("Gate ACK subscription confirmed"));
-        using var cashier = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
+        using var cashier = await fixture.DeviceAsync(seed.EntryGate);
 
         foreach (var failure in new[] { GateOperationStatus.Failed, GateOperationStatus.TimedOut })
         {
@@ -341,7 +345,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await ConfigureEntranceAsync(fixture, seed, systemUserId, PriceType.Exit);
         using var simulator = new MqttFactory().CreateMqttClient();
         var (commands, storageAcks) = await SubscribeToEntranceAsync(fixture, simulator);
-        using var cashier = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
+        using var cashier = await fixture.DeviceAsync(seed.EntryGate);
         await DetectAsync(cashier, EntranceCamera, "OLDER");
         time.Advance(TimeSpan.FromSeconds(1));
         await DetectAsync(cashier, EntranceCamera, "LATEST");
@@ -630,6 +634,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
     private static Dictionary<string, string?> EntranceSettings(Guid? systemUserId = null) => new()
     {
         ["GateOperation:EnableExitGateMqtt"] = "false",
+        ["LprExit:AutomationMode"] = "Frontend",
         ["SubscriberButtonLock:Enabled"] = "true",
         ["SubscriberButtonLock:SupportedControllerIds:0"] = EntranceController.ToString(),
         ["MqttParkingEvents:Enabled"] = systemUserId.HasValue.ToString(),

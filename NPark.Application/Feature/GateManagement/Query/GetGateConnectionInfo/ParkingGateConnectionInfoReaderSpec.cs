@@ -15,6 +15,7 @@ namespace NPark.Application.Feature.GateManagement.Query.GetGateConnectionInfo
                 LprIp = x.LprIp,
                 PcIp = x.PcIp,
                 GateId = x.Id,
+                GateType = x.GateType,
                 HasQrPrinterName = x.HasQrPrinterName,
                 HasReceiptPrinterName = x.HasReceiptPrinterName,
                 QrPrinterName = x.QrPrinterName,

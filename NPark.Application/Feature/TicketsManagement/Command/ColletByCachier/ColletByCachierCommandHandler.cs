@@ -1,8 +1,6 @@
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
-using Microsoft.AspNetCore.Http;
-using NPark.Application.Abstraction.Security;
 using NPark.Application.Feature.Finance;
 using NPark.Application.Services;
 using NPark.Domain.Entities;
@@ -11,23 +9,16 @@ using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.ColletByCachier;
 
-public sealed class ColletByCachierCommandHandler(IUnitOfWork db, IHttpContextAccessor http,
-    ITokenReader tokens, ParkingBusinessClock clock, ExitQuoteCalculator calculator, IParkingFinanceLock locks) : ICommandHandler<ColletByCachierCommand>
+public sealed class ColletByCachierCommandHandler(IUnitOfWork db, OperationalGateAccess access, ParkingBusinessClock clock, ExitQuoteCalculator calculator, IParkingFinanceLock locks) : ICommandHandler<ColletByCachierCommand>
 {
     public async Task<Result> Handle(ColletByCachierCommand request, CancellationToken ct)
     {
-        var principal = http.HttpContext?.User;
-        if (principal?.Identity?.IsAuthenticated != true || principal.GetGateId(tokens) is not Guid gateId ||
-            principal.GetUserId(tokens) is not Guid cashierId)
-            return Result.Fail(new Error("Token.Missing", ErrorMessage.TokenInfo_Missing, ErrorType.Security));
-
+        if (await access.CurrentAsync(GatePurpose.Payment, ct) is not { } actor)
+            return Result.Fail(FinanceAccess.Denied);
+        var (cashierId, gate, _) = actor;
+        var gateId = gate.Id;
         if (request.RequireExpectedAmount && request.ExpectedBasePrice == null)
             return Result.Fail(Error.Validation("BaseQuoteRequired", "Provide the confirmed base amount."));
-        var gate = await db.Repository<ParkingGate>().GetByIdAsync(gateId, ct);
-        if (gate is null)
-            return Result.Fail(new Error("Gate.NotFound", ErrorMessage.GateNotFound, ErrorType.NotFound));
-        if (!await BasePaymentChecks.IsCashierAsync(db, principal, cashierId, gate, ct))
-            return Result.Fail(FinanceAccess.Denied);
         await locks.TicketAsync(request.TicketId, ct);
         var ticket = await db.Repository<Ticket>().GetByIdAsync(request.TicketId, ct);
         if (ticket is null)

@@ -3,7 +3,7 @@ using NPark.Domain.Enums;
 
 namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command.Update
 {
-    public class UpdateParkingConfigurationCommand : ICommand
+    public class UpdateParkingConfigurationCommand : ITransactionalCommand
     {
         public int EntryGatesCount { get; set; }
         public int ExitGatesCount { get; set; }

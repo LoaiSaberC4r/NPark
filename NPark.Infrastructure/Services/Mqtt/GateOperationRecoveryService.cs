@@ -142,6 +142,15 @@ internal sealed class GateOperationRecoveryService(IServiceScopeFactory scopes, 
         if (!await TryLockDispatchAsync(db, id, ct) || !ackSubscription.Ready)
             return null;
 
+        // Shared across dispatchers, exclusive for configuration writes. The outer dispatch
+        // transaction owns this lock until publish settles, including the gap after the claim.
+        var acquired = await db.Database.SqlQueryRaw<int>("""
+            DECLARE @rc int;
+            EXEC @rc = sys.sp_getapplock @Resource='NPark:Entry:controller-mapping',
+                @LockMode='Shared', @LockOwner='Transaction', @LockTimeout=0;
+            SELECT @rc AS [Value];
+            """).ToListAsync(ct);
+        if (acquired.Single() < 0) return null;
         var claim = await AdvanceAsync(id, GateTransition.Dispatch, null, ct);
         if (claim?.Operation is not { } operation || claim.DispatchAttemptDeadlineUtc is not DateTime deadline)
             return claim;
@@ -272,10 +281,10 @@ internal sealed class GateOperationRecoveryService(IServiceScopeFactory scopes, 
         };
         logger.LogInformation("{Outcome}. OperationId={OperationId}, CommandId={CommandId}, ControllerId={ControllerId}, " +
             "TicketId={TicketId}, GateId={GateId}, OperationType={OperationType}, PreviousStatus={PreviousStatus}, " +
-            "NewStatus={NewStatus}, ReasonCode={ReasonCode}, ControllerReservationReleased={ControllerReservationReleased}, " +
+            "Source={Source}, CaptureId={CaptureId}, NewStatus={NewStatus}, ReasonCode={ReasonCode}, ControllerReservationReleased={ControllerReservationReleased}, " +
             "TicketReservationReleased={TicketReservationReleased}, AckStatusCode={AckStatusCode}",
             message, operation.OperationId, operation.CommandId, operation.ControllerId, operation.TicketId, operation.GateId,
-            operation.OperationType, change.PreviousStatus, operation.Status, operation.ReasonCode, change.ControllerReleased,
+            operation.OperationType, change.PreviousStatus, operation.Source, operation.CaptureId, operation.Status, operation.ReasonCode, change.ControllerReleased,
             change.TicketReleased, operation.AckStatusCode);
         await notifications.NotifyAsync(operation, change.Exit, change.Entry);
     }

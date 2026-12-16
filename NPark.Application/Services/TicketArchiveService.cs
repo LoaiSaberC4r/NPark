@@ -1,5 +1,6 @@
 using BuildingBlock.Application.Repositories;
 using NPark.Application.Feature.TicketsManagement.Command.ExitTicket;
+using NPark.Application.Feature.Finance;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -11,7 +12,7 @@ public interface ITicketArchiveService
     Task<TicketExitedNotification> CompleteAsync(GateOperation operation, CancellationToken ct);
 }
 
-public sealed class TicketArchiveService(IUnitOfWork db, ParkingBusinessClock clock) : ITicketArchiveService
+public sealed class TicketArchiveService(IUnitOfWork db, ParkingBusinessClock clock, IParkingFinanceLock locks) : ITicketArchiveService
 {
     public async Task<TicketExitedNotification> CompleteAsync(GateOperation operation, CancellationToken ct)
     {
@@ -28,6 +29,7 @@ public sealed class TicketArchiveService(IUnitOfWork db, ParkingBusinessClock cl
             _ => throw new InvalidOperationException("Archiving requires valid exit confirmation.")
         };
 
+        await locks.TicketAsync(ticketId, ct);
         var archive = await db.Repository<TicketArchive>().GetByIdAsync(ticketId, ct);
         var ticket = await db.FirstOrDefaultWithSpecAsync(new GetTicketForExitArchiveSpec(ticketId), ct);
         if (archive != null)
@@ -51,7 +53,8 @@ public sealed class TicketArchiveService(IUnitOfWork db, ParkingBusinessClock cl
         {
             TicketId = archive.Id,
             GateId = operation.GateId,
-            UserId = operation.UserId ?? archive.UserId,
+            UserId = operation.UserId,
+            Source = operation.Source,
             ExitDate = archive.EndDate,
             GateNumber = gate?.GateNumber.ToString() ?? string.Empty
         };

@@ -3,6 +3,8 @@ using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using LinqKit;
+using Microsoft.EntityFrameworkCore;
+using NPark.Application.Feature.Finance;
 using MediatR;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,12 +25,14 @@ public sealed record GateOperationResponse(
     bool RetryAllowed, bool RequiresReconciliation, string? ReasonCode, string Topic, string Payload)
 {
     public string? ReasonMessage => ReasonCode is null ? null : WorkflowMessages.Get(ReasonCode);
+    public string? Source { get; init; }
+    public Guid? CaptureId { get; init; }
     public bool IsAutomaticVisitorEntry { get; init; }
     public Guid? EntryRequestId { get; init; }
     public string CompletionMode { get; init; } = nameof(GateOperationCompletionMode.Hardware);
 }
 
-public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory scopes,
+public sealed class GateOperationService(IServiceScopeFactory scopes, IDbContextProvider provider,
     IOptions<GateOperationOptions> options, IOptions<SubscriberButtonLockOptions> lockOptions,
     ParkingBusinessClock clock, GateOperationNotifier notifications, ILogger<GateOperationService> logger)
 {
@@ -40,6 +44,10 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
             return Task.FromResult(Result<GateOperationResponse>.Fail(TicketExitEligibilityService.AsError("EntryNotAuthorized")));
         return AuthorizeCoreAsync(ticketId, gateId, controller, userId, type, ct, requestId);
     }
+
+    internal Task<Result<GateOperationResponse>> AuthorizeMqttExitAsync(Guid ticketId, Guid gateId,
+        ushort controller, CancellationToken ct) =>
+        AuthorizeCoreAsync(ticketId, gateId, controller, null, GateOperationType.Exit, ct, null, mqttExit: true);
 
     internal Task<Result<GateOperationResponse>> AuthorizeSubscriberLockAsync(LprCapture capture, ushort controller,
         CancellationToken ct) => AuthorizeCoreAsync(null, capture.GateId, controller, null, GateOperationType.LockCardButton,
@@ -78,7 +86,7 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
 
     private async Task<Result<GateOperationResponse>> AuthorizeCoreAsync(
         Guid? ticketId, Guid? gateId, ushort? controller, Guid? userId, GateOperationType type, CancellationToken ct,
-        Guid? requestId, bool hardwareEntry = false)
+        Guid? requestId, bool hardwareEntry = false, bool mqttExit = false)
     {
         if (requestId == Guid.Empty)
             return Result<GateOperationResponse>.Fail(new Error("InvalidGateRequestId", WorkflowMessages.Get("InvalidGateRequestId"),
@@ -88,7 +96,7 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
         await using var phase = scopes.CreateAsyncScope();
         var sender = phase.ServiceProvider.GetRequiredService<ISender>();
         var operationDb = phase.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        var request = new AuthorizeGateOperation(id, ticketId, gateId, controller, userId, type, requestId.HasValue, hardwareEntry);
+        var request = new AuthorizeGateOperation(id, ticketId, gateId, controller, userId, type, requestId.HasValue, hardwareEntry, mqttExit);
         var result = await sender.Send(request, ct);
         if (result.IsFailure)
         {
@@ -98,6 +106,10 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
             {
                 await using var read = scopes.CreateAsyncScope();
                 var freshDb = read.ServiceProvider.GetRequiredService<IUnitOfWork>();
+                if (!await request.AllowedAsync(read.ServiceProvider.GetRequiredService<OperationalGateAccess>(), ct))
+                    return Result<GateOperationResponse>.Fail(OperationalGateAccess.Denied);
+                if (type == GateOperationType.Exit && !await request.InParkingAsync(freshDb, ct))
+                    return Result<GateOperationResponse>.Fail(TicketExitEligibilityService.AsError("TicketNotFound"));
                 if (request.HasRequestId && await freshDb.Repository<GateOperation>().GetByIdAsync(id, ct) is { } replay)
                     return PriorResponse(replay, AuthorizeGateOperationHandler.CheckReplay(replay, request));
                 if (type == GateOperationType.LockCardButton &&
@@ -144,10 +156,24 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
     private Result<GateOperationResponse> PriorResponse(GateOperation operation, Result<GateAuthorization> prior) =>
         prior.IsSuccess ? Result<GateOperationResponse>.Ok(ToResponse(operation)) : Result<GateOperationResponse>.Fail(prior.Errors);
 
-    public async Task<Result<GateOperationResponse>> GetAsync(Guid operationId, Guid? gateId, CancellationToken ct)
+    // Scope history, including replay after archive, to both the authorized exit and
+    // the ticket's original parking system. Internal completion never depends on HTTP.
+    private IQueryable<GateOperation> Visible(Guid gateId)
     {
-        var operation = await db.Repository<GateOperation>().GetByIdAsync(operationId, ct);
-        return operation is null || gateId.HasValue && operation.GateId != gateId
+        var context = provider.Context;
+        var gates = context.Set<ParkingGate>().Where(g => g.Id == gateId && g.GateType == GateType.Exit);
+        return context.Set<GateOperation>().AsNoTracking().Where(op => op.GateId == gateId &&
+            (op.Type != GateOperationType.Exit ||
+                context.Set<Ticket>().Any(t => t.Id == op.TicketIdSnapshot &&
+                    gates.Any(g => g.ParkingSystemConfigurationId == t.ParkingGate.ParkingSystemConfigurationId)) ||
+                context.Set<TicketArchive>().Any(t => t.Id == op.TicketIdSnapshot &&
+                    gates.Any(g => g.ParkingSystemConfigurationId == t.ParkingGate.ParkingSystemConfigurationId))));
+    }
+
+    public async Task<Result<GateOperationResponse>> GetAsync(Guid operationId, Guid gateId, CancellationToken ct)
+    {
+        var operation = await Visible(gateId).SingleOrDefaultAsync(op => op.Id == operationId, ct);
+        return operation is null
             ? Result<GateOperationResponse>.Fail(new Error("GateOperationNotFound", "Gate operation not found.", ErrorType.NotFound))
             : Result<GateOperationResponse>.Ok(ToResponse(operation));
     }
@@ -155,7 +181,9 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
     public async Task<IReadOnlyList<GateOperationResponse>> ListAsync(Guid gateId, Guid? ticketId,
         int? controller, GateOperationStatus? status, CancellationToken ct)
     {
-        var operations = await db.ListWithSpecAsync(new GateOperationHistorySpec(gateId, ticketId, controller, status), ct);
+        var operations = await Visible(gateId).Where(x => (!ticketId.HasValue || x.TicketIdSnapshot == ticketId)
+            && (!controller.HasValue || x.ControllerId == controller) && (!status.HasValue || x.Status == status))
+            .OrderByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.CommandId).Take(100).ToListAsync(ct);
         return operations.Select(ToResponse).ToArray();
     }
 
@@ -175,6 +203,8 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
             hardware ? Convert.ToHexString(GatePacketCodec.EncodeOperation(operation.Type, (ushort)operation.ControllerId,
                 (ulong)operation.CommandId)) : string.Empty)
         {
+            Source = operation.Source,
+            CaptureId = operation.Source == "Lpr" ? operation.Id : null,
             IsAutomaticVisitorEntry = operation.IsAutomaticVisitorEntry,
             EntryRequestId = operation.EntryRequestId,
             CompletionMode = operation.CompletionMode.ToString()
@@ -184,31 +214,65 @@ public sealed class GateOperationService(IUnitOfWork db, IServiceScopeFactory sc
     private static DateTime? AsUtc(DateTime? time) =>
         time.HasValue ? DateTime.SpecifyKind(time.Value, DateTimeKind.Utc) : null;
 
-    private sealed class GateOperationHistorySpec : BuildingBlock.Domain.Specification.Specification<GateOperation>
-    {
-        public GateOperationHistorySpec(Guid gateId, Guid? ticketId, int? controller, GateOperationStatus? status)
-        {
-            AddCriteria(x => x.GateId == gateId && (!ticketId.HasValue || x.TicketIdSnapshot == ticketId)
-                && (!controller.HasValue || x.ControllerId == controller) && (!status.HasValue || x.Status == status));
-            AddOrderByDescending(x => x.CreatedAtUtc);
-            ApplyPaging(1, 100);
-        }
-    }
+
 }
 
 internal sealed record AuthorizeGateOperation(Guid OperationId, Guid? TicketId, Guid? GateId,
-    ushort? Controller, Guid? UserId, GateOperationType Type, bool HasRequestId, bool HardwareEntry = false)
-    : ITransactionalCommand<GateAuthorization>;
+    ushort? Controller, Guid? UserId, GateOperationType Type, bool HasRequestId, bool HardwareEntry = false,
+    bool MqttExit = false, bool LprExit = false) : ITransactionalCommand<GateAuthorization>
+{
+    internal async Task<bool> AllowedAsync(OperationalGateAccess access, CancellationToken ct)
+    {
+        if (HardwareEntry || Type == GateOperationType.LockCardButton) return true;
+        if (MqttExit || LprExit)
+            return Type == GateOperationType.Exit && GateId.HasValue && Controller.HasValue && UserId == null;
+        var purpose = Type switch
+        {
+            GateOperationType.Exit => GatePurpose.Exit,
+            GateOperationType.Entry => GatePurpose.Entry,
+            _ => GatePurpose.Manual
+        };
+        return UserId.HasValue && GateId.HasValue && (await access.CurrentAsync(purpose, ct, GateId))?.User == UserId;
+    }
+
+    internal async Task<bool> InParkingAsync(IUnitOfWork db, CancellationToken ct)
+    {
+        if (GateId is not Guid gateId || await db.Repository<ParkingGate>().GetByIdAsync(gateId, ct)
+            is not { GateType: GateType.Exit } gate) return false;
+        var parking = gate.ParkingSystemConfigurationId;
+        return await db.AnyWithSpecAsync(new Matching<Ticket>(t => t.Id == TicketId &&
+            t.ParkingGate.ParkingSystemConfigurationId == parking), ct) ||
+            await db.AnyWithSpecAsync(new Matching<TicketArchive>(t => t.Id == TicketId &&
+                t.ParkingGate.ParkingSystemConfigurationId == parking), ct);
+    }
+}
 
 internal sealed record GateAuthorization(Guid OperationId, bool Created = false, TicketExitedNotification? Exit = null);
 
 internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitEligibilityService eligibility,
     SubscriberEligibilityService subscribers, ITicketArchiveService archives, IOptions<GateOperationOptions> options,
     IOptions<SubscriberButtonLockOptions> lockOptions, IOptions<AutomaticVisitorEntryOptions> visitorOptions,
+    OperationalGateAccess access, IParkingFinanceLock locks,
     ParkingBusinessClock clock, ILogger<AuthorizeGateOperationHandler> logger) : ICommandHandler<AuthorizeGateOperation, GateAuthorization>
 {
     public async Task<Result<GateAuthorization>> Handle(AuthorizeGateOperation command, CancellationToken ct)
     {
+        if (!await command.AllowedAsync(access, ct))
+            return Result<GateAuthorization>.Fail(OperationalGateAccess.Denied);
+        if (command.Type == GateOperationType.Exit && command.TicketId is Guid exitTicket)
+        {
+            await locks.TicketAsync(exitTicket, ct);
+            if (!await command.InParkingAsync(db, ct))
+            {
+                // Preserve the request fingerprint conflict for a changed ticket without
+                // disclosing another gate's operation or returning an out-of-scope replay.
+                if (command.HasRequestId && await db.AnyWithSpecAsync(new Matching<GateOperation>(op =>
+                    op.Id == command.OperationId && op.GateId == command.GateId && op.UserId == command.UserId &&
+                    op.TicketIdSnapshot != exitTicket), ct)) return Fail("GateRequestIdConflict");
+                return Fail("TicketNotFound");
+            }
+            if (command.LprExit && !options.Value.EnableExitGateMqtt) return Fail("GateExitMqttDisabled");
+        }
         if (command.HasRequestId && await db.Repository<GateOperation>().GetByIdAsync(command.OperationId, ct) is { } replay)
             return CheckReplay(replay, command);
         if (await ResolveGateAsync(db, command.GateId, command.Controller, ct) is not { } mapping)
@@ -240,6 +304,12 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
             var ticket = await db.Repository<Ticket>().GetByIdAsync(ticketId, ct);
             if (command.Type == GateOperationType.Exit)
             {
+                // A new explicit cashier request can follow a failed automatic attempt.
+                // A repeated camera read or legacy unkeyed submission cannot start one.
+                if ((command.LprExit || !command.HasRequestId) &&
+                    await db.AnyWithSpecAsync(new Matching<GateOperation>(op => op.Type == GateOperationType.Exit &&
+                        op.TicketIdSnapshot == ticketId && op.Source == "Lpr"), ct))
+                    return Fail("GateFreshRequestRequired");
                 var assessment = await eligibility.EvaluateAsync(ticket, gate.Id, ct);
                 if (!assessment.IsValidForExit)
                     return Fail(assessment.ReasonCode);
@@ -280,6 +350,8 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
         var operation = new GateOperation(command.OperationId,
             command.TicketId, gate.Id, command.UserId, numeric, command.Type, clock.UtcNow,
             isAutomaticVisitorEntry: hardware is not null,
+            source: command.LprExit || command.Type == GateOperationType.LockCardButton ? "Lpr" :
+                command.MqttExit ? "MqttQr" : command.HardwareEntry ? "MqttEntry" : "Human",
             completionMode: softwareExit ? GateOperationCompletionMode.Software : GateOperationCompletionMode.Hardware);
         await db.Repository<GateOperation>().AddAsync(operation, ct);
 
@@ -326,7 +398,8 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
 
         var operation = new GateOperation(attemptKey is null && entry.HardwareEventId is Guid eventId ? eventId : Guid.NewGuid(),
             entry.TicketId, gate.Id, entry.UserId, controller, GateOperationType.Entry, now,
-            isAutomaticVisitorEntry: entry.HardwareEventId.HasValue, entryRequestId: entry.Id, entryAttemptKey: attemptKey);
+            isAutomaticVisitorEntry: entry.HardwareEventId.HasValue, entryRequestId: entry.Id, entryAttemptKey: attemptKey,
+            source: entry.HardwareEventId.HasValue ? "MqttEntry" : "Human");
         entry.BeginAttempt(operation.Id);
         await db.Repository<GateOperation>().AddAsync(operation, ct);
         return Result<GateOperation>.Ok(operation);

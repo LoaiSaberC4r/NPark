@@ -77,6 +77,11 @@ namespace NPark.Infrastructure.Bootstrap
                     && (x.AckTopicFilter == "ack/network/+" || x.AckTopicFilter == "ack/network/#"),
                     "Invalid acknowledged gate configuration")
                 .ValidateOnStart();
+            services.AddOptions<LprExitOptions>().Bind(configuration.GetSection("LprExit"))
+                .Validate<IOptions<GateOperationOptions>>((x, gates) => x.Valid(gates.Value),
+                    "Use Frontend or Backend LPR automation. Backend requires hardware exit. Duplicate window must be 1-3600 seconds.")
+                .ValidateOnStart();
+            services.AddOptions<LprDeviceOptions>().Bind(configuration.GetSection("LprAuthentication"));
             services.AddScoped<IVerifyTransactionCommit, TransactionCommitVerifier>();
             services.AddSingleton<GateAckSubscriptionState>();
             services.AddSingleton<GateOperationRecoveryService>();
@@ -277,13 +282,16 @@ namespace NPark.Infrastructure.Bootstrap
             services.Configure<JwtOption>(
                 configuration.GetSection(JwtOption.SectionName));
             services.AddAuthentication(defaultScheme: JwtBearerDefaults.AuthenticationScheme)
+                        .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions,
+                            NPark.Infrastructure.Services.Token.LprDeviceAuthentication>("LprDevice", _ => { })
                         .AddJwtBearer(options =>
                         {
                             options.Events = new JwtBearerEvents
                             {
                                 OnMessageReceived = context =>
                                 {
-                                    if (context.HttpContext.Request.Path.StartsWithSegments("/hubs/notifications") &&
+                                    if ((context.Request.Path.StartsWithSegments("/hubs/notifications") ||
+                                        context.Request.Path.StartsWithSegments("/hubs/lpr")) &&
                                         string.IsNullOrEmpty(context.Request.Headers.Authorization))
                                         context.Token = context.Request.Query["access_token"].FirstOrDefault();
                                     return Task.CompletedTask;

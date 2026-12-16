@@ -56,11 +56,17 @@ public sealed class TicketExitEligibilityService(
         if (ticket is null)
             return new(false, "TicketNotFound");
 
+        if (gateId is not Guid id || await db.Repository<ParkingGate>().GetByIdAsync(id, ct) is not
+            { GateType: GateType.Exit } gate)
+            return new(false, "InvalidExitGate");
+        if (!await db.AnyWithSpecAsync(new Matching<ParkingGate>(g => g.Id == ticket.GateId &&
+            g.ParkingSystemConfigurationId == gate.ParkingSystemConfigurationId), ct))
+            return new(false, "TicketNotFound");
+
         var payment = await GetBalanceAsync(db, ticket, ct);
         var businessDate = clock.BusinessDate;
         var requiresOvernightPenalty = overnight.RequiresPenalty(ticket, businessDate);
         var operation = await FindReservationAsync(db, ticket.Id, ct);
-        var gate = gateId is Guid id ? await db.Repository<ParkingGate>().GetByIdAsync(id, ct) : null;
         var archived = await db.AnyWithSpecAsync(new Matching<TicketArchive>(x => x.Id == ticket.Id), ct);
         var failures = new List<ExitEligibilityFailure>();
         void Add(bool condition, string code)
@@ -72,19 +78,25 @@ public sealed class TicketExitEligibilityService(
         var unpaidSanction = payment.Outstanding > (ticket.IsCashierCollected ? 0 : ticket.Price);
         Add(archived, "TicketArchived");
         Add(ticket.EndDate.HasValue, "TicketAlreadyExited");
-        Add(gateId.HasValue && gate is null, "GateNotFound");
-        Add(gate != null && gate.GateType != GateType.Exit, "InvalidExitGate");
         Add(operation != null, "GateOperationPending");
         Add(ticket.EntryConfirmationStatus == EntryConfirmationStatus.Pending, "EntryNotConfirmed");
-        Add(!ticket.IsCashierCollected, "BasePaymentRequired");
+        var basePaid = ticket.IsCashierCollected && (ticket.BasePaymentStatus switch
+        {
+            BasePaymentStatus.Paid => ticket.Price > 0 && ticket.BasePaymentCashierId.HasValue &&
+                ticket.BasePaymentGateId.HasValue && ticket.BasePaymentConfirmedAtUtc.HasValue,
+            BasePaymentStatus.NoCharge => ticket.Price == 0,
+            BasePaymentStatus.Legacy => true,
+            _ => false
+        });
+        Add(!basePaid, "BasePaymentRequired");
         Add(requiresOvernightPenalty, "OvernightPenaltyRequired");
         Add(ticket.ValidExitDate > businessDate, "InvalidExitDate");
         Add(unpaidSanction, "SanctionPaymentRequired");
 
         return new(failures.Count == 0, failures.FirstOrDefault()?.Code ?? "Eligible",
             ticket.ValidExitDate, requiresOvernightPenalty, ticket.Price, ticket.ExceedPrice,
-            payment.Paid, payment.Outstanding, operation?.Id,
-            !ticket.IsCashierCollected, unpaidSanction, failures);
+            payment.Paid, payment.Outstanding, operation?.GateId == gate.Id ? operation.Id : null,
+            !basePaid, unpaidSanction, failures);
     }
 
     public static Task<GateOperation?> FindReservationAsync(IUnitOfWork db, Guid ticketId, CancellationToken ct) =>
@@ -96,7 +108,7 @@ public sealed class TicketExitEligibilityService(
         IUnitOfWork db, Ticket ticket, CancellationToken ct)
     {
         var payments = await db.ListWithSpecAsync(new Matching<TicketExceedTransaction>(x =>
-            x.TicketIdSnapshot == ticket.Id && x.PaymentStatus != SanctionPaymentStatus.Assessed), ct);
+            x.TicketIdSnapshot == ticket.Id && x.ExceedAmount > 0 && x.PaymentStatus != SanctionPaymentStatus.Assessed), ct);
         var paidSanctions = Math.Min(ticket.ExceedPrice, payments.Sum(x => x.ExceedAmount));
         var paid = paidSanctions + (ticket.IsCashierCollected ? ticket.Price : 0);
         return (paid, Math.Max(0, ticket.TotalPrice - paid));

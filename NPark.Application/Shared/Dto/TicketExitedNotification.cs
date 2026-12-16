@@ -7,7 +7,8 @@
     {
         public Guid TicketId { get; init; }
         public Guid GateId { get; init; }
-        public Guid UserId { get; init; }
+        public string? Source { get; init; }
+        public Guid? UserId { get; init; }
         public DateTime ExitDate { get; init; }
         public string GateNumber { get; init; } = string.Empty;
     }

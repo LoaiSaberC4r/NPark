@@ -7,6 +7,9 @@ namespace NPark.Application.Abstraction
     {
         Task GateOperationStatusChanged(GateOperationResponse payload);
 
+        Task ActiveTicketsChanged();
+        Task GateBalanceChanged();
+
         Task TicketAdded(TicketAddedNotification payload);
 
         Task TicketExited(TicketExitedNotification payload);

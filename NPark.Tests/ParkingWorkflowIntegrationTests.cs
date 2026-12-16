@@ -39,6 +39,9 @@ using NPark.Application.Feature.TicketsManagement.Command.ExitTicket;
 using NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText;
 using NPark.Application.Feature.TicketsManagement.Query.ValidateExitByVehicleNumber;
 using NPark.Application.Services;
+using NPark.Application.Options;
+using Microsoft.Extensions.Options;
+using System.Security.Cryptography;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -458,6 +461,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             Clock = new(time, Microsoft.Extensions.Options.Options.Create(new NPark.Application.Options.ParkingBusinessOptions()));
         }
 
+        public IServiceProvider Services => host.Services;
         public NParkDBContext OpenDb() => OpenDb(connection);
 
         private static NParkDBContext OpenDb(string connection) =>
@@ -520,6 +524,8 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
                     hostBuilder.Configuration.AddInMemoryCollection(entranceSettings);
                 hostBuilder.Services.AddControllers().AddApplicationPart(typeof(TicketController).Assembly);
                 hostBuilder.Services.AddHttpContextAccessor();
+                hostBuilder.Services.AddSignalR();
+                hostBuilder.Services.AddSingleton<NPark.Api.RealTime.NotificationAudience>();
                 NPark.Application.Bootstrap.Bootstrap.AddApplicationBootstrap(hostBuilder.Services);
                 NPark.Infrastructure.Bootstrap.Bootstrap.InfrastructureInjection(hostBuilder.Services, hostBuilder.Configuration);
                 if (sqlProbe is not null)
@@ -534,6 +540,8 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
                 var app = hostBuilder.Build();
                 app.UseAuthentication();
                 app.UseAuthorization();
+                app.MapHub<NPark.Api.RealTime.NotificationsHub>("/hubs/notifications", o => o.CloseOnAuthenticationExpiration = true);
+                app.MapHub<NPark.Api.Hubs.LprHub>("/hubs/lpr", o => o.CloseOnAuthenticationExpiration = true);
                 app.MapControllers();
                 return app;
             }
@@ -551,13 +559,60 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             await host.StartAsync();
         }
 
-        public async Task<HttpClient> CreateHttpClientAsync(Guid? gateId, Guid userId)
+        private readonly SemaphoreSlim gateSelection = new(1);
+
+        public async Task<HttpClient> DeviceAsync(Guid gateId, string? deviceId = null, int? parking = null, bool enabled = true)
+        {
+            await using var db = OpenDb();
+            var gate = await db.Set<ParkingGate>().SingleAsync(g => g.Id == gateId);
+            var settings = host.Services.GetRequiredService<IOptionsMonitor<LprDeviceOptions>>().CurrentValue;
+            var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            var device = new LprDevice
+            {
+                GateId = gateId, Id = deviceId ?? gateId.ToString(), Enabled = enabled,
+                ParkingSystemConfigurationId = parking ?? gate.ParkingSystemConfigurationId,
+                KeyHashes = [Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))]
+            };
+            settings.Devices = [.. settings.Devices.Where(x => x.Id != device.Id), device];
+            var client = new HttpClient { BaseAddress = new Uri(Assert.Single(host.Urls)) };
+            client.DefaultRequestHeaders.Add("X-Lpr-Device", device.Id);
+            client.DefaultRequestHeaders.Add("X-Lpr-Key", key);
+            return client;
+        }
+
+        // Older workflow fixtures predate occupancy. Issue a real database grant once,
+        // sharing it among clients for the same simulated login. Never take another owner's gate.
+        private async Task<ParkingGate?> SelectForFixtureAsync(Guid? id, Guid user)
+        {
+            if (!id.HasValue) return null;
+            await gateSelection.WaitAsync();
+            try
+            {
+                await using var db = OpenDb();
+                var gate = await db.Set<ParkingGate>().SingleOrDefaultAsync(g => g.Id == id);
+                if (gate == null || gate.IsOccupied == true) return gate;
+                var role = gate.GateType == GateType.Exit ? SystemRoles.ExitCashierRoleId : SystemRoles.EntranceCashierRoleId;
+                if (await db.Set<User>().AnyAsync(u => u.Id == user && u.RoleId == role) &&
+                    !await db.Set<ParkingGate>().AnyAsync(g => g.IsOccupied == true && g.OccupiedBy == user))
+                {
+                    gate.Occupy(user, Guid.NewGuid(), Clock.UtcNow);
+                    await db.SaveChangesAsync();
+                }
+                return gate;
+            }
+            finally { gateSelection.Release(); }
+        }
+
+        public async Task<HttpClient> CreateHttpClientAsync(Guid? gateId, Guid userId, bool select = true)
         {
             await using var db = OpenDb();
             await using var scope = host.Services.CreateAsyncScope();
             var provider = scope.ServiceProvider.GetRequiredService<IJwtProvider>();
-            var token = await provider.Generate(await db.Set<User>().SingleAsync(x => x.Id == userId),
-                gateId.HasValue ? await db.Set<ParkingGate>().SingleAsync(x => x.Id == gateId) : null);
+            var gate = select ? await SelectForFixtureAsync(gateId, userId) :
+                await db.Set<ParkingGate>().SingleOrDefaultAsync(x => x.Id == gateId);
+            var owner = gate?.OccupiedBy == userId && select;
+            var token = await provider.Generate(await db.Set<User>().SingleAsync(x => x.Id == userId), gate,
+                sessionId: owner ? gate!.OccupancySessionId : null, occupancyId: owner ? gate!.OccupancyId : null);
             return new HttpClient
             {
                 BaseAddress = new Uri(Assert.Single(host.Urls)),
@@ -585,7 +640,11 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         {
             await using var scope = host.Services.CreateAsyncScope();
             var http = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
-            http.HttpContext = Context(gate, user, role);
+            var operational = request is ExitTicketCommand or OpenGateCommand or ValidateExitByTextCommand or
+                ValidateExitByVehicleNumberQuery or CalculateSalaryCommand or ColletByCachierCommand or
+                CreateTicketExceedTransactionCommand or
+                NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryForSubscriber.CalculateSalaryForSubscriberCommand;
+            http.HttpContext = Context(gate, user, role, operational ? await SelectForFixtureAsync(gate, user) : null);
             foreach (var permission in permissions)
                 ((ClaimsIdentity)http.HttpContext.User.Identity!).AddClaim(new Claim(JwtClaimTypesCustom.Permission, permission));
             try { return await scope.ServiceProvider.GetRequiredService<ISender>().Send(request); }
@@ -596,7 +655,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         {
             await using var scope = host.Services.CreateAsyncScope();
             var http = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
-            http.HttpContext = Context(gate, user, "ExitCashier");
+            http.HttpContext = Context(gate, user, "ExitCashier", await SelectForFixtureAsync(gate, user));
             try
             {
                 var controller = new TicketController(scope.ServiceProvider.GetRequiredService<ISender>())
@@ -616,7 +675,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             return (http.Response.StatusCode, System.Text.Encoding.UTF8.GetString(body.ToArray()));
         }
 
-        private static HttpContext Context(Guid gate, Guid user, string role)
+        private static HttpContext Context(Guid gate, Guid user, string role, ParkingGate? selection)
         {
             var principal = new ClaimsPrincipal(new ClaimsIdentity([
                 new Claim(JwtClaimTypesCustom.GateId, gate.ToString()),
@@ -624,6 +683,16 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
                 new Claim(ClaimTypes.Role, role),
                 new Claim(JwtClaimTypesCustom.Permission, "CollectTickets")
             ], "Integration"));
+            if (selection != null && role == "Supervisor")
+                ((ClaimsIdentity)principal.Identity!).AddClaim(new Claim(JwtClaimTypesCustom.Permission, "GetTickets"));
+            if (selection?.OccupiedBy == user)
+            {
+                var identity = (ClaimsIdentity)principal.Identity!;
+                identity.AddClaim(new Claim(JwtClaimTypesCustom.OccupancyId, selection.OccupancyId.ToString()!));
+                identity.AddClaim(new Claim(JwtClaimTypesCustom.SessionId, selection.OccupancySessionId.ToString()!));
+                identity.AddClaim(new Claim(JwtClaimTypesCustom.Permission, "GetTickets"));
+                if (role == "EntranceCashier") identity.AddClaim(new Claim(JwtClaimTypesCustom.Permission, "GenerateTicket"));
+            }
             return new DefaultHttpContext { User = principal };
         }
 
@@ -723,6 +792,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         public System.Collections.Concurrent.ConcurrentQueue<TicketExitedNotification> Exited { get; } = new();
         public Channel<MqttCaptureDetectedResponse> Captures { get; } = Channel.CreateUnbounded<MqttCaptureDetectedResponse>();
         public Func<TicketExitedNotification, Task>? OnExitAsync { get; set; }
+        public Task InvalidateAsync(Guid gateId, bool balance, bool tickets) => Task.CompletedTask;
         public Task NotifyGateOperationAsync(GateOperationResponse payload)
         {
             Operations.Enqueue(payload);

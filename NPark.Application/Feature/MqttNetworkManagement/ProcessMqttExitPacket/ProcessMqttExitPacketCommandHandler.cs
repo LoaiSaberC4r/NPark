@@ -1,5 +1,6 @@
 using System.Globalization;
 using BuildingBlock.Application.Abstraction;
+using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using MediatR;
 using NPark.Application.Abstraction;
@@ -10,7 +11,7 @@ using NPark.Domain.Enums;
 namespace NPark.Application.Feature.MqttNetworkManagement.ProcessMqttExitPacket;
 
 internal sealed class ProcessMqttExitPacketCommandHandler(IMqttExitQrPacketDecoder decoder, ISender sender,
-    GateOperationService operations) : ICommandHandler<ProcessMqttExitPacketCommand, ProcessMqttExitPacketResponse>
+    GateOperationService operations, IUnitOfWork db) : ICommandHandler<ProcessMqttExitPacketCommand, ProcessMqttExitPacketResponse>
 {
     public async Task<Result<ProcessMqttExitPacketResponse>> Handle(ProcessMqttExitPacketCommand request, CancellationToken ct)
     {
@@ -39,13 +40,17 @@ internal sealed class ProcessMqttExitPacketCommandHandler(IMqttExitQrPacketDecod
                 ErrorMessage = "The packet and topic controller identifiers differ."
             });
 
-        var lookup = await sender.Send(new ValidateExitByTextCommand { Text = packet.QrString, QrOnly = true }, ct);
+        if (await AuthorizeGateOperationHandler.ResolveGateAsync(db, null, controller, ct) is not
+            { Gate.GateType: GateType.Exit } mapping)
+            return Result<ProcessMqttExitPacketResponse>.Ok(response with { ErrorCode = "InvalidExitGate" });
+        response = response with { GateId = mapping.Gate.Id };
+        var lookup = await sender.Send(new ValidateExitByTextCommand { Text = packet.QrString, MqttGateId = mapping.Gate.Id }, ct);
         if (lookup.IsFailure)
             return Result<ProcessMqttExitPacketResponse>.Fail(lookup.Errors);
         if (lookup.Value.TicketId is not Guid ticketId)
             return Result<ProcessMqttExitPacketResponse>.Ok(response with { ErrorCode = lookup.Value.ReasonCode });
 
-        var authorized = await operations.AuthorizeAsync(ticketId, null, controller, null, GateOperationType.Exit, ct);
+        var authorized = await operations.AuthorizeMqttExitAsync(ticketId, mapping.Gate.Id, controller, ct);
         if (authorized.IsFailure)
         {
             var error = authorized.Errors.First();

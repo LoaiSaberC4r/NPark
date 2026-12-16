@@ -776,6 +776,7 @@
   <data name="ParkingWorkflow_EntryRequestNotFound" xml:space="preserve"><value>طلب الدخول غير موجود.</value></data>
   <data name="ParkingWorkflow_EntryClientRequestConflict" xml:space="preserve"><value>سبق استخدام معرّف الطلب لإرسال بيانات دخول مختلفة.</value></data>
   <data name="ParkingWorkflow_EntryAttemptInProgress" xml:space="preserve"><value>هناك محاولة دخول قيد التنفيذ بالفعل.</value></data>
+  <data name="ParkingWorkflow_GateMappingChanged" xml:space="preserve"><value>تغيّر ربط البوابة أو وحدة التحكم قبل إرسال الأمر.</value></data>
   <data name="ParkingWorkflow_EntryControllerChanged" xml:space="preserve"><value>وحدة التحكم المعتمدة لم تعد مطابقة للبوابة المسجلة.</value></data>
   <data name="ParkingWorkflow_EntryResourceReserved" xml:space="preserve"><value>المشترك أو البطاقة أو قراءة اللوحة محجوزة لطلب دخول آخر.</value></data>
   <data name="ParkingWorkflow_EntryCaptureUnavailable" xml:space="preserve"><value>قراءة اللوحة الأصلية غير متاحة لهذه المحاولة.</value></data>

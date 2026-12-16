@@ -21,7 +21,8 @@ public sealed record GateTransitionResult(GateOperationResponse? Operation, Tick
 
 public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessClock clock,
     IOptions<GateOperationOptions> options, GateOperationService operations, ITicketArchiveService archives,
-    EntryCompletionService entries,
+    EntryCompletionService entries, IOptions<SubscriberButtonLockOptions> button,
+    IOptions<AutomaticVisitorEntryOptions> visitors, OperationalGateAccess access,
     ILogger<GateOperationTransitions> logger)
     : ICommandHandler<AdvanceGateOperation, GateTransitionResult>,
       ICommandHandler<RecordGateAcknowledgment, GateTransitionResult>
@@ -72,6 +73,9 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
 
     public async Task<Result<GateTransitionResult>> Handle(AdvanceGateOperation command, CancellationToken ct)
     {
+        if (command.Transition == GateTransition.ReconcileNonExecution &&
+            (await access.CurrentAsync(GatePurpose.Reconcile, ct, command.GateId))?.User != command.ActorId)
+            return Result<GateTransitionResult>.Fail(OperationalGateAccess.Denied);
         var operation = await db.Repository<GateOperation>().GetByIdAsync(command.OperationId, ct);
         if (operation is null || command.GateId.HasValue && operation.GateId != command.GateId)
             return Result<GateTransitionResult>.Fail(new Error("GateOperationNotFound", "Gate operation not found.", ErrorType.NotFound));
@@ -92,10 +96,16 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
                     await entries.RecordOutcomeAsync(operation, now, ct);
                     return Changed(operation, previous);
                 }
-                if (operation.EntryRequestId.HasValue && await AuthorizeGateOperationHandler.ResolveGateAsync(db,
-                    operation.GateId, (ushort)operation.ControllerId, ct) is not { Gate.GateType: GateType.Entrance })
+                if (!await MappingValidAsync(operation, ct))
                 {
-                    operation.RejectEntryDispatch();
+                    operation.RejectDispatch();
+                    await entries.RecordOutcomeAsync(operation, now, ct);
+                    return Changed(operation, previous);
+                }
+                now = clock.UtcNow;
+                if (now >= dispatchDeadline)
+                {
+                    operation.MarkDispatchExpired();
                     await entries.RecordOutcomeAsync(operation, now, ct);
                     return Changed(operation, previous);
                 }
@@ -139,6 +149,25 @@ public sealed class GateOperationTransitions(IUnitOfWork db, ParkingBusinessCloc
                 return Changed(operation, previous);
         }
         return Unchanged();
+    }
+
+    private async Task<bool> MappingValidAsync(GateOperation operation, CancellationToken ct)
+    {
+        if (operation.ReservedControllerId != operation.ControllerId ||
+            await AuthorizeGateOperationHandler.ResolveGateAsync(db, operation.GateId,
+                (ushort)operation.ControllerId, ct) is not { } mapping) return false;
+        var gate = mapping.Gate;
+        return operation.Type switch
+        {
+            GateOperationType.Entry => gate.GateType == GateType.Entrance &&
+                (!operation.IsAutomaticVisitorEntry || visitors.Value.Supports(operation.ControllerId)),
+            GateOperationType.Exit => gate.GateType == GateType.Exit &&
+                await db.AnyWithSpecAsync(new Matching<Ticket>(t => t.Id == operation.TicketIdSnapshot &&
+                    t.ParkingGate.ParkingSystemConfigurationId == gate.ParkingSystemConfigurationId), ct),
+            GateOperationType.LockCardButton => gate.GateType == GateType.Entrance && button.Value.Supports(operation.ControllerId),
+            GateOperationType.Manual => gate.GateType is GateType.Exit or GateType.Entrance,
+            _ => false
+        };
     }
 
     private async Task<(TicketExitedNotification? Exit, TicketAddedNotification? Entry)> CompleteAsync(

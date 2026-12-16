@@ -183,7 +183,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         using var login = await fixture.CreateHttpClientAsync(null, seed.EntryCashier);
         using var cashier = await WithGateAsync(login, seed.EntryGate);
         using var supervisor = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.Supervisor);
-        using var exit = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
+        using var exit = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier, select: false);
         Assert.Equal(HttpStatusCode.Forbidden, (await exit.GetAsync(BalancePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await login.GetAsync(BalancePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await cashier.GetAsync(BalancePath + "?gateId=" + second.Gate)).StatusCode);

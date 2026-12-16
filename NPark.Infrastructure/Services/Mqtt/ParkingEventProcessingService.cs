@@ -132,9 +132,9 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
 
             case ParkingEventProcessingStatus.GateOperationCreated:
                 // Entry requests finalize the event in the same transaction as their gate transition.
-                if (hardware.TicketId is null)
+                if (hardware.TicketId is null || hardware.GateId is not Guid eventGate)
                     break;
-                var operation = await operations.GetAsync(hardware.GateOperationId!.Value, hardware.GateId, ct);
+                var operation = await operations.GetAsync(hardware.GateOperationId!.Value, eventGate, ct);
                 if (operation.IsSuccess && operation.Value.Status == "Completed")
                     await FinishAsync(db, hardware, ParkingEventProcessingStatus.Completed, null, ct);
                 else if (operation.IsSuccess && operation.Value.Status is "Failed" or "TimedOut" or "Unknown")

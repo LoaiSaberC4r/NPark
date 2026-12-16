@@ -1,32 +1,30 @@
-using NPark.Application.Services;
 using Microsoft.AspNetCore.SignalR;
 using NPark.Application.Abstraction;
+using NPark.Application.Services;
 using NPark.Application.Shared.Dto;
 
-namespace NPark.Api.RealTime
+namespace NPark.Api.RealTime;
+
+public sealed class RealtimeNotifier(IHubContext<NotificationsHub, IRealtimeNotificationClient> hub,
+    NotificationAudience audience) : IRealtimeNotifier
 {
-    /// <summary>
-    /// SignalR-based implementation of IRealtimeNotifier.
-    /// </summary>
-    public sealed class RealtimeNotifier : IRealtimeNotifier
+    public async Task NotifyGateOperationAsync(GateOperationResponse payload)
     {
-        private readonly IHubContext<NotificationsHub, IRealtimeNotificationClient> _hub;
+        await hub.Clients.Groups(await audience.ResolveAsync(payload.GateId)).GateOperationStatusChanged(payload);
+        if (payload.OperationType == "Exit" && payload.Status is "Acknowledged" or "Completed" ||
+            payload.OperationType == "Entry" && payload.Status == "Completed")
+            await InvalidateAsync(payload.GateId, payload.Status == "Completed" && payload.OperationType == "Exit", true);
+    }
 
-        public RealtimeNotifier(
-            IHubContext<NotificationsHub, IRealtimeNotificationClient> hub)
-        {
-            _hub = hub ?? throw new ArgumentNullException(nameof(hub));
-        }
+    public async Task NotifyTicketAddedAsync(TicketAddedNotification payload) =>
+        await hub.Clients.Groups(await audience.ResolveAsync(payload.GateId, dashboard: !payload.IsAutomatic)).TicketAdded(payload);
 
-        public Task NotifyGateOperationAsync(GateOperationResponse payload)
-            => _hub.Clients.Group(NotificationsHub.GateGroup(payload.GateId)).GateOperationStatusChanged(payload);
+    public async Task NotifyTicketExitedAsync(TicketExitedNotification payload) =>
+        await hub.Clients.Groups(await audience.ResolveAsync(payload.GateId, dashboard: true)).TicketExited(payload);
 
-        public Task NotifyTicketAddedAsync(TicketAddedNotification payload)
-            => (payload.IsAutomatic
-                ? _hub.Clients.Group(NotificationsHub.GateGroup(payload.GateId))
-                : _hub.Clients.All).TicketAdded(payload);
-
-        public Task NotifyTicketExitedAsync(TicketExitedNotification payload)
-            => _hub.Clients.All.TicketExited(payload);
+    public async Task InvalidateAsync(Guid gateId, bool balance, bool tickets)
+    {
+        if (balance) await hub.Clients.Groups(await audience.ResolveAsync(gateId)).GateBalanceChanged();
+        if (tickets) await hub.Clients.Groups(await audience.ResolveAsync(gateId, parking: true)).ActiveTicketsChanged();
     }
 }

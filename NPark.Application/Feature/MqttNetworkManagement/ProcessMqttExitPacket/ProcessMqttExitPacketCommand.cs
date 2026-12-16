@@ -12,6 +12,7 @@ namespace NPark.Application.Feature.MqttNetworkManagement.ProcessMqttExitPacket
 
     public sealed record ProcessMqttExitPacketResponse
     {
+        public Guid? GateId { get; init; }
         public string DeviceId { get; init; } = string.Empty;
 
         public int? ControllerIdFromPacket { get; init; }

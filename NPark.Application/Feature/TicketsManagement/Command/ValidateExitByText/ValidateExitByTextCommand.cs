@@ -4,7 +4,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
 {
     public sealed record ValidateExitByTextCommand : ICommand<ValidateExitByTextCommandResponse>
     {
-        internal bool QrOnly { get; init; }
+        internal Guid? MqttGateId { get; init; }
         public string Text { get; init; } = string.Empty;
     }
 }

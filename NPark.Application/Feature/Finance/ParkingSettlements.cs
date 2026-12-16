@@ -104,6 +104,9 @@ internal sealed class ParkingSettlements(IDbContextProvider provider, IUnitOfWor
             return Result<ParkingReceipt>.Ok(ParkingReceipt.From(prior));
         }
 
+        // Archive completion and payment confirmation use these same transaction-owned locks.
+        foreach (var id in keys.Where(k => k.Category == "Base").Select(k => k.SourceRecordId).Order())
+            await locks.TicketAsync(id, ct);
         var (preview, rows) = await ResolveAsync(gate, request.EmployeeUserId, keys, ct);
         if (preview.Unavailable.Length != 0)
             return Result<ParkingReceipt>.Fail(Error.Conflict("Finance.Unavailable", "Review the employee and selected payments."));

@@ -123,7 +123,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await AssertBlockedAsync(unpaid.Id, "BasePaymentRequired");
         await AssertBlockedAsync(sanctionDue.Id, "SanctionPaymentRequired");
         await AssertBlockedAsync(pending.Id, "EntryNotConfirmed");
-        await AssertBlockedAsync(seed.TicketId, "InvalidExitGate", seed.EntryGate);
+        await AssertBlockedAsync(seed.TicketId, "Gate.Forbidden", seed.EntryGate);
         await AssertBlockedAsync(seed.TicketId, "OvernightPenaltyRequired");
 
         var payment = await fixture.PayAsync(new CreateTicketExceedTransactionCommand
@@ -331,7 +331,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             seed.ExitCashier, controller, GateOperationType.Exit, fixture.Clock.UtcNow);
     }
 
-    private static Dictionary<string, string?> SoftwareExitSettings() => new() { ["GateOperation:EnableExitGateMqtt"] = "false" };
+    private static Dictionary<string, string?> SoftwareExitSettings() => new() { ["GateOperation:EnableExitGateMqtt"] = "false", ["LprExit:AutomationMode"] = "Frontend" };
 
     private sealed class GateFrameSpy : IMqttPublisher
     {
