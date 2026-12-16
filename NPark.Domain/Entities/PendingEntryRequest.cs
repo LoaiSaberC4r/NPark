@@ -33,7 +33,7 @@ public sealed class PendingEntryRequest
         VehicleNumber = subscriber?.VehicleNumber ?? (string.IsNullOrWhiteSpace(vehicleNumber) ? null : vehicleNumber);
         CardNumber = subscriber?.CardNumber ?? cardNumber;
         CardReservationKey = Normalize(CardNumber);
-        SubscriberVehicleKey = CreateSubscriberVehicleKey();
+        SubscriberVehicleKey = CreateVehicleKey();
         HardwareEventId = hardwareEventId;
         LprCaptureId = lprCaptureId;
         if (subscriber is null && pricingMode == PriceType.Enter)
@@ -75,7 +75,7 @@ public sealed class PendingEntryRequest
         if (Status is not (EntryRequestStatus.Prepared or EntryRequestStatus.AttemptFailed))
             throw new InvalidOperationException("This entry request cannot start a physical attempt.");
         CurrentOperationId = operationId;
-        SubscriberVehicleKey = CreateSubscriberVehicleKey();
+        SubscriberVehicleKey = CreateVehicleKey();
         Status = EntryRequestStatus.InProgress;
         ResourcesReserved = true;
     }
@@ -143,11 +143,9 @@ public sealed class PendingEntryRequest
 
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToUpperInvariant();
 
-    private string? CreateSubscriberVehicleKey()
+    private string? CreateVehicleKey()
     {
-        if (!SubscriberId.HasValue)
-            return null;
-
+        // Reuse the existing filtered unique index for both visitors and subscribers.
         var key = VehicleNumberNormalizer.NormalizeForComparison(VehicleNumber);
         if (key.Length == 0)
             return null;

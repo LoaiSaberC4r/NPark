@@ -2,6 +2,7 @@
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using NPark.Application.Abstraction;
+using NPark.Application.Abstraction.Security;
 using NPark.Application.Shared.Dto;
 using NPark.Application.Specifications.UserSpecification;
 using NPark.Domain.Entities;
@@ -23,7 +24,8 @@ namespace NPark.Infrastructure.Services.Token
             _options = options.Value ?? throw new ArgumentNullException(nameof(options));
         }
 
-        public async Task<UserTokenDto> Generate(User user, ParkingGate? gate = null, CancellationToken cancellationToken = default)
+        public async Task<UserTokenDto> Generate(User user, ParkingGate? gate = null, CancellationToken cancellationToken = default,
+            Guid? sessionId = null, Guid? occupancyId = null)
         {
             var spec = new GetUserWithPermissionSpecification(user.Id);
             var userEntity = await _repository.FirstOrDefaultWithSpecAsync(spec, cancellationToken);
@@ -31,6 +33,7 @@ namespace NPark.Infrastructure.Services.Token
 
             var claims = new List<Claim>
             {
+                new(JwtClaimTypesCustom.SessionId, (sessionId ?? Guid.NewGuid()).ToString()),
                 new("userId", user.Id.ToString()),
                 new("userName", user.Name    ?? ""),
                 new("email", user.Email ?? ""),
@@ -39,6 +42,8 @@ namespace NPark.Infrastructure.Services.Token
             if (gate is not null)
             {
                 claims.Add(new Claim("gateId", gate.Id.ToString()));
+                if (occupancyId.HasValue)
+                    claims.Add(new Claim(JwtClaimTypesCustom.OccupancyId, occupancyId.Value.ToString()));
             }
             claims.Add(new Claim(ClaimTypes.Role, userEntity.Role.NameEn));
             foreach (var permission in userEntity.Role.GetPermissions)

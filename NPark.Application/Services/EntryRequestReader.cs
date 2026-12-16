@@ -7,6 +7,8 @@ using Microsoft.EntityFrameworkCore;
 using NPark.Application.Abstraction.Security;
 using NPark.Application.Feature.TicketsManagement.Command.Add;
 using NPark.Domain.Entities;
+using NPark.Domain.Enums;
+using NPark.Domain.FileNames;
 
 namespace NPark.Application.Services;
 
@@ -25,14 +27,24 @@ internal sealed class EntryRequestReader(IDbContextProvider provider, IUnitOfWor
     public async Task<PendingEntryRequest?> FindReplayAsync(Guid clientRequestId, CancellationToken ct) =>
         await provider.Context.Set<PendingEntryRequest>().AsNoTracking().SingleOrDefaultAsync(x => x.ClientRequestId == clientRequestId, ct);
 
-    public async Task<Result<AddTicketCommandResponse>> ReadAsync(Guid id, (Guid GateId, Guid UserId) actor, CancellationToken ct)
+    public async Task<Result<AddTicketCommandResponse>> ReadAsync(Guid id, (Guid GateId, Guid UserId) actor, CancellationToken ct,
+        bool byClientId = false)
     {
         // Both state machines commit together. Hold the read locks through the lookup so a
         // concurrent completion or retry cannot mix request and attempt versions in the response.
         await using var read = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var snapshot = await (from request in provider.Context.Set<PendingEntryRequest>().AsNoTracking()
-            join attempt in provider.Context.Set<GateOperation>().AsNoTracking() on request.CurrentOperationId equals (Guid?)attempt.Id
-            where request.Id == id && request.GateId == actor.GateId && (request.UserId == actor.UserId || request.HardwareEventId != null)
+        var context = provider.Context;
+        var requests = context.Set<PendingEntryRequest>().AsNoTracking().Where(x => x.GateId == actor.GateId);
+        requests = byClientId
+            ? requests.Where(x => x.ClientRequestId == id && x.UserId == actor.UserId && x.HardwareEventId == null &&
+                context.Set<ParkingGate>().Any(g => g.Id == x.GateId && g.GateType == GateType.Entrance) &&
+                context.Set<User>().Any(u => u.Id == actor.UserId &&
+                    (u.RoleId == SystemRoles.EntranceCashierRoleId || u.RoleId == SystemRoles.AdminRoleId) &&
+                    u.Role.GetPermissions.Any(p => p.Permission.NameEn == "GenerateTicket")))
+            : requests.Where(x => x.Id == id && (x.UserId == actor.UserId || x.HardwareEventId != null));
+        var snapshot = await (from request in requests
+            join attempt in context.Set<GateOperation>().AsNoTracking() on request.CurrentOperationId equals (Guid?)attempt.Id
+            where attempt.EntryRequestId == request.Id && attempt.GateId == request.GateId && attempt.UserId == request.UserId
             select new { Entry = request, Operation = attempt }).SingleOrDefaultAsync(ct);
         await read.CommitAsync(ct);
         if (snapshot is null)

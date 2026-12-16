@@ -23,6 +23,7 @@ public sealed class MembershipMigrationTests
         protected override void OnModelCreating(ModelBuilder model)
         {
             base.OnModelCreating(model);
+            model.Entity<ParkingGate>().Ignore(g => g.OccupancyId).Ignore(g => g.OccupancySessionId);
             model.Ignore<PricingSchemeCategory>();
             model.Entity<PricingScheme>().Ignore(x => x.Category).Ignore(x => x.CategoryId);
             model.Entity<TicketCollectionTransaction>().Ignore(t => t.RequestId).Ignore(t => t.RequestFingerprint).Ignore(t => t.SettledAtUtc);

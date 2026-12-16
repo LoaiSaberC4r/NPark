@@ -1,5 +1,39 @@
 # SQL Server migration
 
+## Entry page integrity
+
+Migration `20261216150105_EntryPageIntegrity` follows `20261216111533_AddPricingSchemeHierarchy`. The [idempotent delta](ENTRY_PAGE_INTEGRITY.sql) requires that baseline. The EF design-time factory accepts `NPARK_EF_CONNECTION`. The existing `Database:ApplyMigrationsOnStartup` behavior is unchanged. Use one coordinated upgrade and keep old writers offline until all application instances use the new code.
+
+### Review before upgrade
+
+1. Back up and rehearse on a restored copy. With an authorized read-only account, run [ENTRY_PREFLIGHT.sql](ENTRY_PREFLIGHT.sql) against the target database. Restrict the ID results to the operations and finance reviewers. Repeat with writers paused immediately before the upgrade.
+2. The first result set inventories occupancy. A repeated owner blocks migration with SQL error `51110`. An occupied gate without a resolvable owner, or an owner on a free gate, blocks with `51111`. Missing times remain nullable. Check roles and assignments too, particularly legacy Admin or Supervisor occupancies. Free gates with old logout timestamps are allowed.
+3. For each conflict, preserve a copy of the original IDs, state, time and audit evidence. Verify each physical station and cashier with the shift supervisor. Have the administrator approve a per-gate plan in writing. Use an authorized owner logout where ownership is established. If the legacy data prevents logout, escalate for a separately reviewed, audited correction with explicit expected original values and a rollback record. Never choose a winner by age. Verify the post-state against the approved plan and rerun the diagnostics.
+4. The second result set groups active tickets, reserved entries and positive paid unissued requests by normalized plate. The group ID is an opaque record ID for correlation only. Investigate collisions before enabling entry writes. Validate physical presence, completion and exit evidence. Recover the original request, or finish the legitimate exit through the normal workflow. Escalate unresolved or duplicate charges to finance for an approved case-specific decision. Do not delete, archive, charge again or change settlement history as a cleanup step.
+5. The third result set flags missing payment attribution, including historical rows. Finance V2 determines settlement and precedence. A payment with no recorded gate cannot safely be included in a gate read. A missing employee on an attributable payment is included as requiring review.
+6. After approval and a clear preflight, run the reviewed delta once using a SQL Server client that stops on errors. Verify the history row and indexes. Have cashiers with an existing occupancy select the same gate again to receive a session grant. A pre-upgrade JWT cannot release a gate. Verify authorized read, same-gate replay and logout before reopening traffic.
+
+### Schema and locking
+
+| Object | Impact |
+|---|---|
+| `ParkingGate.OccupancyId`, `ParkingGate.OccupancySessionId` | Nullable uniqueidentifiers without backfill. The first is an EF concurrency token. The second keeps replays within a login idempotent. New grants are issued on acquisition and when the same cashier resumes from another login. |
+| `IX_ParkingGate_OccupiedBy` | Unique on `OccupiedBy` where `IsOccupied = 1 AND OccupiedBy IS NOT NULL`. Existing assignment and gate type/number indexes remain. |
+| `IX_Tickets_BasePaymentGateId_BasePaymentConfirmedAtUtc`, `IX_TicketArchive_BasePaymentGateId_BasePaymentConfirmedAtUtc` | Nonunique payment gate and confirmation time indexes for positive prices with a recorded payment gate. Allow index build time, storage and SQL Server schema locks. |
+| `IX_PendingEntryRequests_Status` | Nonunique partial index for positive unreserved requests with status other than Issued (4). Includes vehicle, confirmation timestamp, gate and user. |
+| Existing `IX_PendingEntryRequests_SubscriberVehicleKey` | The same filtered unique key protects every newly reserved known plate. Old keys stay intact. SQL Server uses the existing binary comparison for legacy reservations and active tickets. |
+
+SQL Server must allow transaction-owned `sys.sp_getapplock` for the application account. Occupancy locks are taken in user-then-gate order. Entry locks use a digest of the normalized UTF-16 vehicle identity. Serializable preparation checks live tickets with null end dates, pending reservations and unresolved payments. The existing request and ticket row versions, controller and ticket reservations, foreign keys, unique client and attempt keys, QR indexes and unique settlement detail key remain in place. No new active-ticket uniqueness constraint is imposed on legacy data. All supported entry writers use preparation and atomic issuance. Direct database writes bypass that workflow.
+
+### Verification and rollback
+
+```powershell
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build
+dotnet ef migrations script 20261216111533_AddPricingSchemeHierarchy 20261216150105_EntryPageIntegrity --idempotent --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build --output docs/ENTRY_PAGE_INTEGRITY.sql
+```
+
+For an approved rollback, pause writers, resolve active occupancies by authorized logout, invalidate outstanding gate sessions through the operational process and retain evidence. Review a reverse EF script to the previous migration on a restored copy. Down drops only the four new indexes and two nullable columns. It discards session grants and removes the unique owner guarantee. Existing occupancy fields, vehicle keys, operational rows and payments remain. Old application versions lack the new duplicate and stale logout safeguards. Avoid mixed-version operation.
+
 ## NPARK-HPR-001 · Pricing hierarchy
 
 Migration `20261216111533_AddPricingSchemeHierarchy` follows `20261214200240_ParkingFinancialSettlementV2`. Use the [idempotent SQL Server delta](PRICING_SCHEME_HIERARCHY.sql) on databases already at that baseline. It does not install missing prerequisites. The design-time factory supports `NPARK_EF_CONNECTION`. The existing `Database:ApplyMigrationsOnStartup` policy remains intact, including disabled-by-default production startup migrations.

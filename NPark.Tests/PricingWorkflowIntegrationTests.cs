@@ -432,7 +432,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
         {
             using var form = new MultipartFormDataContent();
             form.Add(new StringContent(Guid.NewGuid().ToString()), "ClientRequestId");
-            form.Add(new StringContent("FIN021 VISITOR"), "VehicleNumber");
+            // Exercise both routes with distinct vehicles. The first ticket remains active.
+            form.Add(new StringContent("FIN021 VISITOR " + route), "VehicleNumber");
             if (schema.HasValue) form.Add(new StringContent(schema.Value.ToString()), "PricingSchemaId");
             if (amount != null) form.Add(new StringContent(amount), "ExpectedBasePrice");
             return await cashier.PostAsync("/api/Ticket/" + route, form);
@@ -462,6 +463,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             Assert.Equal(BasePaymentStatus.Unpaid, ticket.BasePaymentStatus);
             Assert.False(ticket.IsCashierCollected);
             Assert.Equal(0m, ticket.Price);
+            await AssertPricingProblemAsync(await Submit(route), HttpStatusCode.Conflict, "VehicleAlreadyInsideParking");
         }
     }
 

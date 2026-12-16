@@ -59,12 +59,32 @@ public sealed partial class ParkingWorkflowIntegrationTests
             var general = await client.GetFromJsonAsync<MemberShipExistQueryResponse>(
                 $"/api/ParkingMemberships/membership-exists?searchValue={query}");
             Assert.Equal(expected, dedicated!.IsExist);
+            if (!expected || term == "dup123")
+                Assert.Null(dedicated.Summary);
+            else
+            {
+                var summary = Assert.IsType<SubscriberSummary>(dedicated.Summary);
+                Assert.Equal(summary.CardNumber, summary.Name);
+                Assert.Equal(VehicleNumberNormalizer.NormalizeForComparison(term),
+                    VehicleNumberNormalizer.NormalizeForComparison(summary.VehicleNumber));
+                Assert.Equal(term == "OLD123", summary.EndDate < fixture.Clock.LocalNow);
+            }
             Assert.Equal(expected, general!.IsExist);
         }
         Assert.True((await client.GetFromJsonAsync<MemberShipExistQueryResponse>(
             "/api/ParkingMemberships/membership-exists?searchValue=CARD01"))!.IsExist);
         Assert.False((await client.GetFromJsonAsync<MemberShipExistQueryResponse>(
             "/api/ParkingMemberships/membership-exists?searchValue=C%20ARD01"))!.IsExist);
+
+        using var anonymous = new HttpClient { BaseAddress = client.BaseAddress };
+        using var exit = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
+        foreach (var restricted in new[] { anonymous, exit })
+        {
+            var limited = await restricted.GetFromJsonAsync<MemberShipExistByVehicleNumberQueryResponse>(
+                "/api/ParkingMemberships/IsMemberShip?VehicleNumber=ACC123");
+            Assert.True(limited!.IsExist);
+            Assert.Null(limited.Summary);
+        }
 
         Task<Result<AddTicketCommandResponse>> ApplyAsync(string plate, string? card = null) =>
             fixture.SendAsync(new AddTicketCommand

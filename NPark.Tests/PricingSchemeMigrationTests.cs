@@ -38,16 +38,21 @@ public sealed class PricingSchemeMigrationTests
                 VehiclePassengerData.ScannerId, PrintType.QrCode, true, true, true, null);
             db.Add(config);
             await db.SaveChangesAsync();
-            var gate = ParkingGate.Create(1, GateType.Entrance, config.Id, controlIp: "43210");
+            // Use the pre-occupancy schema, just like the legacy pricing and membership inserts.
+            var gateId = Guid.NewGuid();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT dbo.ParkingGate (Id, GateNumber, GateType, ParkingSystemConfigurationId, CreatedOnUtc, ControlIp)
+                VALUES ({gateId}, 1, {(int)GateType.Entrance}, {config.Id}, {Stamp}, '43210');
+                """);
             var role = Role.Create("Migration role", "Migration role", "Test role");
             db.Add(role);
             var cashier = User.Create("Migration Cashier", "cashier@example.test", "cashier", "fixture", "1", "1");
             cashier.SetRole(role.Id);
-            db.AddRange(gate, cashier);
+            db.Add(cashier);
             await db.SaveChangesAsync();
-            var ticket = Ticket.Create(Stamp, 20.50m, gate.Id, cashier.Id, DateOnly.FromDateTime(Stamp), PriceType.Enter);
+            var ticket = Ticket.Create(Stamp, 20.50m, gateId, cashier.Id, DateOnly.FromDateTime(Stamp), PriceType.Enter);
             ticket.ConfirmEntry(Stamp);
-            ticket.ConfirmBasePayment(cashier.Id, gate.Id, Stamp);
+            ticket.ConfirmBasePayment(cashier.Id, gateId, Stamp);
             db.Add(ticket);
             await db.SaveChangesAsync();
             await db.Database.ExecuteSqlInterpolatedAsync($"""

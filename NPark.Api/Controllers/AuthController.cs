@@ -40,6 +40,7 @@ namespace NPark.Api.Controllers
             return result.ToIActionResult();
         }
 
+        [Authorize]
         [HttpPost(nameof(CheckGate))]
         public async Task<IActionResult> CheckGate([FromBody] SelectGateCommand command, CancellationToken cancellationToken)
         {

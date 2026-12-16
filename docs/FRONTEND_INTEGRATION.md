@@ -1,5 +1,43 @@
 # Angular integration
 
+## Entry page integration
+
+These six items are a handover for separate frontend work after backend review. Use the [entry API contracts and examples](API_CONTRACT_CHANGES.md#entry-page-backend--entry-be-001-through-entry-be-006). Keep cashier and temporary Supervisor credentials separate. Do not persist display names, gate grants or financial detail in recovery logs.
+
+### 1. Gate selection and session ownership
+
+Send the login JWT with `POST /api/auth/CheckGate` and a JSON `gateId`. Replace the active JWT with the successful response. Reselecting the same gate preserves the original shift start. A new login selecting that gate supersedes the old grant. For 409 `Gate.UserAlreadyOccupiesAnotherGate`, show the returned gate number. The cashier can select that existing gate, then use its JWT with `POST /api/auth/Logout` and `{}` to release it before switching. A 204 from an obsolete token does not prove the gate was released. A pre-upgrade session needs same-gate selection first. After a 409 `Gate.ConcurrencyConflict`, reload current state before offering a selection. Cover simultaneous tabs, exit cashiers and stale logouts.
+
+### 2. Occupied gate details
+
+Continue reading `errors[0].code` on ProblemDetails responses. For 409 `Gate.Occupied`, use top-level `gateNumber`, `occupiedBy?.displayName` and `occupiedSinceUtc`. Format the UTC timestamp for Cairo. Use the localized error on its own if optional metadata is missing. Render names as text. Avoid fetching user profiles. Handle 409 `Gate.Assigned`, 403 `Gate.RoleMismatch` and 401 without showing cached occupant information. Clear stale details when the gate or identity changes.
+
+### 3. Subscriber summary
+
+Call `GET /api/ParkingMemberships/IsMemberShip?VehicleNumber=...` with the original URL-encoded value and the ticket generator's JWT. Keep `isExist` for classification. A nullable `summary` provides only name, card number, stored vehicle and end date. Preserve leading zeros. Unknown vehicles yield false. Existing, expired or ambiguous memberships can yield true. A missing summary must never cause a visitor fallback. Preserve automatic subscriber submission and surface eligibility errors. Discard late lookups for a superseded plate. Include Arabic letters, Arabic digits, ASCII case and Unicode space cases in acceptance tests.
+
+### 4. Duplicate prevention and paid recovery
+
+For 409 `VehicleAlreadyInsideParking` or `Subscriber.AlreadyInsidePark`, explain that the existing exit must complete. For `EntryResourceReserved`, check the existing request before attempting another entry. For `EntryPaidRequestPending`, keep the payment and recover by the returned `entryRequestId` if present. If the identifier is withheld, direct the operator to the original cashier and gate for recovery. Avoid collecting again, changing the subscriber flag or submitting a fresh payment. These rules apply to both pricing modes and all gates. Hardware events without a known plate remain card protected. Do not introduce a plate prompt into the hardware flow.
+
+### 5. Recover a lost initial response
+
+1. Generate a UUID before the first multipart POST. Save the `clientRequestId` with user and gate scope before sending. Preserve it across refresh. Save the returned `entryRequestId` once known.
+2. If the first response is lost, call `GET /api/Ticket/EntryRequests/by-client-request/{clientRequestId}` under the original identity and gate. A GET needs no images or quote. For an immediate 404, retain the key and repeat the GET with bounded backoff. An in-flight commit, a missing request and an inaccessible request can look alike. Escalate continuing uncertainty to the operator. Do not create another UUID or charge on that basis.
+3. Treat 200 GET and 200/202 POST bodies as the same status model. Keep `commandId` as a string. Poll the entry status while `InProgress` or `Acknowledged`. Acknowledgment can precede ticket persistence. Display payment separately from issuance. Print only after `ticketIssued` and avoid reprinting on every poll.
+4. For `AttemptFailed`, show the reason and stored payment. A deliberate attempt uses `POST /api/Ticket/EntryRequests/{entryRequestId}/Attempts` only when `retryAllowed`. Assign a new `attemptRequestId` for that action and reuse it if the response is lost. The original ticket identity and payment survive. A transport replay of the original multipart POST still requires the same payload, quote, attachments and client UUID. Never call gate open as a recovery step.
+5. Clear recovery context only once the operator has the definitive result. Test response loss, timeout, issued ticket recovery, a switched gate and a switched cashier. Keep automatic hardware requests on the existing entry-request-ID route.
+
+### 6. Outstanding gate cash and cashier detail
+
+Use `GET /api/Finance/gate-outstanding-balance` with the current entrance cashier JWT and `GetTickets`, or the temporary gate-scoped Supervisor JWT with `CollectTickets`. Omit `gateId` unless asserting the active gate. Existing `GetTicketForEntry` continues to supply the daily operational list.
+
+- Display EGP `totalOutstandingAmount` and `totalPaymentCount` as the all-date gate totals. Show `settlementEligibleAmount` and `reviewAmount` separately. Keep an explicit unattributed category for a null employee. Never assign that bucket to the logged-in cashier.
+- Render `employees[]` and use `employeeUserId` to fetch filtered details. Reset `pageNumber` to 1 on filter changes. Use `pageSize` from 1 through 100. Show `transactions.filteredOutstandingAmount` and `transactions.totalItems` for the current filter. Reading another page keeps the full gate and employee totals. Refetch the first page if settlement empties the current page.
+- Key rows by the stable base `sourceRecordId`. `PendingEntry`, `Ticket` and `Archive` can represent the same payment over time. Show the recorded employee, payment gate, business date and nullable UTC confirmation time. Label ambiguous records for review. Hide unavailable fields. A reserved ticket ID in the cash view is insufficient for printing.
+- Refresh on gate selection, confirmed payment including a paid failed attempt, successful Supervisor settlement, completion or archival, reconnect and manual refresh. Existing status notifications can trigger a refresh. No new balance event is emitted. Discard responses from an earlier gate, filter or session. On 403 clear financial data and confirm gate selection.
+- The cashier has read access only. Keep preview and confirmation under the Supervisor JWT. Use existing Finance V2 preview with category `Base` and the stable source ID, revalidate before confirmation and restore cashier context afterward. Refresh both full and filtered amounts after a committed settlement. Verify that settling one employee leaves the others unchanged.
+
 ## NPARK-HPR-001 · Angular handover
 
 Reviewed [NParkAngular at 6a288db](https://github.com/NileTronixRepositories/NParkAngular/tree/6a288db24652bf045dc60b474350200aee567e77/src/app) read-only. No Angular changes were made. The [route matrix and JSON examples](API_CONTRACT_CHANGES.md#route-matrix) describe the backend contract. Existing callers may keep requesting arrays by omitting `view`. New callers should request `view=tree` explicitly and keep separate return types. The old parsers expect arrays and may discard a tree.

@@ -702,6 +702,13 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<Guid?>("ONVIFCameraSettingId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("OccupancyId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("OccupancySessionId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("OccupiedBy")
                         .HasColumnType("uniqueidentifier");
 
@@ -727,6 +734,10 @@ namespace NPark.Infrastructure.Migrations
                         .HasFilter("[AssignedTo] IS NOT NULL");
 
                     b.HasIndex("ONVIFCameraSettingId");
+
+                    b.HasIndex("OccupiedBy")
+                        .IsUnique()
+                        .HasFilter("[IsOccupied] = 1 AND [OccupiedBy] IS NOT NULL");
 
                     b.HasIndex("ParkingSystemConfigurationId");
 
@@ -1119,6 +1130,11 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasIndex("SettledBy");
 
+                    b.HasIndex("Status")
+                        .HasFilter("[Status] <> 4 AND [ResourcesReserved] = 0 AND [BaseAmount] > 0");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("Status"), new[] { "VehicleNumber", "PaymentConfirmedAtUtc", "GateId", "UserId" });
+
                     b.HasIndex("SubscriberId")
                         .IsUnique()
                         .HasFilter("[ResourcesReserved] = 1 AND [SubscriberId] IS NOT NULL");
@@ -1489,6 +1505,9 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasIndex("UserId");
 
+                    b.HasIndex("BasePaymentGateId", "BasePaymentConfirmedAtUtc")
+                        .HasFilter("[BasePaymentGateId] IS NOT NULL AND [Price] > 0");
+
                     b.ToTable("Tickets", (string)null);
                 });
 
@@ -1607,6 +1626,9 @@ namespace NPark.Infrastructure.Migrations
                         .IsUnique();
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("BasePaymentGateId", "BasePaymentConfirmedAtUtc")
+                        .HasFilter("[BasePaymentGateId] IS NOT NULL AND [Price] > 0");
 
                     b.ToTable("TicketArchive");
                 });

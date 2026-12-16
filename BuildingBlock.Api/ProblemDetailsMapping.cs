@@ -51,6 +51,10 @@ namespace BuildingBlock.Api
                 retryAfter = e.RetryAfter?.TotalSeconds
             });
 
+            if (primary.PublicExtensions is { } extensions)
+                foreach (var pair in extensions)
+                    pd.Extensions.TryAdd(pair.Key, pair.Value);
+
             if (status == HttpStatusCode.TooManyRequests && primary.RetryAfter is { } ra)
                 http.Response.Headers.RetryAfter = ((int)Math.Ceiling(ra.TotalSeconds)).ToString();
 

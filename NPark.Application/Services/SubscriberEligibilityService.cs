@@ -38,7 +38,7 @@ public sealed class SubscriberEligibilityService(IUnitOfWork db)
         if (await db.AnyWithSpecAsync(new GetActiveSubscriberTicketSpec(
             subscriber.CardNumber, subscriber.NationalId, subscriber.VehicleNumber), ct))
             return Result<ParkingMemberships>.Fail(
-                new Error("Subscriber.AlreadyInsidePark", ErrorMessage.Subscriber_AlreadyInsidePark, ErrorType.Validation));
+                new Error("Subscriber.AlreadyInsidePark", ErrorMessage.Subscriber_AlreadyInsidePark, ErrorType.Conflict));
 
         return Result<ParkingMemberships>.Ok(subscriber);
     }

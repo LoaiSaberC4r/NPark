@@ -12,6 +12,9 @@ namespace NPark.Infrastructure.Configuration
             builder.Property(x => x.GateNumber).IsRequired();
             builder.Property(x => x.IsOccupied).IsRequired(false);
             builder.Property(x => x.OccupiedBy).IsRequired(false);
+            builder.Property(x => x.OccupancyId).IsConcurrencyToken();
+            builder.HasIndex(x => x.OccupiedBy).IsUnique()
+                .HasFilter("[IsOccupied] = 1 AND [OccupiedBy] IS NOT NULL");
             builder.Property(x => x.OccupiedTime).IsRequired(false);
             builder.Property(x => x.LprIp).IsRequired(false);
             builder.Property(x => x.AssignedTo).IsRequired(false);

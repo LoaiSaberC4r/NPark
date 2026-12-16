@@ -41,6 +41,11 @@ public sealed partial class ParkingWorkflowIntegrationTests
         using var firstResponse = await SubmitAsync("PAID ENTRY");
         Assert.True(firstResponse.StatusCode == HttpStatusCode.Accepted, await firstResponse.Content.ReadAsStringAsync());
         var statusPath = firstResponse.Headers.Location!;
+        var recover = $"/api/Ticket/EntryRequests/by-client-request/{key}";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(recover)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await wrongGate.GetAsync(recover)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(recover.Replace(key.ToString(), "invalid"))).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await cashier.GetAsync(recover.Replace(key.ToString(), Guid.Empty.ToString()))).StatusCode);
         var first = (await firstResponse.Content.ReadFromJsonAsync<AddTicketCommandResponse>())!;
         Assert.Equal((false, true, 20m), (first.TicketIssued, first.PaymentConfirmed, first.PaidAmount));
         Assert.Null(first.TicketId);
@@ -78,12 +83,14 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await PublishAckAsync(simulator, $"ack/network/{EntranceController ^ 1}", wrongController);
         var pending = (await cashier.GetFromJsonAsync<AddTicketCommandResponse>(statusPath.PathAndQuery))!;
         Assert.Equal("Published", pending.Status);
+        Assert.Equal(pending, await cashier.GetFromJsonAsync<AddTicketCommandResponse>(recover));
         Assert.False(pending.TicketIssued);
 
         time.Advance(TimeSpan.FromSeconds(2));
         await fixture.WaitForStatusAsync(first.OperationId, GateOperationStatus.TimedOut);
         var failed = (await cashier.GetFromJsonAsync<AddTicketCommandResponse>(statusPath.PathAndQuery))!;
         Assert.Equal(("TimedOut", "AttemptFailed", true, 20m), (failed.Status, failed.EntryStatus, failed.RetryAllowed, failed.PaidAmount));
+        Assert.Equal(failed, await cashier.GetFromJsonAsync<AddTicketCommandResponse>(recover));
         var forSettlement = await fixture.SendAsync(new GetUncollectedEnterTicketsQuery(), seed.EntryGate, seed.Supervisor, "Supervisor");
         forSettlement.ThrowIfFailed();
         Assert.Equal(first.EntryRequestId, Assert.Single(forSettlement.Value.PendingEntryPayments).EntryRequestId);
@@ -124,6 +131,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             final.EntryConfirmationStatus));
         Assert.Equal(await fixture.GetTicketQrAsync(reservedId), final.TicketInfo);
         Assert.NotEmpty(final.QrCode!);
+        Assert.Equal(await cashier.GetStringAsync(statusPath.PathAndQuery), await cashier.GetStringAsync(recover));
         var retryReplay = (await (await cashier.PostAsJsonAsync(attemptPath, attempt)).Content.ReadFromJsonAsync<AddTicketCommandResponse>())!;
         Assert.Equal(final.TicketInfo, retryReplay.TicketInfo);
         var lateOpen = await fixture.SendAsync(new OpenGateCommand { OperationType = "Entry", TicketId = reservedId,
@@ -210,6 +218,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         {
             var entry = await db.PendingEntryRequests.SingleAsync();
             Assert.Equal(EntryRequestStatus.Acknowledged, entry.Status);
+            var blocked = await fixture.SendAsync(request with { ClientRequestId = Guid.NewGuid(), VehicleNumber = "blockedEntry" },
+                seed.EntryGate, seed.EntryCashier, "EntranceCashier");
+            Assert.Contains(blocked.Errors, e => e.Code == "EntryResourceReserved");
             Assert.True(entry.ResourcesReserved);
             var gate = await db.Set<GateOperation>().SingleAsync();
             Assert.Null(gate.ReservedControllerId);

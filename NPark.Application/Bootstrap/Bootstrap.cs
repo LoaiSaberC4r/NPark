@@ -37,6 +37,7 @@ namespace NPark.Application.Bootstrap
 
         public static IServiceCollection AddApplicationBootstrap(this IServiceCollection services)
         {
+            services.AddScoped<GateOccupancyService>();
             services.AddScoped<FinanceAccess>();
             services.AddScoped<FinancialSources>();
             services.AddScoped<ParkingSettlementWriter>();

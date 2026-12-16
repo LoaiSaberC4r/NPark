@@ -10,6 +10,7 @@ using NPark.Application.Shared.Dto;
 using NPark.Application.Specifications.ParkingGateSpec;
 using NPark.Application.Specifications.UserSpecification;
 using NPark.Domain.Entities;
+using NPark.Domain.FileNames;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.Auth.Command.SupervisorLogin
@@ -56,7 +57,7 @@ namespace NPark.Application.Feature.Auth.Command.SupervisorLogin
                     .FirstOrDefaultWithSpecAsync(spec, cancellationToken);
 
                 var credentialsValid =
-                    userEntity is not null &&
+                    userEntity?.RoleId == SystemRoles.SupervisorRoleId &&
                     _passwordService.Verify(request.Password, userEntity.PasswordHash);
 
                 if (!credentialsValid)
