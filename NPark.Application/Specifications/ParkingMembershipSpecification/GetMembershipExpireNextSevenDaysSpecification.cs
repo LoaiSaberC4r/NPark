@@ -22,7 +22,10 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
                 Phone = m.Phone,
                 VehicleNumber = m.VehicleNumber
             ,
-                PricingSchemeName = m.PricingScheme.Name
+                PricingSchemeId = m.PricingSchemeId,
+                PricingSchemeName = m.PricingScheme.Name,
+                PricingCategoryId = m.PricingScheme.CategoryId,
+                PricingCategoryName = m.PricingScheme.Category == null ? null : m.PricingScheme.Category.Name
             });
         }
     }

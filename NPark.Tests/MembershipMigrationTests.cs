@@ -23,6 +23,8 @@ public sealed class MembershipMigrationTests
         protected override void OnModelCreating(ModelBuilder model)
         {
             base.OnModelCreating(model);
+            model.Ignore<PricingSchemeCategory>();
+            model.Entity<PricingScheme>().Ignore(x => x.Category).Ignore(x => x.CategoryId);
             model.Entity<TicketCollectionTransaction>().Ignore(t => t.RequestId).Ignore(t => t.RequestFingerprint).Ignore(t => t.SettledAtUtc);
             model.Entity<TicketCollectionTransactionTicket>().Ignore(t => t.PaymentConfirmedAtUtc).Ignore(t => t.PricingModeSnapshot);
             model.Entity<TicketExceedTransaction>().Ignore(t => t.ExpectedValidExitDate);
@@ -102,9 +104,10 @@ public sealed class MembershipMigrationTests
                         if (!string.IsNullOrWhiteSpace(batch)) await db.Database.ExecuteSqlRawAsync(batch);
             }
             finally { await db.Database.CloseConnectionAsync(); }
+            Assert.Equal(Finance, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            await db.Database.MigrateAsync();
             Assert.Empty(await db.Database.GetPendingMigrationsAsync());
             Assert.False(db.Database.HasPendingModelChanges());
-            Assert.Equal(Finance, (await db.Database.GetAppliedMigrationsAsync()).Last());
             var saved = await db.Set<ParkingMemberships>().Include(x => x.Attachments).SingleAsync(x => x.Id == member.Id);
             Assert.Equal((plan.Id, start, start.AddDays(30), "Card"), (saved.PricingSchemeId, saved.CreatedAt, saved.EndDate, saved.CardNumber));
             Assert.Equal(member.Attachments.Single().Id, Assert.Single(saved.Attachments).Id);

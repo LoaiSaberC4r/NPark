@@ -41,6 +41,9 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
                 EndDate = x.EndDate,
                 CardNumber = x.CardNumber,
                 PricingSchemeId = x.PricingSchemeId,
+                PricingSchemeName = x.PricingScheme.Name,
+                PricingCategoryId = x.PricingScheme.CategoryId,
+                PricingCategoryName = x.PricingScheme.Category == null ? null : x.PricingScheme.Category.Name,
                 VehicleImage = x.Attachments.Select(x => new GetAllParkingAttachment
                 {
                     FilePath = $"Media/{FileNames.ParkingMemberships}/{x.FilePath}",

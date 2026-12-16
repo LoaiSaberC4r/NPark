@@ -63,6 +63,17 @@ namespace NPark.Infrastructure.Configuration
                 .IsRequired()
                 .HasDefaultValue(false);
 
+            builder.HasOne(x => x.Category)
+                .WithMany(x => x.PricingSchemes)
+                .HasForeignKey(x => new { x.CategoryId, x.Type })
+                .HasPrincipalKey(x => new { x.Id, x.Type })
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_PricingSchemes_Category_Type");
+
+            builder.HasIndex(x => new { x.CategoryId, x.Name })
+                .IsUnique().HasFilter("[CategoryId] IS NOT NULL")
+                .HasDatabaseName("UX_PricingSchemes_CategoryId_Name");
+
             builder.HasIndex(x => x.IsEnterPriceSchema);
             builder.HasIndex(x => x.IsRepeated);
             builder.HasIndex(x => x.Type);

@@ -5,19 +5,25 @@ using NPark.Domain.Enums;
 namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetEnterPriceSchemasForSelection
 {
     internal sealed class GetEnterPriceSchemasForSelectionSpec
-       : Specification<PricingScheme, GetEnterPriceSchemasForSelectionResponse>
+       : Specification<PricingScheme, PricingSelectionRow<GetEnterPriceSchemasForSelectionResponse>>
     {
-        public GetEnterPriceSchemasForSelectionSpec()
+        public GetEnterPriceSchemasForSelectionSpec(bool tree)
         {
             AddCriteria(x => x.Type == PricingSchemeType.Entrance);
 
-            Select(x => new GetEnterPriceSchemasForSelectionResponse
-            {
-                PricingSchemeType = x.Type,
-                Id = x.Id,
-                Name = x.Name,
-                Salary = x.Salary
-            });
+            UseNoTracking();
+            AddOrderBy(x => x.Name);
+            AddOrderBy(x => x.Id);
+            Select(x => new PricingSelectionRow<GetEnterPriceSchemasForSelectionResponse>(
+                tree ? x.CategoryId : null,
+                tree && x.Category != null ? x.Category.Name : null,
+                new GetEnterPriceSchemasForSelectionResponse
+                {
+                    PricingSchemeType = x.Type,
+                    Id = x.Id,
+                    Name = x.Name,
+                    Salary = x.Salary
+                }));
         }
     }
 }

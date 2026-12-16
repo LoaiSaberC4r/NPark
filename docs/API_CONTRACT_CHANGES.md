@@ -1,5 +1,205 @@
 # API contracts
 
+## NPARK-HPR-001 · Pricing categories and grouped selections
+
+Use numeric `pricingSchemeType` values 1 Entrance, 2 Subscription and 3 Exit. Duration values are 1 Days, 2 Hours and 3 Years. All IDs below are UUIDs. Only schemes carry financial terms. [Angular handover](FRONTEND_INTEGRATION.md#npark-hpr-001--angular-handover) covers client changes.
+
+### Route matrix
+
+A named permission requires the corresponding bearer claim. **Authenticated** includes the Entrance Cashier with `GenerateTicket` and `GetTickets`. No role or permission grants changed. Protected routes return 401 without authentication and 403 without permission. Malformed JSON, UUIDs and binding failures return 400. The last column lists operation-specific failures in addition to these common responses.
+
+| HTTP method and route | Access | Request | Success | Compatibility and errors |
+|---|---|---|---|---|
+| POST `/api/PricingSchemeCategory/Add` | Create | `name, pricingSchemeType` | 200 Category | New. 409 duplicate, 422 invalid name/type |
+| PUT `/api/PricingSchemeCategory/Update` | Update | `id, name` | 204 | New. 404 missing, 409 duplicate, 422 invalid ID/name or changed type |
+| DELETE `/api/PricingSchemeCategory/Delete` | Delete | Query `Id` | 204 | New. 404 missing, 409 children, 422 empty ID |
+| GET `/api/PricingSchemeCategory/GetAll` | Read | Optional numeric `pricingSchemeType` | 200 Category[] | New. 422 invalid numeric type. Includes empty parents |
+| POST `/api/PricingSchema/create-enter-pricing-schema` | Create | `name, salary, categoryId?` | 200 Entrance creation DTO | Additive. 404 parent, 409 duplicate, 422 invalid input |
+| POST `/api/PricingSchema/Add` | Create | Subscription or Exit body below | 204 | Optional parent. 404 parent, 409 grouped duplicate, 422 invalid input or standalone duplicate |
+| PUT `/api/PricingSchema/Update` | Update | `id` and existing type-specific fields, optional `categoryId` | 204 | Omission preserves. 404 scheme/parent, 409 duplicate, 422 type/fields or standalone conflict on detachment |
+| GET `/api/PricingSchema/GetAll` | Read | Page, search, sort and optional filters below | 200 Page of pricing rows | Additive. 400 unbindable type, 422 conflicting filters/empty UUID |
+| GET `/api/PricingSchema/enter-price-schema-for-selection` | Authenticated | Optional `view` | 200 Entrance[] or Tree<Entrance> | Default array. 422 invalid view |
+| GET `/api/PricingSchema/GetWithoudPagination` | Authenticated | Optional `view` | 200 Plan[] or Tree<Plan> | Original spelling and default array. 422 invalid view |
+| GET `/api/PricingSchema/GetRepeated` | Read | Optional `view` | 200 Exit[] or Tree<Exit> | Default array. 422 invalid view |
+| GET `/api/PricingSchema/GetOrder` | Read | No fields | 200 ordered Exit[] with `count` and category fields | Additive, one global order |
+| POST `/api/PricingSchema/AddOrder` | Create | `orderSchema[]` below | 204 | Unchanged. 404 unknown leaf, 409 lock conflict, 422 incompatible leaf or position, 503 save failure |
+| GET `/api/ParkingMemberships/GetAll` | Read | Existing page/search/sort | 200 Page of memberships | Additive current-plan fields. Existing binding errors |
+| GET `/api/ParkingMemberships/GetActiveMembership` | No action policy | No fields | 200 current report row[] | Additive. Existing active predicate |
+| GET `/api/ParkingMemberships/GetInactiveMembership` | No action policy | No fields | 200 current report row[] | Additive. Existing expired predicate |
+| GET `/api/ParkingMemberships/GetMembershipExpireNextSevenDays` | No action policy | No fields | 200 current report row[] | Additive. Existing seven-day predicate |
+
+**Existing access risk.** The three current membership reports lack an authorization attribute and the application sets a default policy without a fallback policy. They may expose personal data and now current category names to anonymous callers where the API is reachable. Review separately. This release leaves their access rules unchanged.
+
+### Category requests and responses
+
+POST Add accepts a trimmed nonblank name of up to 100 UTF-16 code units and a defined type.
+
+```json
+{"name":"Civilian","pricingSchemeType":1}
+```
+
+200 Category
+
+```json
+{"id":"10000000-0000-4000-8000-000000000001","name":"Civilian","pricingSchemeType":1,"childrenCount":0}
+```
+
+PUT Update renames only. Supplying a different `pricingSchemeType` fails. DELETE uses `?Id=10000000-0000-4000-8000-000000000001` and succeeds only when empty. Both successful writes return an empty 204 response.
+
+```json
+{"id":"10000000-0000-4000-8000-000000000001","name":"Civilian Vehicles"}
+```
+
+GET GetAll accepts `?pricingSchemeType=1`. Omission returns every type, sorted by type, name and ID.
+
+```json
+[
+  {"id":"10000000-0000-4000-8000-000000000001","name":"Civilian Vehicles","pricingSchemeType":1,"childrenCount":1},
+  {"id":"10000000-0000-4000-8000-000000000002","name":"Military","pricingSchemeType":1,"childrenCount":0}
+]
+```
+
+### Pricing writes and naming
+
+POST create-enter-pricing-schema body and 200 response
+
+```json
+{"name":"Passenger Car","salary":20,"categoryId":"10000000-0000-4000-8000-000000000001"}
+```
+
+```json
+{"id":"11000000-0000-4000-8000-000000000001","name":"Passenger Car","salary":20,"pricingSchemeType":1,"isEnterPriceSchema":true,"categoryId":"10000000-0000-4000-8000-000000000001","categoryName":"Civilian Vehicles"}
+```
+
+POST Add for a subscription requires a valid daily window and duration. Days use `totalDays`, hours use `totalHours` and yearly plans represent one calendar year. POST Add for Exit requires hours. Omitted `pricingSchemeType` still resolves to Exit when `isRepeated=true` and Subscription otherwise. Explicit legacy flags must agree with the type. Entrance creation uses its own route.
+
+```json
+{"name":"Monthly","pricingSchemeType":2,"durationType":1,"totalDays":30,"startTime":"00:00:00","endTime":"23:59:59","price":500,"categoryId":"20000000-0000-4000-8000-000000000001"}
+```
+
+```json
+{"name":"Hourly Rate","pricingSchemeType":3,"durationType":2,"totalHours":1,"price":10,"isRepeated":true,"categoryId":"30000000-0000-4000-8000-000000000001"}
+```
+
+On create, absent or null `categoryId` creates a standalone scheme. On PUT Update, send all current financial fields for the stored type, using `price` even for Entrance. Omitting the category keeps it, an ID assigns or moves it, and explicit null clears it. Type cannot change. An all-zero UUID is invalid. The following are three alternative bodies.
+
+```json
+{"id":"11000000-0000-4000-8000-000000000001","name":"Passenger Car","pricingSchemeType":1,"price":25}
+```
+
+```json
+{"id":"11000000-0000-4000-8000-000000000001","name":"Passenger Car","pricingSchemeType":1,"price":25,"categoryId":"10000000-0000-4000-8000-000000000002"}
+```
+
+```json
+{"id":"11000000-0000-4000-8000-000000000001","name":"Passenger Car","pricingSchemeType":1,"price":25,"categoryId":null}
+```
+
+Names are trimmed, compared using SQL Server collation, and stored without additional Unicode normalization. Parent names are unique within type. Children are unique by effective parent and name on create, rename and move, excluding the edited row. A standalone Entrance checks only standalone Entrance names. New standalone Subscriptions and Exit schemes check all standalone names. Detachment applies those same creation rules. An edit that starts and ends standalone intentionally keeps the previous unrestricted rename behavior. No standalone unique index was added. Duplicate display names make ID-based selection essential.
+
+### Management and membership reads
+
+`GET /api/PricingSchema/GetAll?pageNumber=1&pageSize=10&orderSort=0&searchText=Car&pricingSchemeType=1&categoryId=10000000-0000-4000-8000-000000000001` filters before counting. Defaults are page 1, size 10, newest first (0, oldest 1). Search matches scheme names. `standaloneOnly=true` selects null parents and conflicts with any category filter. Unmatched IDs return an empty page.
+
+```json
+{
+  "currentPage":1,"pageSize":10,"totalPages":1,"totalItems":1,"hasPreviousPage":false,"hasNextPage":false,
+  "data":[{"id":"11000000-0000-4000-8000-000000000001","name":"Passenger Car","pricingSchemeType":1,"categoryId":"10000000-0000-4000-8000-000000000001","categoryName":"Civilian Vehicles","price":20,"durationType":1,"totalDays":1,"totalHours":null,"startTime":null,"endTime":null,"isEnterPriceSchema":true,"isRepeated":false}]
+}
+```
+
+Membership GetAll uses the same page envelope. A complete current list row follows. Each current report returns an array of rows with the same fields except `vehicleImage`, `startTime` and `endTime`. Both category fields are null for standalone plans. History, receipts and settlements keep the original transaction snapshots.
+
+```json
+{
+  "id":"90000000-0000-4000-8000-000000000001","name":"Sample member","phone":"01000000000","nationalId":"10000000000001",
+  "vehicleImage":[],"vehicleNumber":"TEST 1","cardNumber":"DEMO-01","createdAt":"2026-12-01T10:00:00","endDate":"2026-12-31T10:00:00",
+  "startTime":"00:00:00","endTime":"23:59:59","pricingSchemeId":"22000000-0000-4000-8000-000000000001","pricingSchemeName":"Monthly",
+  "pricingCategoryId":"20000000-0000-4000-8000-000000000001","pricingCategoryName":"Civilian"
+}
+```
+
+### Operational reads
+
+Omit `view` or pass `view=flat` for an array containing all eligible leaves, including categorized ones, with the exact leaf keys shown below. `view=tree` returns the entire partition in one request. Values are case-insensitive. Blank, repeated or unknown values fail validation. Category ordering uses ordinal name then UUID. Children, standalone schemes and flat results use SQL name then ID. There is no paging or lazy expansion. A category contains only `id`, `name` and `children`.
+
+GET enter-price-schema-for-selection?view=tree
+
+```json
+{
+  "pricingSchemeType":1,
+  "categories":[{"id":"10000000-0000-4000-8000-000000000001","name":"Civilian Vehicles","children":[
+    {"id":"11000000-0000-4000-8000-000000000001","name":"Passenger Car","salary":20,"pricingSchemeType":1}
+  ]}],
+  "standaloneSchemes":[{"id":"11000000-0000-4000-8000-000000000002","name":"VIP","salary":100,"pricingSchemeType":1}]
+}
+```
+
+GET GetWithoudPagination?view=tree
+
+```json
+{
+  "pricingSchemeType":2,
+  "categories":[{"id":"20000000-0000-4000-8000-000000000001","name":"Civilian","children":[
+    {"id":"22000000-0000-4000-8000-000000000001","name":"Monthly","price":500,"durationType":1,"durationValue":30,"pricingSchemeType":2}
+  ]}],
+  "standaloneSchemes":[]
+}
+```
+
+GET GetRepeated?view=tree uses the same `PricingScheme.EligibleForExit` predicate as flat mode.
+
+```json
+{
+  "pricingSchemeType":3,
+  "categories":[{"id":"30000000-0000-4000-8000-000000000001","name":"Civilian","children":[
+    {"id":"33000000-0000-4000-8000-000000000001","name":"Hourly Rate","price":10,"durationType":2,"totalHours":1,"isRepeated":true,"pricingSchemeType":3}
+  ]}],
+  "standaloneSchemes":[]
+}
+```
+
+Empty Entrance tree and the corresponding flat response
+
+```json
+{"pricingSchemeType":1,"categories":[],"standaloneSchemes":[]}
+```
+
+```json
+[]
+```
+
+POST AddOrder replaces one global sequence with positive, distinct positions. Only leaf IDs are valid. GET GetOrder stays flat, ordered by `count`. Standalone rows have null `categoryId` and `categoryName`.
+
+```json
+{"orderSchema":[{"pricingSchemaId":"33000000-0000-4000-8000-000000000001","count":1}]}
+```
+
+```json
+[{"id":"33000000-0000-4000-8000-000000000001","name":"Hourly Rate","categoryId":"30000000-0000-4000-8000-000000000001","categoryName":"Civilian","pricingSchemeType":3,"price":10,"durationType":2,"totalHours":1,"isRepeated":true,"count":1}]
+```
+
+### ProblemDetails
+
+Read the stable code from `errors[].code`. Messages use the existing English and Arabic resources. FluentValidation adds `Validation.`. Database deadlocks and concurrency conflicts retain the shared 409 mapping. Other database failures retain the infrastructure mapping. Unexpected exceptions on these pricing and current membership paths return a generic localized message. For example, an unexpected read failure returns 500 with `Unknown.Exception` and no internal diagnostic text.
+
+| Status | Codes |
+|---|---|
+| 404 | `PricingCategory.NotFound`, `PricingScheme.NotFound` |
+| 409 | `PricingCategory.Name.AlreadyExists`, `PricingCategory.Delete.HasChildren`, `PricingScheme.Name.AlreadyExistsInCategory`, `EnterPriceSchema.Name.AlreadyExists` |
+| 422 | `Validation.PricingCategory.Name.Invalid`, `Validation.PricingCategory.Type.Invalid`, `PricingCategory.Type.Immutable`, `PricingCategory.TypeMismatch` |
+| 422 | `Validation.PricingScheme.CategoryId.Invalid` for writes, `PricingScheme.CategoryId.Invalid` for GetAll, `PricingScheme.SelectionView.Invalid`, `PricingScheme.CategoryFilter.Conflict` |
+| 422 | Existing general standalone duplicate `Validation.AsyncPredicateValidator`, existing type/price/duration checks including `PricingScheme.Type.Immutable` and `Validation.PricingScheme.Fields.Invalid` |
+
+```json
+{
+  "type":"about:blank#conflict","title":"Conflict","status":409,
+  "detail":"A pricing scheme with this name already exists in this category.",
+  "instance":"/api/PricingSchema/Update","traceId":"sample-trace",
+  "errors":[{"code":"PricingScheme.Name.AlreadyExistsInCategory","message":"A pricing scheme with this name already exists in this category.","type":"Conflict","retryAfter":null}]
+}
+```
+
 ## FIN-021 operational pricing configuration
 
 `GET /api/ParkingConfiguration/Operational` takes a bearer token and no parameters or request body. A successful `200` response contains exactly two fields and carries `Cache-Control: no-store`.

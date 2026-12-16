@@ -23,6 +23,13 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetAll
                 return Result<Pagination<GetAllPricingSchemaQueryResponse>>.Fail(Error.Validation(
                     "PricingScheme.Type.Invalid", PricingSchemeRules.Message("PricingScheme.Type.Invalid")));
 
+            if (request.CategoryId.HasValue && request.StandaloneOnly)
+                return Result<Pagination<GetAllPricingSchemaQueryResponse>>.Fail(Error.Validation(
+                    "PricingScheme.CategoryFilter.Conflict", PricingSchemeRules.Message("PricingScheme.CategoryFilter.Conflict")));
+            if (request.CategoryId == Guid.Empty)
+                return Result<Pagination<GetAllPricingSchemaQueryResponse>>.Fail(Error.Validation(
+                    "PricingScheme.CategoryId.Invalid", PricingSchemeRules.Message("PricingScheme.CategoryId.Invalid")));
+
             var spec = new GetAllPricingSchemaSpecification(request);
             var result = _repo.GetWithSpec(spec);
             var response = new Pagination<GetAllPricingSchemaQueryResponse>

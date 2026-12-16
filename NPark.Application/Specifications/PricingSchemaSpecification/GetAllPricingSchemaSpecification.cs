@@ -15,6 +15,11 @@ namespace NPark.Application.Specifications.PricingSchemaSpecification
             if (request.PricingSchemeType is { } type)
                 AddCriteria(x => x.Type == type);
 
+            if (request.CategoryId is { } categoryId)
+                AddCriteria(x => x.CategoryId == categoryId);
+            if (request.StandaloneOnly)
+                AddCriteria(x => x.CategoryId == null);
+
             ApplyPaging(request.PageNumber, request.PageSize);
             if (request.OrderSort == BuildingBlock.Domain.Enums.OrderSort.Newest)
             {
@@ -28,6 +33,8 @@ namespace NPark.Application.Specifications.PricingSchemaSpecification
             }
             Select(x => new GetAllPricingSchemaQueryResponse
             {
+                CategoryId = x.CategoryId,
+                CategoryName = x.Category == null ? null : x.Category.Name,
                 PricingSchemeType = x.Type,
                 Id = x.Id,
                 Name = x.Name,

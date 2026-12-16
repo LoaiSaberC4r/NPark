@@ -4,8 +4,8 @@ using BuildingBlock.Application.Abstraction;
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Query.GetEnterPriceSchemasForSelection
 {
-    public sealed record GetEnterPriceSchemasForSelectionQuery
-        : IQuery<IReadOnlyList<GetEnterPriceSchemasForSelectionResponse>>;
+    public sealed record GetEnterPriceSchemasForSelectionQuery(bool Tree = false)
+        : IQuery<IReadOnlyList<PricingSelectionRow<GetEnterPriceSchemasForSelectionResponse>>>;
 
     public sealed record GetEnterPriceSchemasForSelectionResponse
     {

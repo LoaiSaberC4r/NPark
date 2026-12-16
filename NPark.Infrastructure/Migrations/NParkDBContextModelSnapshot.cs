@@ -1188,6 +1188,9 @@ namespace NPark.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("CategoryId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime>("CreatedOnUtc")
                         .HasColumnType("datetime2");
 
@@ -1237,11 +1240,51 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasIndex("Type");
 
+                    b.HasIndex("CategoryId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PricingSchemes_CategoryId_Name")
+                        .HasFilter("[CategoryId] IS NOT NULL");
+
+                    b.HasIndex("CategoryId", "Type");
+
                     b.ToTable("PricingSchemes", null, t =>
                         {
                             t.HasCheckConstraint("CK_PricingSchemes_CategoryFields", "([PricingSchemeType] = 1 AND [IsEnterPriceSchema] = 1 AND [IsRepeated] = 0\r\n    AND [Salary] > 0 AND [DurationType] = 1 AND [TotalDays] IS NOT NULL AND [TotalDays] = 1\r\n    AND [TotalHours] IS NULL AND [StartTime] IS NULL AND [EndTime] IS NULL)\r\nOR ([PricingSchemeType] = 2 AND [IsEnterPriceSchema] = 0 AND [IsRepeated] = 0 AND [Salary] >= 0\r\n    AND (([DurationType] = 1 AND [TotalDays] IS NOT NULL AND [TotalDays] > 0 AND [TotalHours] IS NULL)\r\n      OR ([DurationType] = 2 AND [TotalHours] IS NOT NULL AND [TotalHours] > 0 AND [TotalDays] IS NULL)\r\n      OR ([DurationType] = 3 AND ([TotalDays] IS NULL OR [TotalDays] > 0) AND [TotalHours] IS NULL))\r\n    AND (([StartTime] IS NULL AND [EndTime] IS NULL)\r\n      OR ([StartTime] IS NOT NULL AND [EndTime] IS NOT NULL AND [EndTime] > [StartTime])))\r\nOR ([PricingSchemeType] = 3 AND [IsEnterPriceSchema] = 0 AND [IsRepeated] = 1\r\n    AND [Salary] >= 0 AND [DurationType] = 2 AND [TotalHours] IS NOT NULL AND [TotalHours] > 0\r\n    AND [TotalDays] IS NULL AND [StartTime] IS NULL AND [EndTime] IS NULL)");
 
                             t.HasCheckConstraint("CK_PricingSchemes_Type", "[PricingSchemeType] IN (1, 2, 3)");
+                        });
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.PricingSchemeCategory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedOnUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ModifiedOnUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("int")
+                        .HasColumnName("PricingSchemeType");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Type", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PricingSchemeCategories_Type_Name");
+
+                    b.ToTable("PricingSchemeCategories", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PricingSchemeCategories_Type", "[PricingSchemeType] IN (1, 2, 3)");
                         });
                 });
 
@@ -1665,11 +1708,11 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasIndex("CollectedBy");
 
+                    b.HasIndex("GateId");
+
                     b.HasIndex("RequestId")
                         .IsUnique()
                         .HasFilter("[RequestId] IS NOT NULL");
-
-                    b.HasIndex("GateId");
 
                     b.HasIndex("GateId", "CollectedBy", "CollectedAt");
 
@@ -2230,6 +2273,18 @@ namespace NPark.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.PricingScheme", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.PricingSchemeCategory", "Category")
+                        .WithMany("PricingSchemes")
+                        .HasForeignKey("CategoryId", "Type")
+                        .HasPrincipalKey("Id", "Type")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_PricingSchemes_Category_Type");
+
+                    b.Navigation("Category");
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.RolePermission", b =>
                 {
                     b.HasOne("NPark.Domain.Entities.Permission", "Permission")
@@ -2466,6 +2521,11 @@ namespace NPark.Infrastructure.Migrations
             modelBuilder.Entity("NPark.Domain.Entities.PricingScheme", b =>
                 {
                     b.Navigation("ParkingMemberships");
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.PricingSchemeCategory", b =>
+                {
+                    b.Navigation("PricingSchemes");
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.Role", b =>

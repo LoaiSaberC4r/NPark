@@ -780,4 +780,16 @@
   <data name="ParkingWorkflow_EntrySubscriberIdentityMismatch" xml:space="preserve"><value>The subscriber card and vehicle do not identify the same eligible membership.</value></data>
   <data name="ParkingWorkflow_EntryInvalidImage" xml:space="preserve"><value>Upload a valid image for each ticket attachment and scanner photo.</value></data>
   <data name="ParkingWorkflow_VisitorCardAlreadyInUse" xml:space="preserve"><value>This card is already assigned to an active ticket.</value></data>
+  <data name="PricingCategory.NotFound" xml:space="preserve"><value>The pricing category was not found.</value></data>
+  <data name="PricingCategory.Name.AlreadyExists" xml:space="preserve"><value>A category with this name already exists for this pricing type.</value></data>
+  <data name="PricingCategory.Name.Invalid" xml:space="preserve"><value>Enter a category name of 1 to 100 characters.</value></data>
+  <data name="PricingCategory.Type.Invalid" xml:space="preserve"><value>Select a valid pricing scheme type.</value></data>
+  <data name="PricingCategory.Type.Immutable" xml:space="preserve"><value>The pricing category type cannot be changed.</value></data>
+  <data name="PricingCategory.Delete.HasChildren" xml:space="preserve"><value>Move or remove all pricing schemes from this category before deleting it.</value></data>
+  <data name="PricingCategory.TypeMismatch" xml:space="preserve"><value>The pricing scheme and category must have the same type.</value></data>
+  <data name="PricingScheme.Name.AlreadyExistsInCategory" xml:space="preserve"><value>A pricing scheme with this name already exists in this category.</value></data>
+  <data name="PricingScheme.CategoryId.Invalid" xml:space="preserve"><value>The pricing category identifier cannot be empty.</value></data>
+  <data name="PricingScheme.SelectionView.Invalid" xml:space="preserve"><value>Select flat or tree as the pricing view.</value></data>
+  <data name="PricingScheme.CategoryFilter.Conflict" xml:space="preserve"><value>Use either a category filter or standalone schemes only.</value></data>
+  <data name="PricingScheme.Operation.Unexpected" xml:space="preserve"><value>The pricing operation could not be completed.</value></data>
 </root>

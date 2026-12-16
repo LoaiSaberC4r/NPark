@@ -49,6 +49,7 @@ builder.Services.AddSwaggerGen(c =>
     });
 
     c.OperationFilter<ResultPatternOperationFilter>();
+    c.OperationFilter<NPark.Api.Attribute.PricingSelectionOperationFilter>();
 });
 // ---------Serilog-------- /
 builder.AddSerilogBootstrap("NPARK.Api");

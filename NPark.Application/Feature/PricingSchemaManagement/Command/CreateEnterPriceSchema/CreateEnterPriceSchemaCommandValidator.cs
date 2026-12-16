@@ -9,10 +9,14 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.CreateEnterP
     {
         public CreateEnterPriceSchemaCommandValidator()
         {
+            RuleFor(x => x.CategoryId).NotEqual(Guid.Empty)
+                .WithErrorCode("PricingScheme.CategoryId.Invalid")
+                .WithMessage(PricingSchemeRules.Message("PricingScheme.CategoryId.Invalid"));
             RuleFor(x => x.Name)
+                .Cascade(CascadeMode.Stop)
                 .NotEmpty()
                 .WithMessage(ErrorMessage.EnterPriceSchema_Name_Required)
-                .MaximumLength(100)
+                .Must(name => name.Trim().Length <= 100)
                 .WithMessage(ErrorMessage.EnterPriceSchema_Name_MaxLength);
 
             RuleFor(x => x.Salary)

@@ -1,7 +1,5 @@
-﻿using BuildingBlock.Application.Repositories;
-using FluentValidation;
+﻿using FluentValidation;
 using FluentValidation.Results;
-using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
@@ -9,14 +7,15 @@ namespace NPark.Application.Feature.PricingSchemaManagement.Command.Add;
 
 public sealed class AddPricingSchemaCommandValidation : AbstractValidator<AddPricingSchemaCommand>
 {
-    public AddPricingSchemaCommandValidation(IGenericRepository<PricingScheme> repository)
+    public AddPricingSchemaCommandValidation()
     {
+        RuleFor(x => x.CategoryId).NotEqual(Guid.Empty)
+            .WithErrorCode("PricingScheme.CategoryId.Invalid")
+            .WithMessage(PricingSchemeRules.Message("PricingScheme.CategoryId.Invalid"));
         RuleFor(x => x.Name)
             .Cascade(CascadeMode.Stop)
             .NotEmpty().WithMessage(ErrorMessage.IsRequired)
-            .Must(name => name.Trim().Length <= 100).WithMessage(ErrorMessage.EnterPriceSchema_Name_MaxLength)
-            .MustAsync(async (name, ct) => !await repository.IsExistAsync(p => p.Name == name.Trim(), ct))
-            .WithMessage(ErrorMessage.PricingSchemaNameExist);
+            .Must(name => name.Trim().Length <= 100).WithMessage(ErrorMessage.EnterPriceSchema_Name_MaxLength);
 
         RuleFor(x => x.PricingSchemeType).Custom((_, context) =>
         {

@@ -1,21 +1,18 @@
-﻿using BuildingBlock.Application.Abstraction;
+using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
-using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using NPark.Application.Feature.PricingSchemeCategoryManagement.Shared;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.PricingSchemaManagement.Command.Update;
 
-public sealed class UpdatePricingSchemaCommandHandler(IGenericRepository<PricingScheme> repository,
-    ILogger<UpdatePricingSchemaCommandHandler> logger) : ICommandHandler<UpdatePricingSchemaCommand>
+public sealed class UpdatePricingSchemaCommandHandler(IUnitOfWork db) : ICommandHandler<UpdatePricingSchemaCommand>
 {
     public async Task<Result> Handle(UpdatePricingSchemaCommand request, CancellationToken ct)
     {
-        var entity = await repository.GetByIdAsync(request.Id, ct);
+        var entity = await db.Repository<PricingScheme>().GetByIdAsync(request.Id, ct);
         if (entity is null)
             return Result.Fail(new Error("PricingScheme.NotFound", ErrorMessage.PricingSchema_NotFound, ErrorType.NotFound));
 
@@ -24,6 +21,11 @@ public sealed class UpdatePricingSchemaCommandHandler(IGenericRepository<Pricing
 
         var error = PricingSchemeRules.ValidateWrite(entity.Type, request.IsEnterPriceSchema, request.IsRepeated,
             request.DurationType, request.TotalDays, request.TotalHours, request.StartTime, request.EndTime, request.Price);
+        if (error is not null)
+            return Result.Fail(error);
+
+        var target = request.CategoryIdSpecified ? request.CategoryId : entity.CategoryId;
+        error = await PricingSchemeRules.ApplyCategoryAsync(db, entity, target, request.Name, false, ct);
         if (error is not null)
             return Result.Fail(error);
 
@@ -41,17 +43,7 @@ public sealed class UpdatePricingSchemaCommandHandler(IGenericRepository<Pricing
                 break;
         }
 
-        try
-        {
-            await repository.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateException exception) when (exception is not DbUpdateConcurrencyException
-            && exception.InnerException is not SqlException { Number: 1205 })
-        {
-            logger.LogError(exception, "Could not update pricing scheme {PricingSchemeId}.", entity.Id);
-            return Result.Fail(Error.Infra("PricingScheme.Update.Failed", PricingSchemeRules.Message("PricingScheme.Update.Failed")));
-        }
-        logger.LogInformation("Updated {PricingSchemeType} pricing scheme {PricingSchemeId}.", entity.Type, entity.Id);
-        return Result.Ok();
+        error = await PricingCategoryRules.SaveAsync(db, ct);
+        return error is null ? Result.Ok() : Result.Fail(error);
     }
 }

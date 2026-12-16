@@ -1,5 +1,72 @@
 # SQL Server migration
 
+## NPARK-HPR-001 · Pricing hierarchy
+
+Migration `20261216111533_AddPricingSchemeHierarchy` follows `20261214200240_ParkingFinancialSettlementV2`. Use the [idempotent SQL Server delta](PRICING_SCHEME_HIERARCHY.sql) on databases already at that baseline. It does not install missing prerequisites. The design-time factory supports `NPARK_EF_CONNECTION`. The existing `Database:ApplyMigrationsOnStartup` policy remains intact, including disabled-by-default production startup migrations.
+
+### Schema and preservation
+
+| Object | Change |
+|---|---|
+| `PricingSchemeCategories` | UUID primary key `Id`, required `Name nvarchar(100)` and `PricingSchemeType int`, required `CreatedOnUtc datetime2` and nullable `ModifiedOnUtc datetime2` |
+| `CK_PricingSchemeCategories_Type` | Restricts values to 1, 2, 3 |
+| `AK_PricingSchemeCategories_Id_PricingSchemeType` | Alternate principal key on ID and type |
+| `UX_PricingSchemeCategories_Type_Name` | Unique parent name per type using database collation |
+| `PricingSchemes.CategoryId` | Nullable uniqueidentifier without a default or backfill |
+| `IX_PricingSchemes_CategoryId_PricingSchemeType` | Supports the composite relationship |
+| `UX_PricingSchemes_CategoryId_Name` | Unique for `CategoryId IS NOT NULL` only |
+| `FK_PricingSchemes_Category_Type` | (`CategoryId`, `PricingSchemeType`) references (`Id`, `PricingSchemeType`) with SQL Server NO ACTION |
+
+The mapping uses existing assembly configuration discovery. Both entities use audit fields without soft-delete filtering. The EF model snapshot also reorders two existing index declarations without changing their SQL. The migration leaves type and financial checks in place. All existing leaves start standalone. It inserts no categories and rewrites no pricing IDs, prices, names, membership validity, orders, pending requests, tickets, archives, payments or settlements.
+
+### Preflight and deployment
+
+1. Confirm the target instance, database, current migration history and deployment window. Rehearse on a restored copy. Take a verified restorable backup with the database owner before applying schema changes. Record baseline counts, scheme IDs, names, amounts, membership references, order positions and payment totals for comparison.
+2. Use a deployment identity with permission to create the table, constraints and indexes, alter `PricingSchemes` and update migration history. Check available space and allow for schema locks and index builds. Pause competing migrations and application writers during deployment.
+3. Run these read-only checks. On first application the last migration should be ParkingFinancialSettlementV2, both new objects should be absent and the invalid type query should return no rows. Investigate any partial deployment or unexpected migration history before proceeding.
+
+```sql
+SELECT DB_NAME() AS TargetDatabase, SERVERPROPERTY('ServerName') AS TargetInstance;
+SELECT TOP (3) MigrationId FROM dbo.__EFMigrationsHistory ORDER BY MigrationId DESC;
+SELECT OBJECT_ID(N'dbo.PricingSchemeCategories') AS CategoryTable,
+       COL_LENGTH(N'dbo.PricingSchemes', N'CategoryId') AS AssignmentColumn;
+SELECT Id, Name, Salary, PricingSchemeType FROM dbo.PricingSchemes ORDER BY Id;
+SELECT Id FROM dbo.PricingSchemes WHERE PricingSchemeType NOT IN (1,2,3);
+SELECT Id, PricingSchemeId, EndDate FROM dbo.ParkingMemberships ORDER BY Id;
+SELECT Id, PricingSchemaId, [Count] FROM dbo.OrderPricingSchemas ORDER BY [Count];
+SELECT COUNT_BIG(*) AS Payments, SUM(Amount) AS Total FROM dbo.MembershipTransactions;
+```
+
+4. Apply the reviewed SQL before starting the upgraded API, using a client that understands `GO` and stops on errors. Keep quoted identifiers enabled for the filtered index. Example for a disposable rehearsal database with integrated authentication follows.
+
+```powershell
+sqlcmd -S '(localdb)\NParkHPR001' -E -b -I -d NParkHPR001_Rehearsal -i docs/PRICING_SCHEME_HIERARCHY.sql
+```
+
+5. Confirm one history row, a trusted FK, enabled indexes and unchanged baseline data. Immediately after initial migration, both counts below should be zero. Re-execution on a migrated schema skips the recorded migration and preserves later category assignments.
+
+```sql
+SELECT COUNT(*) AS HistoryRows FROM dbo.__EFMigrationsHistory
+WHERE MigrationId = N'20261216111533_AddPricingSchemeHierarchy';
+SELECT COUNT(*) AS Parents FROM dbo.PricingSchemeCategories;
+SELECT COUNT(*) AS Assigned FROM dbo.PricingSchemes WHERE CategoryId IS NOT NULL;
+SELECT name, is_disabled, is_not_trusted, delete_referential_action_desc
+FROM sys.foreign_keys WHERE name = N'FK_PricingSchemes_Category_Type';
+SELECT name, is_disabled, is_unique, filter_definition FROM sys.indexes
+WHERE name IN (N'UX_PricingSchemeCategories_Type_Name', N'UX_PricingSchemes_CategoryId_Name',
+               N'IX_PricingSchemes_CategoryId_PricingSchemeType');
+```
+
+Regenerate from the repository root after a Release build.
+
+```powershell
+dotnet ef migrations script 20261214200240_ParkingFinancialSettlementV2 20261216111533_AddPricingSchemeHierarchy --idempotent --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build --output docs/PRICING_SCHEME_HIERARCHY.sql
+```
+
+### Rollback and recovery
+
+**Destructive rollback requires explicit approval and a verified backup.** Down removes the relationship, parent table, indexes and assignment column. It permanently loses all categories and assignments created since deployment. Export them before rollback if needed. Reapplying the migration cannot reconstruct them. Duplicate leaf names may become ambiguous in older clients. Coordinate application compatibility, stop writes and review those names before any downgrade. Prefer a forward correction when possible. The down/up rehearsal used only an isolated test database. See [verification](TEST_RESULTS.md).
+
 ## Parking Finance V2
 
 The 15 December hardening adds no schema migration, role, backfill or repair. Use the existing V2 delta. The [diagnostics](PARKING_FINANCE_DIAGNOSTICS.sql) accept the membership baseline and V2. They compile the optional V2 timestamp and mode checks only when both columns exist.
