@@ -1,5 +1,93 @@
 # Verification
 
+## PR 15 correction verification
+
+17 December 2026 · `codex/npark-exit-backend-v2` · code `75a6dd6` · starting head `c1f541c`. The [correction report](EXIT_BACKEND_REPORT.md#pr-15-correction-report) identifies the findings, changes and deployment blockers.
+
+**220 discovered, 220 passed, 0 failed, 0 skipped on the first corrected-build run.** All six groups returned 0. No reruns were needed. The combined TRX files had 220 distinct IDs and 220 distinct case-sensitive test names, with no missing or extra names against discovery. The 25 focused passes are counted separately.
+
+### Isolated environment
+
+Windows 10 x64, .NET SDK 11.0.101, .NET 8.0.34 test host, EF CLI 9.0.10 and SQL Server 2025 LocalDB 17.0.4025.3. Dedicated instance `NParkFix15` with the existing disposable SQL test fixtures and real migrations. Each Mosquitto broker used its own temporary configuration with `listener <port> 127.0.0.1`, anonymous access limited to that local test setup and persistence disabled. Each full-suite test process had its own environment and broker port. No site database, shared broker, camera or physical controller.
+
+### Commands and exit codes
+
+Executed from the repository root with PowerShell. Log redirections omitted. The setup, repository, build and model checks below each returned 0. The database and port settings were scoped to the test processes.
+
+```powershell
+git status --short
+git log -1 --oneline
+git -c credential.interactive=false fetch origin master codex/npark-exit-backend-v2 refs/pull/15/head
+git rev-parse HEAD origin/master origin/codex/npark-exit-backend-v2
+git log --oneline c1f541c..origin/codex/npark-exit-backend-v2
+dotnet --info
+dotnet ef --version
+sqllocaldb create NParkFix15 17.0 -s
+$dir = Join-Path $env:TEMP 'npark-pr15-corrections'
+$env:NPARK_TEST_SQL = 'Server=(localdb)\NParkFix15;Integrated Security=True;TrustServerCertificate=True;Connect Timeout=30'
+$env:NPARK_EF_CONNECTION = $env:NPARK_TEST_SQL + ';Database=NParkFix15Rehearsal'
+sqlcmd -S '(localdb)\NParkFix15' -d master -E -b -Q 'SELECT @@VERSION' -W
+dotnet restore NPark.sln
+# Probe each dedicated local listener, ports 39751 through 39756
+mosquitto_pub -h 127.0.0.1 -p $port -t test/connect -m ping -q 1
+dotnet build NPark.Api/NPark.Api.csproj --configuration Release --no-restore
+dotnet build NPark.Tests/NPark.Tests.csproj --configuration Release --no-restore
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --configuration Release --no-build
+git diff --check
+git diff --cached --check
+```
+
+The final incremental API build reported 8 warnings and the test build 9 warnings, both with zero errors. Restore included existing NU1603 resolution of Serilog.Expressions 4.0.0 for requested 3.4.2 and NU1902/NU1903 advisories for ImageSharp, MailKit and MimeKit. Earlier builds also reported nullable, obsolete API and analyzer warnings. No package upgrades. EF reported no pending model changes. No new migration generated or applied.
+
+### Focused verification
+
+Each selection returned 0 on its first execution. Each had zero failures and skips. These results overlap the full suite and are excluded from the total. The first filter ran before the other new tests were added. The races selection used its own build output while the earlier run was still active.
+
+```powershell
+$env:NPARK_TEST_MQTT_PORT = '39751'
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~Pr15|FullyQualifiedName~ExitV2Lpr|FullyQualifiedName~ExitV2Active" --logger "console;verbosity=normal" --logger "trx;LogFileName=policy.trx" --results-directory "$dir"
+$env:NPARK_TEST_MQTT_PORT = '39752'
+dotnet build NPark.Tests/NPark.Tests.csproj --configuration Release --no-restore --output "$dir/racesbin"
+dotnet vstest "$dir/racesbin/NPark.Tests.dll" --TestCaseFilter:"FullyQualifiedName~Pr15Base|FullyQualifiedName~Pr15LprOwns|FullyQualifiedName~Pr15Overnight|FullyQualifiedName~Pr15Lost|FullyQualifiedName~Pr15Hardware" --Logger:"console;verbosity=normal" --Logger:"trx;LogFileName=races.trx" --ResultsDirectory:"$dir"
+$env:NPARK_TEST_MQTT_PORT = '39753'
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~Pr15Mapping|FullyQualifiedName~ExitV2ChangedController" --logger "console;verbosity=normal" --logger "trx;LogFileName=mapping.trx" --results-directory "$dir"
+$env:NPARK_TEST_MQTT_PORT = '39754'
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~Pr15FailedLpr|FullyQualifiedName~Pr15FreshReading|FullyQualifiedName~Pr15Frontend" --logger "console;verbosity=normal" --logger "trx;LogFileName=channels.trx" --results-directory "$dir"
+```
+
+| Run | Passed | Key observations |
+|---|---:|---|
+| policy | 14 | Scoped Supervisor access and denials, card-only and plated visitors, SQL count and paging, current-state captures, terminal history, reboot, replay and competing gates |
+| races | 6 | Both ticket-lock orderings for base and overnight payments, lost HTTP response, late ACK against a new command, capture archival and mixed Supervisor settlement concurrent with hardware archive |
+| mapping | 2 | Four operation types checked before claim. A protected writer blocks dispatch, and a controlled publisher blocks the next writer through settlement |
+| channels | 3 | Independent ordinary sanction evidence, QR and legacy requests after LPR failure, keyed replay during a different operation and Frontend mode after failure |
+
+### Full corrected-build regression
+
+```powershell
+dotnet test NPark.Tests/NPark.Tests.csproj -c Release --no-build --list-tests
+# Per process with its own port, filter and TRX
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --logger "console;verbosity=normal" --filter $filter --logger "trx;LogFileName=full$i.trx" --results-directory "$dir"
+```
+
+Discovery returned 0. Distribute ParkingWorkflowIntegrationTests methods by zero-based discovery index modulo six. Assign remaining sorted distinct classes by the same rule. Join `FullyQualifiedName=NPark.Tests.ParkingWorkflowIntegrationTests.<method>` and `FullyQualifiedName~NPark.Tests.<class>.` clauses with VSTest OR. The local `full0.filter` through `full5.filter` files preserve the actual selections. Each process used Start-Process with a separate NPARK_TEST_MQTT_PORT. Compare the case-sensitive multiset of the test names in TRX to discovery and check distinct test IDs.
+
+| Group | Additional classes | Broker port | Passed | Failed | Skipped | Exit |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | DatabaseStartupTests, ParkingEventProtocolTests | 39751 | 41 | 0 | 0 | 0 |
+| 1 | ExitConfigurationTests, ParkingFinanceTests | 39752 | 25 | 0 | 0 | 0 |
+| 2 | GateProtocolTests, PricingHierarchyDomainTests | 39753 | 48 | 0 | 0 | 0 |
+| 3 | LegacyMigrationTests, PricingSchemeDomainTests | 39754 | 29 | 0 | 0 | 0 |
+| 4 | MembershipLifecycleTests, PricingSchemeMigrationTests | 39755 | 28 | 0 | 0 | 0 |
+| 5 | MembershipMigrationTests, VehicleNumberNormalizerTests | 39756 | 49 | 0 | 0 | 0 |
+
+### What the tests establish
+
+- The real SQL ticket locks were paused after acquisition until a second handler requested the same lock. Both payment orderings preserved attribution and one payment. The separate outstanding ordinary sanction scenario uses independent SQL fixture evidence for an existing charge. The normal Create endpoint adds both a new charge and its payment. The real overnight payment tests use the HTTP API and require one validity renewal.
+- The loopback simulator observed fresh 16-byte commands and sent correlated ACK frames. A late ACK for a timed-out command left the newer command Published. Its own successful ACK completed the exit. A discarded collection response was recoverable from the live ticket and archive. The same external IDs recovered their original outcomes after restart and capture archival. Mixed settlement raced actual ACK processing and archive completion without duplicate source keys or republishing.
+- Mapping protection was tested with the real SQL configuration update and dispatch worker plus a controlled publisher. Some state and error-code tests inject lifecycle states directly. A successful automated test is not evidence of physical movement.
+- No physical, deployed sender, production credentials, broker ACL/TLS, live IIS, multi-host failover, production load or Angular acceptance tests were performed. These require the coordinated staging environment. No independent search/details changes or coverage claims.
+
 ## Exit page backend V2
 
 16 December 2026 · `codex/npark-exit-backend-v2` · implementation `425cd54` · base `82182e2`. See the [implementation report](EXIT_BACKEND_REPORT.md).

@@ -1,6 +1,6 @@
 # API contracts
 
-## NPARK-EXIT-BACKEND-V2 · 16 December 2026
+## NPARK-EXIT-BACKEND-V2 · PR #15 corrections · 17 December 2026
 
 This section supersedes older exit, gate, LPR, notification and default-mode notes below. See [Angular integration](FRONTEND_INTEGRATION.md) and [release and rollback](EXIT_BACKEND_REPORT.md). JSON uses camelCase, GUIDs as strings, decimal amounts in EGP, local Cairo ticket times, UTC instants ending in Z and ISO calendar dates. A question mark indicates a nullable value.
 
@@ -84,7 +84,9 @@ Amounts are decimals and counts are integers. Transaction category is Base or Sa
 
 ### Active tickets V2
 
-`GET /api/Ticket/TicketsInsideParkV2?searchText=TEST&pageNumber=1&pageSize=25` requires the current ExitCashier grant and GetTickets. No caller-supplied scope. Search is a trimmed substring on the normalized plate or subscriber card. The maximum is 200 characters. Page and size default to 1 and 25, size 1–100. Invalid bounds or a 32-bit offset overflow return 422 ActiveTickets.Invalid. HTTP 200 includes empty pages. Results sort by StartDate descending then ticket ID ascending.
+`GET /api/Ticket/TicketsInsideParkV2?searchText=TEST&pageNumber=1&pageSize=25` accepts an active ExitCashier or a Supervisor authorized at an exit gate. Both require a valid JWT, the current database role and GetTickets in both the JWT and database. The cashier must also own the current occupancy and session. A Supervisor needs no occupancy. Missing authentication returns 401. Missing or revoked permission, a missing gate, an entrance gate, a stale cashier grant or an unauthorized role including Admin returns 403. This read grants no permission to collect, sanction, exit or open a gate.
+
+The selected gate determines the parking system. Search uses a trimmed substring on the normalized plate or any non-null card number. Visitor cards with and without a vehicle and subscriber cards support full and partial text search. For example, `searchText=0007654` can match card `00076541`. Keep leading zeros. The server applies scope, lifecycle and search before counting and paging. Query parameters and JSON fields are unchanged. The maximum is 200 characters. Page and size default to 1 and 25, size 1–100. Invalid bounds or a 32-bit offset overflow return 422 ActiveTickets.Invalid. HTTP 200 includes empty pages. Results sort by StartDate descending then ticket ID ascending.
 
 ```json
 {
@@ -134,7 +136,26 @@ HTTP 200 example for a denied business action
 
 Disposition values are FrontendAccepted (also entrance), BackendAccepted, OperationReused, DuplicateSuppressed, NotEligible and Rejected (InvalidExitGate). The display plate and comparison key differ. Capture, duplicate reference and ticket IDs are nullable GUIDs. Reason and operation are nullable. Pending, Published and Acknowledged operations return 202. Other dispositions and terminal results return 200. Inspect the nested status even on replay. A duplicate may identify the original attempt. Same external ID reuses its capture, even after capture archival. An attempt on another gate does not disclose its ID.
 
-New operations have nullable `source` (Human, Lpr, MqttQr or MqttEntry) and `captureId` (Lpr only). Existing historical rows have null source. The original server LPR capture ID is its operation ID when a new command is accepted. Separate readings and reused operations can have different capture IDs. Use operation.operationId for status. GateMappingChanged and EntryControllerChanged are terminal dispatch failures. Gate.MappingBusy means a configuration write could not acquire its lock. A fresh human retry after a failed automatic operation needs a new requestId. Repeated detection cannot authorize a retry. No new financial transaction is implied by any LPR response.
+New operations have nullable `source` (Human, Lpr, MqttQr or MqttEntry) and `captureId` (Lpr only). Existing historical rows have null source. The original server LPR capture ID is its operation ID when a new command is accepted. Separate readings and reused operations can have different capture IDs. Use operation.operationId for status. GateMappingChanged and EntryControllerChanged are terminal dispatch failures. Gate.MappingBusy means a configuration write could not acquire its lock. Use a new requestId for a new intentional human action. A genuinely new camera reading can independently authorize a fresh operation immediately. No new financial transaction is implied by any LPR response.
+
+### PR 15 capture identity and fresh attempts
+
+Use a distinct `externalCaptureId` UUID for each camera observation and keep it stable for transport retries. The authenticated device ID and external UUID identify an existing receipt. The bound gate, parking configuration and normalized plate fingerprint must match. Reusing an ID with conflicting data returns 409 `Lpr.CaptureConflict` after device authorization. Invalid device or scope still fails authentication or authorization. Historical receipts remain valid after restart and raw capture archival. No new HTTP status, DTO or reason code was added.
+
+| Result | Meaning for the caller |
+|---|---|
+| `DuplicateSuppressed` | An exact replay returns the original captureId and duplicateOf equal to that captureId, plus its original reason and any associated operation at its current status. No new operation, charge, renewal or actionable capture event. An earlier refusal remains a refusal on replay even if the ticket has since been paid. |
+| `FrontendAccepted` | A fresh reading is available to the gate client for assisted validation. It grants no exit authorization. Entrance handling is unchanged. |
+| `BackendAccepted` | The new captureId is the new operationId. Track its distinct decimal-string commandId. |
+| `OperationReused` | An existing same-gate operation supplies the authoritative operationId. The observing capture has its own identity. No additional hardware command. Acknowledged means archive completion is still outstanding. |
+| `NotEligible` | No command was authorized. Inspect reasonCode, for example BasePaymentRequired, SanctionPaymentRequired, OvernightPenaltyRequired, TicketNotFound, AmbiguousTicket or GateOperationPending. A conflicting gate's operation ID is withheld. |
+| `Rejected` | An invalid Backend controller mapping returns InvalidExitGate. A new reading can be evaluated once mapping is valid. |
+
+Each new UUID and each independently received request without a UUID gets a current-state evaluation. A matching plate and timestamp alone cannot establish replay. `LprExit:DuplicateCaptureWindowSeconds` retains its default 5 and startup validation for compatibility. It does not throttle exit evaluation or suppress fresh Frontend events. Without stable IDs the server cannot distinguish a transport retry from a new reading. A repeated unkeyed delivery after a terminal outcome can cause a second physical movement.
+
+For example, capture A can return NotEligible with OvernightPenaltyRequired. After the cashier confirms payment, a replay of A returns DuplicateSuppressed with the original reason. A fresh capture B can immediately return BackendAccepted. If B times out, a new eligible capture C can authorize a different command on the same ticket. A late ACK for B can never complete C. The recovery worker never initiates C on its own.
+
+Failed, TimedOut and Unknown remain terminal for the original operation. `GateFreshRequestRequired` still protects POST `/api/Gate/operations/{operationId}/retry` against retransmission. A historical LPR failure no longer blocks QR or legacy unkeyed exit requests. Only a stable human requestId identifies an HTTP replay after termination. Authorization, controller checks and ticket reservations still apply to every new attempt.
 
 ## Entry page backend · ENTRY-BE-001 through ENTRY-BE-006
 
