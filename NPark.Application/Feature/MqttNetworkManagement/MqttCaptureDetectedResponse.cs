@@ -2,6 +2,7 @@ namespace NPark.Application.Feature.MqttNetworkManagement
 {
     public sealed record MqttCaptureDetectedResponse
     {
+        public Guid? GateId { get; init; }
         public string DeviceId { get; init; } = string.Empty;
 
         public bool CaptureId { get; init; }

@@ -2,6 +2,9 @@
 {
     public sealed record GetGateConnectionInfoQueryResponse
     {
+        public NPark.Domain.Enums.GateType GateType { get; init; }
+        public string LprAutomationMode { get; init; } = string.Empty;
+        public bool EnableExitGateMqtt { get; init; }
         public Guid GateId { get; init; }
         public string? PcIp { get; init; }
         public string? LprIp { get; init; }

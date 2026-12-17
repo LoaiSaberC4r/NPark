@@ -181,6 +181,10 @@ namespace NPark.Infrastructure.Migrations
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("rowversion");
 
+                    b.Property<string>("Source")
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
@@ -321,6 +325,77 @@ namespace NPark.Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("LprCapturesArchive", (string)null);
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.LprCaptureReceipt", b =>
+                {
+                    b.Property<Guid>("CaptureId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ControllerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DeviceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
+                    b.Property<string>("Disposition")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid?>("DuplicateOf")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("ExternalId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("GateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("LastReplayAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("OperationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("ParkingId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PlateHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("ReasonCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("TicketId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("CaptureId");
+
+                    b.HasIndex("OperationId");
+
+                    b.HasIndex("DeviceId", "ExternalId")
+                        .IsUnique()
+                        .HasFilter("[ExternalId] IS NOT NULL");
+
+                    b.HasIndex("DeviceId", "GateId", "PlateHash", "ReceivedAtUtc");
+
+                    b.ToTable("LprCaptureReceipts", (string)null);
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.MembershipHistory", b =>
@@ -2105,6 +2180,14 @@ namespace NPark.Infrastructure.Migrations
                     b.HasOne("NPark.Domain.Entities.PendingEntryRequest", null)
                         .WithMany()
                         .HasForeignKey("EntryRequestId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("NPark.Domain.Entities.LprCaptureReceipt", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.GateOperation", null)
+                        .WithMany()
+                        .HasForeignKey("OperationId")
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 

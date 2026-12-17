@@ -10,7 +10,7 @@ public sealed class GateOperation : Entity<Guid>
     public GateOperation(Guid id, Guid? ticketId, Guid gateId, Guid? userId,
         ushort controllerId, GateOperationType type, DateTime utc, bool isAutomaticVisitorEntry = false,
         GateOperationCompletionMode completionMode = GateOperationCompletionMode.Hardware,
-        Guid? entryRequestId = null, Guid? entryAttemptKey = null)
+        Guid? entryRequestId = null, Guid? entryAttemptKey = null, string? source = null)
     {
         if (completionMode != GateOperationCompletionMode.Hardware &&
             (completionMode != GateOperationCompletionMode.Software || type != GateOperationType.Exit ||
@@ -20,6 +20,7 @@ public sealed class GateOperation : Entity<Guid>
             entryAttemptKey.HasValue && !entryRequestId.HasValue)
             throw new InvalidOperationException("A pending entry attempt requires an entry request, ticket and actor.");
 
+        Source = source;
         Id = id;
         TicketIdSnapshot = ticketId;
         ReservedTicketId = ticketId;
@@ -36,6 +37,7 @@ public sealed class GateOperation : Entity<Guid>
         CreatedAtUtc = utc;
     }
 
+    public string? Source { get; private set; }
     public long CommandId { get; private set; }
     public Guid? EntryRequestId { get; private set; }
     public Guid? EntryAttemptKey { get; private set; }
@@ -88,12 +90,12 @@ public sealed class GateOperation : Entity<Guid>
         Release();
     }
 
-    public void RejectEntryDispatch()
+    public void RejectDispatch()
     {
-        if (EntryRequestId is null || Status != GateOperationStatus.Pending || DispatchStartedAtUtc.HasValue)
-            throw new InvalidOperationException("Only an unclaimed pending entry can be rejected before dispatch.");
+        if (CompletionMode != GateOperationCompletionMode.Hardware || Status != GateOperationStatus.Pending || DispatchStartedAtUtc.HasValue)
+            throw new InvalidOperationException("Only an unclaimed pending operation can be rejected before dispatch.");
         Status = GateOperationStatus.Failed;
-        ErrorCode = "EntryControllerChanged";
+        ErrorCode = Type == GateOperationType.Entry ? "EntryControllerChanged" : "GateMappingChanged";
         Release();
     }
 

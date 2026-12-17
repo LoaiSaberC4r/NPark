@@ -165,6 +165,16 @@ namespace NPark.Domain.Entities
     bool hasReceiptPrinterName = false,
     string? receiptPrinterName = null)
         {
+            // A displaced operator must select the gate again even if the assignment is later reversed.
+            if (IsOccupied == true && (GateType != gateType ||
+                isAssigned && assignedTo.HasValue && assignedTo != OccupiedBy))
+            {
+                IsOccupied = false;
+                OccupiedBy = null;
+                OccupancyId = null;
+                OccupancySessionId = null;
+                OccupiedTime = null;
+            }
             GateNumber = gateNumber;
             GateType = gateType;
             LprIp = lprIp;

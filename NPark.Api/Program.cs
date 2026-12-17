@@ -19,6 +19,7 @@ builder.Services.AddScoped<ILprSignalRNotifier, LprSignalRNotifier>();
 builder.Services.AddSingleton<IMqttCaptureSignalRNotifier, MqttCaptureSignalRNotifier>();
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSingleton<NotificationAudience>();
 builder.Services.AddSignalR();
 
 builder.Services.AddSwaggerGen(c =>
@@ -116,8 +117,8 @@ app.UseSwaggerUI();
 app.MapLoggingDiagnostics();
 
 // SignalR Hubs
-app.MapHub<NotificationsHub>("/hubs/notifications");
-app.MapHub<LprHub>("/hubs/lpr");
+app.MapHub<NotificationsHub>("/hubs/notifications", options => options.CloseOnAuthenticationExpiration = true);
+app.MapHub<LprHub>("/hubs/lpr", options => options.CloseOnAuthenticationExpiration = true);
 
 // Controllers
 app.MapControllers();

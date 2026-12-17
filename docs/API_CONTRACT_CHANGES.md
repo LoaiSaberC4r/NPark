@@ -1,5 +1,162 @@
 # API contracts
 
+## NPARK-EXIT-BACKEND-V2 · PR #15 corrections · 17 December 2026
+
+This section supersedes older exit, gate, LPR, notification and default-mode notes below. See [Angular integration](FRONTEND_INTEGRATION.md) and [release and rollback](EXIT_BACKEND_REPORT.md). JSON uses camelCase, GUIDs as strings, decimal amounts in EGP, local Cairo ticket times, UTC instants ending in Z and ISO calendar dates. A question mark indicates a nullable value.
+
+### Operational authorization
+
+Use a bearer JWT from gate selection. For a cashier, the current database role, permission, gate type, assignment, occupied flag, owner, occupancy ID and login session ID must all agree. A login-only token or displaced grant cannot act. The token and database must both include the listed permission. Supervisor and Admin tokens require their own gate context without cashier occupancy. A temporary Supervisor settlement token remains separate. Only exit cashiers may initiate the human ticket exit flow.
+
+| Method and route | Authorized context | Input and successful result |
+|---|---|---|
+| GET `/api/Gate/{gateId}/connection-info` | Selected gate, GetTickets | 200. `gateId`, numeric `gateType` (1 entrance, 2 exit), `pcIp?`, `lprIp?`, `controlIp?`, `qrPrinterName?`, `receiptPrinterName?`, boolean `hasQrPrinterName`, `hasReceiptPrinterName`, `hasScanner?`, `onvifCameraSetting? {id,url}`, `lprAutomationMode` (Backend or Frontend), boolean `enableExitGateMqtt`. User information, query and fragment are stripped from camera URLs. Unsupported URLs become empty. |
+| POST `/api/Ticket/validate-exit-by-text` | Exit, GetTickets | `{text:string}`. 200. QR, then card, then exact vehicle. Returns inputText, matchType?, ticketId?, ticketNumber?, cardNumber?, vehicleNumber?, startDate?, endDate?, isValidForExit, reasonCode, failureReasons, eligibility? and the existing eligibility fields. |
+| GET `/api/Ticket/validate-exit-by-vehicle-number?vehicleNumber=TEST123` | Exit, GetTickets | 200. Exact normalized plate only. Same eligibility fields and ticketId?, vehicleNumber?, startDate?. |
+| POST `/api/Ticket/ScanTicket` | Exit, GetTickets | `{qrCode:string}` (Base64). 200 existing scan projection with eligibility. Malformed QR 422, missing ticket 404. |
+| POST `/api/Ticket/CalculateQrCodeTicketSalary` or `/api/Ticket/CalculateSalaryForSubscriberCommand` | Exit, GetTickets | `{ticketId:guid,sanctionIds?:guid[]}` or `{cardNumber:string,sanctionIds?:guid[]}`. 200 existing quote including ticketId, basePrice, quotedSanctions, validExitDate, outstandingAmount, isValidForExit and reasonCode. Card resolves the issued subscriber ticket. Membership expiry after admission does not change its fee. |
+| POST `/api/Ticket/CollectCashierV2` or `/api/Ticket/CollectCashier` | Exit GetTickets or entrance GenerateTicket, matching pricing mode | `{ticketId:guid,expectedBasePrice:decimal}`. Expected price required in V2. 204 confirmation. For a lost response verify the original amount and actor. |
+| POST `/api/Ticket/VerifyBasePayment` | Same payment cashier and gate, GetTickets | `{ticketId:guid,expectedBasePrice:decimal}`. 200 existing confirmed receipt for Ticket or Archive. See entry receipt and conflict examples below. |
+| POST `/api/TicketExceedTransaction/Create` | Exit, GetTickets | Existing [sanction contract](#confirm-a-sanction-payment). 200 confirmed transaction. Reuse the original idempotency key, selection, amount and validity date for recovery. |
+| POST `/api/Ticket/ExitTicket` | Exit, GetTickets | `{ticketId:guid,requestId?:guid}`. [Operation response](#gate-operations) with source and captureId. Requires the same parking system as the entry. |
+| POST `/api/Gate/open` | Manual GetTickets at selected gate, Entry GenerateTicket at an entrance | See [gate operations](#gate-operations). Clients cannot select a device origin, LockCardButton or exit through this route. |
+| GET `/api/Gate/operations`, GET `/api/Gate/operations/{operationId}`, POST `/api/Gate/operations/{operationId}/retry` | Selected gate, GetTickets | List 200, single 200 or 202. Retry is acknowledged database completion only. Wrong scope or missing record 404. POST `.../{operationId}/reconcile-non-execution` requires a gate Supervisor with CollectTickets and 1–500 characters of evidence. |
+| GET `/api/ParkingConfiguration/Operational` | Selected cashier or Supervisor, GetTickets | 200 existing gateId and numeric priceType (0 Enter or 1 Exit). Invalid grant 403 Configuration.GateForbidden. |
+| GET `/api/Ticket/GetTicketForExit` | Selected gate, GetTickets | Existing gate-bound overview with active session validation. |
+
+Invalid binding 400, missing or invalid JWT 401, invalid grant or scope 403, conflicting state 409, invalid business input 422. Check ProblemDetails `errors[].code`. A challenge may have no body. Infrastructure errors retain existing handling. Sample denial follows.
+
+```json
+{"type":"about:blank#security","title":"Security Error","status":403,"detail":"An authorized gate session is required.","instance":"/api/Ticket/TicketsInsideParkV2","traceId":"example","errors":[{"code":"Gate.Forbidden","message":"An authorized gate session is required.","type":"Security","retryAfter":null}]}
+```
+
+Manual validation returns 200 for business dispositions such as TicketNotFound, AmbiguousTicket and TicketArchived. Scope is applied before ambiguity and archive detection. Existing operation IDs are disclosed only for the same gate. Eligibility and final authorization remain separate. EntryNotConfirmed, BasePaymentRequired, SanctionPaymentRequired, OvernightPenaltyRequired, InvalidExitDate and GateOperationPending preclude a new automatic operation. A paid overnight sanction renews only to the current business date.
+
+### Operational response examples
+
+On GET connection-info the device addresses and printer fields are nullable strings. Gate and camera IDs are GUIDs. The existing camera placeholder can contain an empty GUID and an empty URL. Consumers must accept missing or empty camera settings. Enforce TLS at ingress for REST and hubs. A redirect cannot protect a secret already sent over HTTP.
+
+```json
+{"gateId":"10000000-0000-0000-0000-000000000002","gateType":2,"pcIp":null,"lprIp":"192.0.2.77","controlIp":"2","qrPrinterName":null,"receiptPrinterName":null,"hasQrPrinterName":false,"hasReceiptPrinterName":false,"hasScanner":null,"onvifCameraSetting":{"id":"00000000-0000-0000-0000-000000000000","url":""},"lprAutomationMode":"Backend","enableExitGateMqtt":true}
+```
+
+Text validation success with a business denial follows. The vehicle-only response omits the text-specific inputText, matchType, cardNumber, ticketNumber and endDate fields. A match type can be QrCodeHex, QrCode, VehicleNumber, CardNumber or null. Eligibility includes the recorded monetary breakdown, flags and nullable existing operation ID when available. Failure reasons are code and localized message pairs. A missing or ambiguous ticket has no actionable identity.
+
+```json
+{"inputText":"ABC","matchType":null,"ticketNumber":null,"cardNumber":null,"endDate":null,"ticketId":null,"vehicleNumber":null,"startDate":null,"isValidForExit":false,"reasonCode":"TicketNotFound","reasonMessage":"Ticket not found.","failureReasons":[{"code":"TicketNotFound","message":"Ticket not found."}],"validExitDate":null,"requiresBasePayment":false,"requiresOvernightPenalty":false,"hasOutstandingSanctions":false,"outstandingAmount":0,"existingOperationId":null,"eligibility":null}
+```
+
+ScanTicket returns `{id:guid,startDate:datetime,endDate?:datetime,ticketNumber?:string,ticketInfo?:string,price:decimal,isCollectedByCashier:boolean,eligibility?:ExitEligibility}`. Its invalid QR errors include QrCode.InvalidFormat, QrCode.InvalidBytes and QrCode.InvalidChecksum. The scan can return Ticket.NotFound or 409 AmbiguousTicket. Subscriber quotes reject a missing ticket with 404 TicketNotFound, an ambiguous match with 409 AmbiguousTicket and an unconfirmed admission with 409 EntryNotConfirmed. A quote example with no base fee follows.
+
+```json
+{"ticketId":"40000000-0000-0000-0000-000000000001","enterDate":"2026-12-16T09:00:00","totalSalary":0,"basePrice":0,"exceedPrice":0,"totalPrice":0,"paidAmount":0,"outstandingAmount":0,"quotedSanctions":0,"requiredOvernightAmount":0,"validExitDate":"2026-12-16","reasonCode":"Eligible","requiresOvernightPenalty":false,"isValidForExit":true,"isExitValid":true,"isCollectByCashier":true}
+```
+
+An empty daily overview is `{"totalPrice":0,"ticketInfo":[]}`. It remains a separate read from the all-date balance. Operational pricing returns, for example, `{"gateId":"10000000-0000-0000-0000-000000000002","priceType":1}` or 409 Configuration.OperationalUnavailable.
+
+The operation list accepts optional ticketId GUID, integer controllerId and status filters. Returns up to 100 matching operations, most recent first. Retry takes no body. It can return 409 with a current operation or GateFreshRequestRequired. Reconciliation accepts `{"evidence":"Lane checked by supervisor"}` and records evidence for an eligible Unknown or TimedOut operation. A rejection does not permit resubmission with a different ID. The capture example's nested operation below also illustrates the standalone gate response. A terminal failure uses the same shape with status Failed, TimedOut or Unknown and a reasonCode.
+
+### Outstanding balance for both gate types
+
+`GET /api/Finance/gate-outstanding-balance?gateId={guid}&employeeUserId={guid}&pageNumber=1&pageSize=25` retains all optional parameters. Cashiers need GetTickets and current occupancy at their own type of gate. A gate-bound Supervisor needs CollectTickets. Admin has no operational balance access. Gate mismatch returns 403 Finance.Forbidden. Invalid bounds return 422 Finance.InvalidFilter. The maximum size is 100. Currency, eligibility, review and employee filtering are unchanged. The filter affects transaction count, amount and rows only. There is no shift or date cutoff.
+
+200 example with a single sanction payment
+
+```json
+{
+  "gateId":"10000000-0000-0000-0000-000000000002","currency":"EGP",
+  "totalOutstandingAmount":25,"totalPaymentCount":1,"settlementEligibleAmount":25,"reviewAmount":0,
+  "baseAmount":0,"sanctionAmount":25,"baseCount":0,"sanctionCount":1,
+  "employees":[{"employeeUserId":"20000000-0000-0000-0000-000000000001","employeeName":"Cashier A","paymentCount":1,
+    "outstandingAmount":25,"settlementEligibleAmount":25,"reviewAmount":0,"baseAmount":0,"baseCount":0,"sanctionAmount":25,"sanctionCount":1}],
+  "transactions":{"pageNumber":1,"pageSize":25,"employeeUserId":null,"totalItems":1,"filteredOutstandingAmount":25,"data":[{
+    "category":"Sanction","source":"Sanction","sourceRecordId":"30000000-0000-0000-0000-000000000001",
+    "ticketId":"40000000-0000-0000-0000-000000000001","entryRequestId":null,"ticketNumber":"40000000",
+    "vehicleNumber":"TEST 123","cardNumber":null,"employeeUserId":"20000000-0000-0000-0000-000000000001","employeeName":"Cashier A",
+    "paymentGateId":"10000000-0000-0000-0000-000000000002","paymentConfirmedAtUtc":"2026-12-15T15:00:00Z",
+    "businessDate":"2026-12-15","legacyDate":false,"amount":25,"pricingMode":null,
+    "lifecycleStatus":"Archived","settled":false,"ambiguous":false,"settlementEligible":true
+  }]}
+}
+```
+
+Amounts are decimals and counts are integers. Transaction category is Base or Sanction. Source is PendingEntry, Ticket, Archive or Sanction. For sanctions, sourceRecordId identifies the independent transaction and ticketId is the historical ticket reference. Historical ticket fields come from that transaction. For base payments both IDs equal the ticket ID. Employee identity, name, ticket display fields, entryRequestId, payment time, business date, pricingMode and lifecycleStatus may be null. Rows sort by payment time descending, category then source ID. Historical and current positive confirmations remain until settled. An entrance retains only its previous base scope. Use only eligible rows with the [Finance V2 contracts](#finance-v2--15-december-2026) below.
+
+### Active tickets V2
+
+`GET /api/Ticket/TicketsInsideParkV2?searchText=TEST&pageNumber=1&pageSize=25` accepts an active ExitCashier or a Supervisor authorized at an exit gate. Both require a valid JWT, the current database role and GetTickets in both the JWT and database. The cashier must also own the current occupancy and session. A Supervisor needs no occupancy. Missing authentication returns 401. Missing or revoked permission, a missing gate, an entrance gate, a stale cashier grant or an unauthorized role including Admin returns 403. This read grants no permission to collect, sanction, exit or open a gate.
+
+The selected gate determines the parking system. Search uses a trimmed substring on the normalized plate or any non-null card number. Visitor cards with and without a vehicle and subscriber cards support full and partial text search. For example, `searchText=0007654` can match card `00076541`. Keep leading zeros. The server applies scope, lifecycle and search before counting and paging. Query parameters and JSON fields are unchanged. The maximum is 200 characters. Page and size default to 1 and 25, size 1–100. Invalid bounds or a 32-bit offset overflow return 422 ActiveTickets.Invalid. HTTP 200 includes empty pages. Results sort by StartDate descending then ticket ID ascending.
+
+```json
+{
+  "currentPage":1,"pageSize":25,"totalPages":1,"totalItems":1,"hasPreviousPage":false,"hasNextPage":false,
+  "data":[{"ticketId":"40000000-0000-0000-0000-000000000001","ticketNumber":"40000000",
+    "vehicleNumber":"TEST 123","cardNumber":null,"startDate":"2026-12-16T09:00:00","entryConfirmedAtUtc":"2026-12-16T07:00:00Z",
+    "validExitDate":"2026-12-16","entryGateId":"10000000-0000-0000-0000-000000000001","entryGateNumber":1,
+    "isSubscriber":false,"pricingMode":"Exit","basePrice":0,"basePriceCalculated":false,"basePaymentStatus":"Unpaid",
+    "sanctionAmount":25,"paidSanctionAmount":0,"lifecycleStatus":"Active"}]
+}
+```
+
+Vehicle and card strings, UTC confirmation and pricingMode (Enter or Exit) are nullable. IDs are GUIDs, ticketNumber is a string, gate and pagination numbers are integers. Amounts are decimals. Status is Legacy, Unpaid, Paid or NoCharge. A false basePriceCalculated marks an uncalculated recorded fee. Paid sanctions sum positive confirmed and supported legacy payments capped at the recorded total. Confirmed and legacy entries remain logically Active until ended, archived or acknowledged for exit. Pending, Published, Failed, TimedOut and Unknown exit attempts do not establish physical location. This read never quotes, pays or opens a gate. V1 remains available.
+
+### Device capture and operation identity
+
+`POST /api/lpr-signalr/vehicle-detected` requires HTTPS in deployment and separate `X-Lpr-Device` and `X-Lpr-Key` headers for both directions. The credential is bound to one gate and parking configuration. IP is checked against that gate and must be unique. The [deployment guide](EXIT_BACKEND_REPORT.md) describes key storage and rotation.
+
+```json
+{"lprIp":"192.0.2.77","vehicleNumber":"TEST 123","externalCaptureId":"50000000-0000-0000-0000-000000000001"}
+```
+
+IP and raw plate are required strings up to 100 and 50 characters. Plate must contain a letter or digit. externalCaptureId is an optional nonempty UUID per device. Preserve the original UUID on replay. Unknown, disabled, missing, shared or incorrect keys return 401. Mismatched device scope returns 403 Lpr.Forbidden. Malformed JSON returns 400, invalid fields 422, reused ID with changed plate or scope 409 Lpr.CaptureConflict. A vehicle lock failure or a changed unique ticket during authorization returns 409 Lpr.Busy. An unusable plate returns 422 Lpr.InvalidPlate. Persistence errors never authorize a fallback.
+
+HTTP 202 example with a pending backend operation
+
+```json
+{
+  "gateId":"10000000-0000-0000-0000-000000000002","vehicleNumber":"T E S T 123","vehicleNumberKey":"TEST123",
+  "captureId":"60000000-0000-0000-0000-000000000001","duplicateOf":null,"automationMode":"Backend",
+  "disposition":"BackendAccepted","reasonCode":null,"ticketId":"40000000-0000-0000-0000-000000000001",
+  "operation":{"operationId":"60000000-0000-0000-0000-000000000001","captureId":"60000000-0000-0000-0000-000000000001",
+    "source":"Lpr","ticketId":"40000000-0000-0000-0000-000000000001","gateId":"10000000-0000-0000-0000-000000000002",
+    "commandId":"43","controllerId":2,"operationType":"Exit","status":"Pending","completionMode":"Hardware",
+    "isAcknowledged":false,"ticketExited":false,"archived":false,"acknowledgedAtUtc":null,"publishedAtUtc":null,
+    "ackStatusCode":null,"createdAtUtc":"2026-12-16T07:00:00Z","completedAtUtc":null,"retryAllowed":false,
+    "requiresReconciliation":false,"reasonCode":null,"reasonMessage":null,"topic":"sub/network/2",
+    "payload":"7B0002000000000000002BAEBEC1B17D","isAutomaticVisitorEntry":false,"entryRequestId":null}
+}
+```
+
+HTTP 200 example for a denied business action
+
+```json
+{"gateId":"10000000-0000-0000-0000-000000000002","vehicleNumber":"T E S T 123","vehicleNumberKey":"TEST123","captureId":"60000000-0000-0000-0000-000000000002","duplicateOf":null,"automationMode":"Backend","disposition":"NotEligible","reasonCode":"BasePaymentRequired","ticketId":"40000000-0000-0000-0000-000000000001","operation":null}
+```
+
+Disposition values are FrontendAccepted (also entrance), BackendAccepted, OperationReused, DuplicateSuppressed, NotEligible and Rejected (InvalidExitGate). The display plate and comparison key differ. Capture, duplicate reference and ticket IDs are nullable GUIDs. Reason and operation are nullable. Pending, Published and Acknowledged operations return 202. Other dispositions and terminal results return 200. Inspect the nested status even on replay. A duplicate may identify the original attempt. Same external ID reuses its capture, even after capture archival. An attempt on another gate does not disclose its ID.
+
+New operations have nullable `source` (Human, Lpr, MqttQr or MqttEntry) and `captureId` (Lpr only). Existing historical rows have null source. The original server LPR capture ID is its operation ID when a new command is accepted. Separate readings and reused operations can have different capture IDs. Use operation.operationId for status. GateMappingChanged and EntryControllerChanged are terminal dispatch failures. Gate.MappingBusy means a configuration write could not acquire its lock. Use a new requestId for a new intentional human action. A genuinely new camera reading can independently authorize a fresh operation immediately. No new financial transaction is implied by any LPR response.
+
+### PR 15 capture identity and fresh attempts
+
+Use a distinct `externalCaptureId` UUID for each camera observation and keep it stable for transport retries. The authenticated device ID and external UUID identify an existing receipt. The bound gate, parking configuration and normalized plate fingerprint must match. Reusing an ID with conflicting data returns 409 `Lpr.CaptureConflict` after device authorization. Invalid device or scope still fails authentication or authorization. Historical receipts remain valid after restart and raw capture archival. No new HTTP status, DTO or reason code was added.
+
+| Result | Meaning for the caller |
+|---|---|
+| `DuplicateSuppressed` | An exact replay returns the original captureId and duplicateOf equal to that captureId, plus its original reason and any associated operation at its current status. No new operation, charge, renewal or actionable capture event. An earlier refusal remains a refusal on replay even if the ticket has since been paid. |
+| `FrontendAccepted` | A fresh reading is available to the gate client for assisted validation. It grants no exit authorization. Entrance handling is unchanged. |
+| `BackendAccepted` | The new captureId is the new operationId. Track its distinct decimal-string commandId. |
+| `OperationReused` | An existing same-gate operation supplies the authoritative operationId. The observing capture has its own identity. No additional hardware command. Acknowledged means archive completion is still outstanding. |
+| `NotEligible` | No command was authorized. Inspect reasonCode, for example BasePaymentRequired, SanctionPaymentRequired, OvernightPenaltyRequired, TicketNotFound, AmbiguousTicket or GateOperationPending. A conflicting gate's operation ID is withheld. |
+| `Rejected` | An invalid Backend controller mapping returns InvalidExitGate. A new reading can be evaluated once mapping is valid. |
+
+Each new UUID and each independently received request without a UUID gets a current-state evaluation. A matching plate and timestamp alone cannot establish replay. `LprExit:DuplicateCaptureWindowSeconds` retains its default 5 and startup validation for compatibility. It does not throttle exit evaluation or suppress fresh Frontend events. Without stable IDs the server cannot distinguish a transport retry from a new reading. A repeated unkeyed delivery after a terminal outcome can cause a second physical movement.
+
+For example, capture A can return NotEligible with OvernightPenaltyRequired. After the cashier confirms payment, a replay of A returns DuplicateSuppressed with the original reason. A fresh capture B can immediately return BackendAccepted. If B times out, a new eligible capture C can authorize a different command on the same ticket. A late ACK for B can never complete C. The recovery worker never initiates C on its own.
+
+Failed, TimedOut and Unknown remain terminal for the original operation. `GateFreshRequestRequired` still protects POST `/api/Gate/operations/{operationId}/retry` against retransmission. A historical LPR failure no longer blocks QR or legacy unkeyed exit requests. Only a stable human requestId identifies an HTTP replay after termination. Authorization, controller checks and ticket reservations still apply to every new attempt.
+
 ## Entry page backend · ENTRY-BE-001 through ENTRY-BE-006
 
 These contracts take precedence over earlier entry notes below. All examples use synthetic IDs. Technical timestamps carry UTC `Z`. Subscription dates and ticket start times use the existing Cairo business clock. HTTP 400 covers malformed JSON and query binding. JWT-protected routes can return 401 for absent or invalid credentials and 403 for denied permissions. Authentication challenges may have an empty body. Business failures retain ProblemDetails with `type`, `title`, `status`, `detail`, `instance`, `traceId` and `errors[]`. Read `errors[0].code` and the localized message. The optional extensions below are top-level fields. A database conflict can return 409 `Common.Conflict` and a database outage can return 503 `Database.Unavailable`.
@@ -578,7 +735,7 @@ Both routes return an operation. HTTP 202 contains a `Location` header for the p
 
 ### Software-confirmed exits
 
-`GateOperation:EnableExitGateMqtt=false` makes an eligible exit commit and return HTTP 200 synchronously. `completionMode` is an additive string field with values `Hardware` and `Software`. The operation keeps its persisted controller, ticket, gate, operation, and command identifiers. Historical operations report `Hardware`.
+With `LprExit:AutomationMode=Frontend`, `GateOperation:EnableExitGateMqtt=false` makes an eligible exit commit and return HTTP 200 synchronously. `completionMode` is an additive string field with values `Hardware` and `Software`. The operation keeps its persisted controller, ticket, gate, operation, and command identifiers. Historical operations report `Hardware`.
 
 ```json
 {

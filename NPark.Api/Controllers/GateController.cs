@@ -1,5 +1,4 @@
 using BuildingBlock.Domain.Results;
-using NPark.Application.Abstraction.Security;
 using NPark.Application.Services;
 using NPark.Domain.Enums;
 using NPark.Infrastructure.Services.Mqtt;
@@ -52,9 +51,9 @@ namespace NPark.Api.Controllers
         [Authorize]
         [HttpGet("operations/{operationId:guid}")]
         public async Task<IActionResult> GetOperation(Guid operationId,
-            [FromServices] GateOperationService operations, [FromServices] ITokenReader tokens, CancellationToken ct)
+            [FromServices] GateOperationService operations, [FromServices] OperationalGateAccess access, CancellationToken ct)
         {
-            if (User.GetGateId(tokens) is not Guid gateId)
+            if ((await access.CurrentAsync(GatePurpose.Read, ct))?.Gate.Id is not Guid gateId)
                 return Forbid();
             return (await operations.GetAsync(operationId, gateId, ct)).ToOperationResponse();
         }
@@ -63,9 +62,9 @@ namespace NPark.Api.Controllers
         [HttpGet("operations")]
         public async Task<IActionResult> ListOperations([FromQuery] Guid? ticketId, [FromQuery] int? controllerId,
             [FromQuery] GateOperationStatus? status, [FromServices] GateOperationService operations,
-            [FromServices] ITokenReader tokens, CancellationToken ct)
+            [FromServices] OperationalGateAccess access, CancellationToken ct)
         {
-            if (User.GetGateId(tokens) is not Guid gateId)
+            if ((await access.CurrentAsync(GatePurpose.Read, ct))?.Gate.Id is not Guid gateId)
                 return Forbid();
             return Ok(await operations.ListAsync(gateId, ticketId, controllerId, status, ct));
         }
@@ -73,10 +72,12 @@ namespace NPark.Api.Controllers
         [Authorize]
         [HttpPost("operations/{operationId:guid}/retry")]
         public async Task<IActionResult> Retry(Guid operationId, [FromServices] GateOperationService operations,
-            [FromServices] IGateOperationDispatcher dispatcher, [FromServices] ITokenReader tokens, CancellationToken ct)
+            [FromServices] IGateOperationDispatcher dispatcher, [FromServices] OperationalGateAccess access, CancellationToken ct)
         {
-            if (User.GetGateId(tokens) is not Guid gateId)
+            if ((await access.CurrentAsync(GatePurpose.Read, ct))?.Gate.Id is not Guid gateId)
                 return Forbid();
+            var authorized = await operations.GetAsync(operationId, gateId, ct);
+            if (authorized.IsFailure) return authorized.ToOperationResponse();
             if (!await dispatcher.RetryAsync(operationId, gateId, ct))
             {
                 var existing = await operations.GetAsync(operationId, gateId, ct);
@@ -93,12 +94,17 @@ namespace NPark.Api.Controllers
         [Authorize(Roles = "Supervisor")]
         [HttpPost("operations/{operationId:guid}/reconcile-non-execution")]
         public async Task<IActionResult> Reconcile(Guid operationId, [FromBody] ReconciliationRequest request,
-            [FromServices] ITokenReader tokens, [FromServices] IGateOperationDispatcher dispatcher, CancellationToken ct)
+            [FromServices] OperationalGateAccess access, [FromServices] GateOperationService operations,
+            [FromServices] IGateOperationDispatcher dispatcher, CancellationToken ct)
         {
-            if (User.GetGateId(tokens) is not Guid gateId || User.GetUserId(tokens) is not Guid userId)
+            if (await access.CurrentAsync(GatePurpose.Reconcile, ct) is not { } actor)
                 return Forbid();
+            var gateId = actor.Gate.Id;
+            var userId = actor.User;
             if (string.IsNullOrWhiteSpace(request.Evidence) || request.Evidence.Length > 500)
                 return BadRequest();
+            var visible = await operations.GetAsync(operationId, gateId, ct);
+            if (visible.IsFailure) return visible.ToOperationResponse();
             var result = await sender.Send(new AdvanceGateOperation(operationId, GateTransition.ReconcileNonExecution,
                 gateId, userId, request.Evidence.Trim()), ct);
             if (result.IsFailure)
@@ -111,6 +117,8 @@ namespace NPark.Api.Controllers
 
         public sealed record ReconciliationRequest(string Evidence);
 
+        [Authorize]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
         [HttpGet("{gateId:guid}/connection-info")]
         public async Task<IActionResult> GetConnectionInfo(
            [FromRoute] Guid gateId,

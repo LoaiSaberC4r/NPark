@@ -1,5 +1,24 @@
 # Acknowledged gate protocol
 
+## Exit V2 dispatch and automation
+
+The binary protocol is unchanged. B1 Open and B2 Lock remain 16 bytes. ACK remains 13 bytes. Keep big-endian fields, the SQL command sequence, QoS 1, non-retained commands, ACK readiness and the strict deadlines below. HTTP LPR credentials and operation sources never travel in a gate frame.
+
+1. The recovery worker requires publisher connectivity and ACK subscription readiness. Before claiming a Pending operation it obtains a shared SQL application lock on `NPark:Entry:controller-mapping`. The configuration update uses the same resource exclusively. The dispatch lock spans the committed claim through the publish attempt. Participating workers can dispatch different controllers concurrently. Direct SQL edits and old workers bypass this protection. Quiesce those writers.
+2. Re-read the gate and verify its unique canonical controller mapping and current reservation. Entry requires an entrance and, for automatic visitors, controller support. Exit requires an exit in the ticket's parking system. Manual requires an operational gate. LockCardButton requires an allowlisted entrance. Check expiry again before claiming.
+3. An invalid mapping fails before publication with `EntryControllerChanged` for Entry or `GateMappingChanged` for the other types. Release controller and applicable ticket reservations. Do not redirect a pending command to a different controller. A lock conflict before claim leaves the existing dispatch deadline in force. A configuration writer may receive `Gate.MappingBusy`. Resolve the mapping and review the original operation before authorizing a fresh attempt.
+4. A claimed command keeps its original identity and ACK window. ACK success releases the controller. For exit, the ticket remains reserved through archive commit. Reprocessing a stored ACK retries only the database work. No timeout, broker loss, invalid mapping or failed ACK switches to software.
+
+The authenticated HTTP path in Backend mode authorizes a normal exit operation with source `Lpr`. Existing direct QR processing remains a separate `MqttQr` source. It checks the packet controller against the topic and scopes validation to the resolved gate. Both use the same ticket reservation. A terminal operation can never be retransmitted. A genuinely new authenticated observation may authorize a separate command after Failed, TimedOut or Unknown, including within five seconds. Direct QR source policy remains open. Do not advertise LPR-exclusive automation.
+
+Production requires authenticated broker identities, private transport and least-privilege ACLs. Scope each controller to its own command subscription and permitted ACK/capture/event publications. Limit API credentials to the required inverse topics, including the existing event acknowledgments. Deny untrusted publishers and retained commands. Confirm persistent client IDs and session recovery for the deployed topology. The broker used for tests was isolated on loopback. See the [V2 deployment and rollback procedure](EXIT_BACKEND_REPORT.md#o-deployment-and-rollback).
+
+### PR 15 fresh commands and late ACKs
+
+A new observation can also succeed immediately after independent payment confirmation or a corrected mapping. Replaying the same device and external capture UUID resolves the original receipt. New observations without stable IDs cannot be distinguished from unkeyed redelivery. No timer, status poll, recovery tick or reconnection creates a new attempt.
+
+A fresh authorized exit keeps its ticket, QR and financial evidence and receives a new operation ID and sequence command ID. A late ACK belongs only to its original controller and command and cannot complete a later attempt. Pending and Published still reserve the controller and ticket. Acknowledged holds the ticket through archive completion. Timeout and unknown delivery can follow actual execution, so another observation could cause a second physical movement. Verify controller behavior and safe lane operation before commissioning. No wire format, topic, QoS, retain flag, ACK deadline or subscriber button-lock window changed.
+
 ## Entry issuance after Open ACK
 
 New entry requests authorize an operation in the same transaction as durable preparation. The dispatcher sends the existing 16-byte B1 Open frame on `sub/network/{controllerId}` and consumes the existing 13-byte ACK on `ack/network/{controllerId}`. QoS 1, non-retained publication, big-endian encoding and the existing command sequence apply. Issuance requires valid correlation of controller and command ID, an ACK within the configured window and status `00`. Statuses `01`, `02` and `03` release the operation with `GateExecutionFailed`, `GateBusy` or `GateRejected`. The independent parking event storage ACK does not authorize issuance.
@@ -54,7 +73,7 @@ An active ticket operation stays bound to its original controller after a gate r
 
 ## Software-confirmed exits
 
-The shipped `NPark.Api/appsettings.json` sets `GateOperation:EnableExitGateMqtt` to `false`. The option defaults to `true` when absent. Development and Testing inherit the shipped value unless their environment overrides it. The standard override is `GateOperation__EnableExitGateMqtt`. `GateOperation:RequireAcknowledgment` remains `true`.
+The shipped `NPark.Api/appsettings.json` sets `GateOperation:EnableExitGateMqtt` to `true` and `LprExit:AutomationMode` to `Backend`. Software exit requires an explicit `Frontend` setting. Backend plus Software fails startup validation. The option defaults to `true` when absent. Development and Testing inherit the shipped value unless their environment overrides it. The standard override is `GateOperation__EnableExitGateMqtt`. `GateOperation:RequireAcknowledgment` remains `true`.
 
 | Effective value | Ticket exit lifecycle |
 |---|---|
@@ -65,12 +84,12 @@ Both the REST exit and the incoming MQTT QR path use the selected mode. In Softw
 
 The database records the completion mode for each operation. After switching to Software mode, already acknowledged hardware exits complete from their genuine ACK. Recovery marks a pending hardware exit with no dispatch claim `Failed` with `GateExitMqttDisabled` and releases its reservations. A claimed or published hardware command keeps its original ACK deadline and may finish from a matching in-window ACK. Otherwise it reaches `Unknown` or `TimedOut`, as applicable. Recovery never retransmits a claimed command. Replaying an old request returns its original operation. An eligible ticket with a failed or expired hardware attempt can be submitted as a fresh request with a new request ID.
 
-## IIS deployment and rollback
+## Historical software-mode migration and IIS override
 
 1. Quiesce exit traffic. Inspect `GateOperations` for ticket exits in `Pending`, `Published`, or `Acknowledged`, including dispatch and ACK timestamps. Where possible, let acknowledged operations archive before cutover and record the status of in-flight hardware attempts.
 2. Disable overlapping recycling for the IIS app pool. Stop every API instance and gate worker sharing the database, including older workers, and confirm they have stopped before changing mode. Use a consistent effective setting on every instance.
 3. Back up the target database and apply `20261126140423_AddGateOperationCompletionMode`. The upgrade adds `GateOperations.CompletionMode int NOT NULL DEFAULT 0`, which reads all old operations as `Hardware`. `Software` is stored as `1`. The migration preserves the filtered reservation indexes, `RowVersion`, and `GateCommandIds`. For a database at `20261125135033_AddLprAndParkingEventIntegration`, generate the idempotent SQL with the command below and apply it using the site's normal database procedure. With earlier schemas, apply all pending migrations in order. Alternatively, use a designated startup migration instance where permitted by `Database:ApplyMigrationsOnStartup`. The base configuration disables startup migration and Development and Testing enable it. Start the rest of the fleet after migration succeeds.
-4. Verify the deployed configuration and any higher-precedence IIS environment variables. For an explicit override, place `<environmentVariable name="GateOperation__EnableExitGateMqtt" value="false" />` under the ASP.NET Core Module's `<aspNetCore><environmentVariables>` section in `web.config`. Start the application and verify startup reservation cleanup and legacy recovery before restoring exit traffic.
+4. Verify the deployed configuration and any higher-precedence IIS environment variables. For an explicit software override set `LprExit__AutomationMode=Frontend` and place `<environmentVariable name="GateOperation__EnableExitGateMqtt" value="false" />` under the ASP.NET Core Module's `<aspNetCore><environmentVariables>` section in `web.config`. Start the application and verify startup reservation cleanup and legacy recovery before restoring exit traffic.
 5. Verify entrance MQTT operation and watch outbound messages during eligible REST and QR exits. A software exit returns `Completed` and archives with no outgoing exit B1. Inspect the post-commit notification and confirm that the independent gate button is operational under the site's normal procedure.
 
 ```powershell
@@ -85,7 +104,7 @@ Before rollout, verify the simulator and compatible physical firmware, then test
 
 The backend persists accepted LPR detections with the raw plate, normalized plate, gate, controller snapshot, and UTC receipt time. The archive worker moves captures older than 72 hours in transactions of up to 1,000 rows, checking at startup and every 60 minutes by default. Archived captures keep their original identifiers and ticket references.
 
-For the subscriber path, an entrance controller must be on the v1.1.11 Lock allowlist. The API resolves the gate from the registered `lprIp` in the request payload. Direct cameras, proxies, and integration services follow the same workflow regardless of the HTTP source IP. An eligible subscriber has a current membership and no active subscriber ticket. The backend sends B2 and waits within the existing operation deadline for a terminal result before sending the usual LPR notification. A 60-second default deduplication window applies to the same normalized plate and gate. The firmware holds the lock for up to 60 seconds and releases it on Open. SQL releases its controller reservation through the gate lifecycle. The frontend continues subscriber issuance and B1 opening.
+For the subscriber path, an entrance controller must be on the v1.1.11 Lock allowlist. The authenticated LPR sender must be bound to the gate and parking configuration. Its reported `lprIp` must uniquely match the gate. An IP address alone grants no access. An eligible subscriber has a current membership and no active subscriber ticket. The backend sends B2 and waits within the existing operation deadline for a terminal result before sending the usual LPR notification. A 60-second default deduplication window applies to the same normalized plate and gate. The firmware holds the lock for up to 60 seconds and releases it on Open. SQL releases its controller reservation through the gate lifecycle. The frontend continues subscriber issuance and B1 opening.
 
 | Frame | Topic | Example for controller 1 |
 |---|---|---|

@@ -238,6 +238,7 @@ namespace NPark.Infrastructure.Services.Mqtt
             await _notifier.NotifyCaptureDetectedAsync(
                 new MqttCaptureDetectedResponse
                 {
+                    GateId = workflow.GateId,
                     DeviceId = workflow.DeviceId,
                     CaptureId = true,
                     PayloadHex = ToSpacedHex(workflow.PayloadHex),

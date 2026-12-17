@@ -774,6 +774,7 @@
   <data name="ParkingWorkflow_EntryRequestNotFound" xml:space="preserve"><value>Entry request not found.</value></data>
   <data name="ParkingWorkflow_EntryClientRequestConflict" xml:space="preserve"><value>This client request ID was already used for a different entry submission.</value></data>
   <data name="ParkingWorkflow_EntryAttemptInProgress" xml:space="preserve"><value>An entry attempt is already in progress.</value></data>
+  <data name="ParkingWorkflow_GateMappingChanged" xml:space="preserve"><value>The gate or controller mapping changed before dispatch.</value></data>
   <data name="ParkingWorkflow_EntryControllerChanged" xml:space="preserve"><value>The authorized entrance controller no longer matches the registered gate.</value></data>
   <data name="ParkingWorkflow_EntryResourceReserved" xml:space="preserve"><value>The subscriber, card or plate capture is reserved by another entry request.</value></data>
   <data name="ParkingWorkflow_EntryCaptureUnavailable" xml:space="preserve"><value>The original plate capture is unavailable for this entry attempt.</value></data>

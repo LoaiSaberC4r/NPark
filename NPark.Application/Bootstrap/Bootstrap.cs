@@ -22,6 +22,7 @@ namespace NPark.Application.Bootstrap
                 cfg.AddOpenBehavior(typeof(CacheBehavior<,>));
                 cfg.AddOpenBehavior(typeof(ResilienceBehavior<,>));
                 cfg.AddOpenBehavior(typeof(MembershipWriteBehavior<,>));
+                cfg.AddOpenBehavior(typeof(FinancialNotificationBehavior<,>));
                 cfg.AddOpenBehavior(typeof(TransactionBehavior<,>));
             });
             return services;
@@ -38,6 +39,7 @@ namespace NPark.Application.Bootstrap
         public static IServiceCollection AddApplicationBootstrap(this IServiceCollection services)
         {
             services.AddScoped<GateOccupancyService>();
+            services.AddScoped<OperationalGateAccess>();
             services.AddScoped<FinanceAccess>();
             services.AddScoped<FinancialSources>();
             services.AddScoped<ParkingSettlementWriter>();
@@ -53,6 +55,7 @@ namespace NPark.Application.Bootstrap
             services.AddScoped<ITicketArchiveService, TicketArchiveService>();
             services.AddSingleton<GateOperationNotifier>();
             services.AddScoped<GateOperationService>();
+            services.AddScoped<AuthorizeGateOperationHandler>();
             services.AddScoped<SubscriberEligibilityService>();
             services.AddScoped<TicketIssuanceService>();
             services.AddScoped<EntryPreparationService>();

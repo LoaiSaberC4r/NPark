@@ -360,13 +360,14 @@ public sealed partial class ParkingWorkflowIntegrationTests
         db.Add(other);
         await db.SaveChangesAsync();
         var second = ParkingGate.Create(3, GateType.Entrance, other.Id);
-        db.Add(second);
+        var secondUser = Fixture.NewUser("pricing-second", SystemRoles.EntranceCashierRoleId);
+        db.AddRange(second, secondUser);
         await db.SaveChangesAsync();
 
         using var entrance = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
         using var exit = await fixture.CreateHttpClientAsync(data.ExitGate, data.ExitCashier);
         using var supervisor = await fixture.CreateHttpClientAsync(second.Id, data.Supervisor);
-        using var otherEntrance = await fixture.CreateHttpClientAsync(second.Id, data.EntryCashier);
+        using var otherEntrance = await fixture.CreateHttpClientAsync(second.Id, secondUser.Id);
         await Check(entrance, data.EntryGate, 0);
         await Check(exit, data.ExitGate, 0);
         await Check(supervisor, second.Id, 1);

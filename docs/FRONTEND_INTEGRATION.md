@@ -1,5 +1,74 @@
 # Angular integration
 
+## Exit page V2 · coordinated handover
+
+For `/tickets/exit` use the [REST routes, DTOs, errors and JSON examples](API_CONTRACT_CHANGES.md#operational-authorization) together with this section. These instructions supersede previous exit submission guidance. Coordinate the API, Angular client, device sender and deployment settings. Older clients may fail to connect or try to act on a capture twice. Device credentials belong only to the authorized sender.
+
+### PR 15 correction handover
+
+For Angular reference `a2d0215c69242a941f7fc331232e9dabb640ac0e`, use the [capture and replay contract](API_CONTRACT_CHANGES.md#pr-15-capture-identity-and-fresh-attempts). The DTOs, event names and HTTP status rules are unchanged.
+
+- **Backend mode.** Treat `lprExitProcessed` as read-only. Track `operation.operationId`, source, ticket, gate and decimal-string commandId. A new BackendAccepted capture can start another operation on the same ticket immediately after payment or terminal failure. Replace the previous terminal presentation only after verifying the new identity. Preserve the older attempt as history. OperationReused points at an existing operation. Never submit ExitTicket or Gate/open from this event.
+- **Frontend mode.** Only a new `lprVehicleDetected` with FrontendAccepted, a matching gate and a new captureId may start assisted validation. A preceding Failed, TimedOut or Unknown operation does not block this. Deduplicate the exact capture and allow a fresh observation even within five seconds. Recheck eligibility and in-flight reservations. Use a fresh requestId for each new intentional exit and the identical saved requestId and body for any HTTP replay. A replay of a camera's external UUID emits no second action event.
+- **Ordering and recovery.** Keep state by operationId. Ignore an older operation's late events for the current attempt, regardless of arrival order. If chronology is uncertain, refresh gate history and fetch each original ID. Use server timestamps and compare decimal command IDs without losing integer precision. Never create a command during reconnect, polling or recovery. Refresh both Active Tickets and the gate balance from the server on resync and after lifecycle changes as described below.
+- **Risk.** Timeout and unknown delivery may follow physical movement. A fresh authenticated detection can cause a second movement. Prefer stable sender IDs because a missing externalCaptureId cannot distinguish a new observation from transport redelivery. No timer should generate attempts.
+
+### Authentication and events
+
+Use the current gate-selection JWT for REST and both SignalR connections. Register handlers once before starting, supply a live `accessTokenFactory` and use HTTPS/WSS. Browser WebSocket and SSE transports can pass `access_token` on the hub path. Do not log full URLs or tokens. The server checks JWT expiry and database access. Anonymous negotiation fails with 401. A denied authenticated connection can be aborted during hub setup. There is no group selection method. Close both connections and clear sensitive state on logout, grant replacement, gate switch or loss of authorization. Recreate with a fresh grant. Reconnect with backoff, refetch authoritative reads and poll unresolved operations.
+
+```ts
+const connect = (path: string) => new HubConnectionBuilder()
+  .withUrl(apiOrigin + path, { accessTokenFactory: () => session.currentGateToken() })
+  .withAutomaticReconnect()
+  .build()
+const notifications = connect('/hubs/notifications')
+const detections = connect('/hubs/lpr')
+```
+
+The server resolves the current gate audience from SQL for each send. Cashier groups include the login and occupancy IDs. Gate Supervisors and gate-authorized Admins use their own JWT and GetTickets. A dashboard connection additionally requires Admin and ViewMembershipFinance. It receives the two dashboard events below. A dashboard grant alone does not authorize the LPR hub. UUID and time values are JSON strings. `?` indicates nullable. Every event has one object argument except the two zero-argument refreshes.
+
+| Hub | Event | Payload and audience |
+|---|---|---|
+| notifications | `GateOperationStatusChanged` | Gate only. Same [GateOperationResponse](API_CONTRACT_CHANGES.md#device-capture-and-operation-identity) as HTTP. Includes gateId, operationId, ticketId?, decimal-string commandId, source?, captureId?, completionMode, operationType, status and archive flags. |
+| notifications | `TicketAdded` | Origin gate, plus dashboard for non-automatic entries. `{entryRequestId?:uuid,ticketId:uuid,gateId:uuid,startDate:time,price:number,isSubscriber:boolean,vehicleNumber?:string,gateNumber:string,isAutomatic:boolean}` |
+| notifications | `TicketExited` | Exit gate and dashboard. `{ticketId:uuid,gateId:uuid,userId?:uuid,source?:string,exitDate:time,gateNumber:string}`. A device can have a null userId. |
+| notifications | `GateBalanceChanged` | No arguments. Receiving gate only. |
+| notifications | `ActiveTicketsChanged` | No arguments. Exit gate groups in the originating parking system. No ticket, plate or amounts in this refresh. |
+| lpr | `lprVehicleDetected` | Origin gate only. Entrance or Frontend mode. [Capture response](API_CONTRACT_CHANGES.md#device-capture-and-operation-identity) with captureId, gateId, vehicleNumber, vehicleNumberKey, automationMode, disposition, duplicateOf?, ticketId?, reasonCode? and operation?. |
+| lpr | `lprExitProcessed` | Origin exit gate only. Same capture response in Backend mode including business denials. Suppressed captures and external-ID replays emit neither capture event. |
+| lpr | `mqttCaptureDetected` | Uniquely resolved controller gate. `{gateId?:uuid,deviceId:string,captureId:boolean,payloadHex:string,controllerIdFromPacket?:number,myDataHex:string,actualQrHex:string,qrString:string,operationId?:uuid,operationStatus?:string,ticketId?:uuid,isValidForExit:boolean,ticketExited:boolean,gateOpened:boolean,workflowSucceeded:boolean,openGateTopic?:string,openGatePayload?:string,errorCode?:string,errorMessage?:string}`. The legacy boolean captureId is unrelated to the LPR UUID. Treat as informational. |
+
+### Angular implementation checklist
+
+1. **EXIT-FE-001** After CheckGate, GET `/api/Gate/{gateId}/connection-info`. Require the selected ID, ExitCashier, GetTickets and numeric gateType 2 for cashier exit actions. Permit an authorized Supervisor with GetTickets at gateType 2 to view the read-only active list without a cashier grant. Keep payment, sanction, validation and exit actions restricted to their existing permissions. Guard entrance separately with 1. Clear cached gate data on 401 or 403. Block capture actions while effective mode is unavailable.
+2. **EXIT-FE-002** Use the authenticated connections and expiry handling above. Keep temporary settlement credentials out of the cashier sessions and hubs.
+3. **EXIT-FE-003** In ExitGateBalance GET `/api/Finance/gate-outstanding-balance`. Show gate and employee base/sanction counts and amounts, eligible, review, unattributed and all-date totals. Filter transaction pages by employeeUserId, pageNumber and pageSize. Reset page on filter changes.
+4. **EXIT-FE-004** Use a gate-scoped Supervisor with CollectTickets for [Finance V2](FINANCE_V2_HANDOVER.md). POST `/api/Finance/settlements/preview` with employeeUserId and 1–100 eligible `{category,sourceRecordId}` keys. Sanction keys use the transaction ID. Confirm the identical selection at `/api/Finance/settlements` with expectedTotalAmount and a saved requestId. On uncertainty GET `/api/Finance/settlements/by-request/{requestId}` as the same Supervisor. Retry only the identical request. Restore cashier context.
+5. **EXIT-FE-005** ActiveTicketsBlockComponent consumes GET `/api/Ticket/TicketsInsideParkV2`. Render the returned logical list and totals. A failed or unknown hardware attempt says nothing certain about physical location.
+6. **EXIT-FE-006** Populate ActiveTicketDetailsComponent from the selected row. Show subscriber, entry, validity, calculated-price flag, base status, recorded and paid sanctions. Refresh eligibility before an action. Use the existing quote endpoints only for an intentional payment flow. No new search or details service.
+7. **EXIT-FE-007** Send URL-encoded `searchText`, `pageNumber` starting at 1 and `pageSize` up to 100. Debounce search, cancel superseded requests and drop late responses from older filters, gates or grants. Send visitor and subscriber cards as strings, preserving leading zeros. Full or partial card search includes card-only visitors. Plate search still supports normalized substrings. Use the returned page and total counts unchanged.
+8. **EXIT-FE-008** Frontend mode permits the existing validation flow on a fresh FrontendAccepted detection. Use GET `/api/Ticket/validate-exit-by-vehicle-number?vehicleNumber=...` with the URL-encoded comparison key. Use the display plate for rendering. Check gate and ticket before submitting one eligible exit. Manual QR/card/text uses POST `/api/Ticket/validate-exit-by-text`. Backend mode processes authenticated detections on the server. Never submit ExitTicket or Gate/open in response to a Backend event. Both modes retain authorized manual workflows.
+9. **EXIT-FE-009** Track Backend operations even without a local request. Store the server operationId and source. Link the observed captureId separately from operation.captureId on reuse. Recover missed status via GET `/api/Gate/operations` and the specific operation route.
+10. **EXIT-FE-010** Deduplicate by gate and captureId. Ignore duplicates, mismatched modes, old sessions and ambiguous matches. Neither repeat events nor reconnect authorize physical action. Never follow a ticket exit with a separate open.
+11. **EXIT-FE-011** Before POST `/api/Ticket/ExitTicket` persist the original `{ticketId,requestId}` with scope. A newly created keyed operation uses that UUID as operationId. After uncertain delivery GET `/api/Gate/operations/{requestId}`. A 404 can precede commit. Replay the identical body under the original actor and gate if needed. Check gate, type, ticket, operation ID, source and command string. A different operation returned for an existing reservation or completed ticket is evidence of another attempt. Display it separately. Never substitute the latest history row for the submitted request.
+12. **EXIT-FE-012** Isolate ticket, quote, payment, settlement and exit state by actor, gate, ticket and request. Only a valid 204 confirms CollectCashierV2 directly. On uncertainty POST `/api/Ticket/VerifyBasePayment` with the original ticketId and expectedBasePrice. Require the matching confirmed receipt before proceeding. A recovered payment still requires exit validation.
+13. **EXIT-FE-013** POST `/api/TicketExceedTransaction/Create` with ticketId, sanctionIds, idempotencyKey, expectedAmount and expectedValidExitDate. Validate the successful receipt's transaction ID, ticket, gate, collector, sanction set, confirmed status, amount and validity. On missing or inconsistent data keep the outcome unresolved. Recover using the identical key and payload. Never collect twice. Revalidate after an overnight payment.
+14. **EXIT-FE-014** Coalesce refreshes and discard out-of-order replies. Preserve an unresolved payment or exit until reconciled even if its ticket leaves the current page.
+
+HTTP 202 covers Pending, Published and Acknowledged. Poll the original ID. Acknowledged can await archive recovery. Require HTTP 200 with matching Exit, Completed and archived=true for business completion. Failed, TimedOut and Unknown are terminal even on 200. A genuinely new Backend capture can independently authorize a fresh attempt. For a manual action, check the lane and use a new ID. `/retry` only retries eligible database completion. No terminal operation is retransmitted. There is no software fallback.
+
+| Trigger | Balance GET | Active tickets GET |
+|---|---|---|
+| Entry confirmed | Only for a separate payment change | Yes |
+| Base or sanction confirmation, verified recovery | Yes | Yes |
+| Hardware exit ACK accepted | No | Yes |
+| Archive committed | Yes | Yes |
+| Supervisor settlement committed | Yes | No |
+| Reconnect, gate selection or manual resync | Yes | Yes |
+
+Refresh directly on the local successful response as well as on the corresponding events. Notifications are best effort and may be duplicated, reordered or missed. Periodically refresh while disconnected. Never add or subtract a balance locally.
+
 ## Entry page integration
 
 These six items are a handover for separate frontend work after backend review. Use the [entry API contracts and examples](API_CONTRACT_CHANGES.md#entry-page-backend--entry-be-001-through-entry-be-006). Keep cashier and temporary Supervisor credentials separate. Do not persist display names, gate grants or financial detail in recovery logs.
@@ -35,7 +104,7 @@ Use `GET /api/Finance/gate-outstanding-balance` with the current entrance cashie
 - Display EGP `totalOutstandingAmount` and `totalPaymentCount` as the all-date gate totals. Show `settlementEligibleAmount` and `reviewAmount` separately. Keep an explicit unattributed category for a null employee. Never assign that bucket to the logged-in cashier.
 - Render `employees[]` and use `employeeUserId` to fetch filtered details. Reset `pageNumber` to 1 on filter changes. Use `pageSize` from 1 through 100. Show `transactions.filteredOutstandingAmount` and `transactions.totalItems` for the current filter. Reading another page keeps the full gate and employee totals. Refetch the first page if settlement empties the current page.
 - Key rows by the stable base `sourceRecordId`. `PendingEntry`, `Ticket` and `Archive` can represent the same payment over time. Show the recorded employee, payment gate, business date and nullable UTC confirmation time. Label ambiguous records for review. Hide unavailable fields. A reserved ticket ID in the cash view is insufficient for printing.
-- Refresh on gate selection, confirmed payment including a paid failed attempt, successful Supervisor settlement, completion or archival, reconnect and manual refresh. Existing status notifications can trigger a refresh. No new balance event is emitted. Discard responses from an earlier gate, filter or session. On 403 clear financial data and confirm gate selection.
+- Refresh on gate selection, confirmed payment including a paid failed attempt, successful Supervisor settlement, completion or archival, reconnect and manual refresh. Existing status notifications can trigger a refresh. GateBalanceChanged also triggers a read. Discard responses from an earlier gate, filter or session. On 403 clear financial data and confirm gate selection.
 - The cashier has read access only. Keep preview and confirmation under the Supervisor JWT. Use existing Finance V2 preview with category `Base` and the stable source ID, revalidate before confirmation and restore cashier context afterward. Refresh both full and filtered amounts after a committed settlement. Verify that settling one employee leaves the others unchanged.
 
 ## NPARK-HPR-001 · Angular handover
@@ -335,7 +404,7 @@ Reference checkout reviewed locally at `1bc959325350a05054a80c4924e26e8d6a277009
 1. Generate a `requestId` UUID for exit, manual opening or confirmation of a historical pending ticket. Keep the UUID and body across transport retries. New issuance uses the entry request contract below.
 2. Follow the operation ID returned by the backend. Poll or refresh it with `GET /api/Gate/operations/{operationId}`. Treat SignalR events and reconnects as prompts to refresh. Disable the same ticket action while it is `Pending`, `Published`, or `Acknowledged`.
 3. Show success when the status is `Completed`. On `Failed`, `TimedOut`, or `Unknown`, stop polling the attempt as active, show the reason, and re-enable the normal action when eligible. For an exit ACK timeout, Arabic copy can be “لم يتم تأكيد فتح البوابة. لم يتم تسجيل خروج التذكرة. يمكنك المحاولة مرة أخرى.” An uncertain delivery can still have moved the physical relay.
-4. For a fresh exit attempt, refresh eligibility and submit `ExitTicket` again on operator action. Use the manual-open control for a new manual attempt. The gate retry route is for database completion of `Acknowledged` operations. Supervisors may add an audit annotation independently.
+4. For a fresh manual exit attempt, refresh eligibility and submit `ExitTicket` again on operator action. Use the manual-open control for a new manual attempt. The gate retry route is for database completion of `Acknowledged` operations. Supervisors may add an audit annotation independently.
 
 ## Entry
 
@@ -353,7 +422,7 @@ Angular acceptance should cover multipart replay and conflicting keys, unauthori
 - The exit success predicate from Angular baseline `3e78f72e6200a5a24ac3245a08d2dd6b4c65f2cc` remains valid for both modes. Treat an `Exit` operation with `status === 'Completed'` and `archived === true` as a completed business exit. Handle successful HTTP 200 immediately and use the existing polling and SignalR handling for HTTP 202.
 - Model the additive `completionMode` as `'Hardware' | 'Software'` and keep `commandId` as a string. In `Software` mode, display the completed ticket using `ticketExited` and `archived`. ACK fields are null or false, and command fields are empty. Use the same operation and ticket IDs to correlate the response, `GateOperationStatusChanged`, and `TicketExited`.
 - For MQTT QR events, `ticketExited: true` with `operationStatus: 'Completed'` is the business outcome. `gateOpened` continues to report hardware confirmation. Software completion provides no evidence of gate movement or vehicle departure. Treat `GateExitMqttDisabled` as terminal for an older unsent hardware request and use a new request ID for the next deliberate action.
-- In `src/app/Feature/exitgate-component/exitgate-component.ts`, route LPR, QR, card, and selected-ticket actions through unified eligibility and `addExitTicket(ticketId)`. Remove the follow-up `openGateForValidatedExit` and `openGateForSelectedTicket` calls from ticket workflows. The current `allowExitWithoutCollect` paths must follow the same backend payment rules.
+- In `src/app/Feature/exitgate-component/exitgate-component.ts`, route Frontend-mode LPR, manual QR, card, and selected-ticket actions through unified eligibility and `addExitTicket(ticketId)`. Remove the follow-up `openGateForValidatedExit` and `openGateForSelectedTicket` calls from ticket workflows. The current `allowExitWithoutCollect` paths must follow the same backend payment rules.
 - Replace `createMembershipExitTicketAndOpenGate` with a lookup of the subscriber's existing active ticket by card or vehicle. Display missing-ticket and ambiguous-match outcomes when appropriate. Ticket issuance belongs to the entry gate.
 - Remove optimistic exit rows from the validation, confirmation, and MQTT paths. Add or refresh an exit row only when the operation reports `Completed` with `archived: true` or after the final `TicketExited` event.
 - Persist enough local selection state to recover with `GET /api/Gate/operations?ticketId=…&controllerId=…`. Refresh the current gate mapping and financial eligibility before offering another exit attempt.

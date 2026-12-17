@@ -4,7 +4,6 @@ using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using NPark.Application.Abstraction.Security;
 using NPark.Application.Feature.TicketsManagement.Query.GetExitTicketForAdmin;
-using NPark.Application.Specifications.TicketSpecification;
 using NPark.Domain.Entities;
 using NPark.Domain.Resource;
 
@@ -12,11 +11,13 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ScanQrCode
 {
     internal sealed class ScanQrCodeCommandHandler
         (IByteVerificationService _byteVerificationService,
-    IGenericRepository<Ticket> _ticketRepository, ITicketExitEligibilityService eligibility)
+            IUnitOfWork db, OperationalGateAccess access, ITicketExitEligibilityService eligibility)
         : ICommandHandler<ScanQrCodeCommand, GetExitTicketForAdminQueryResponse>
     {
         public async Task<Result<GetExitTicketForAdminQueryResponse>> Handle(ScanQrCodeCommand request, CancellationToken cancellationToken)
         {
+            if (await access.CurrentAsync(GatePurpose.Exit, cancellationToken) is not { Gate: var gate })
+                return Result<GetExitTicketForAdminQueryResponse>.Fail(OperationalGateAccess.Denied);
             // ---------------------------
             // 1) Decode & validate QR code
             // ---------------------------
@@ -25,7 +26,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ScanQrCode
             {
                 bytes = _byteVerificationService.DecodeBase64ToBytes(request.QrCode);
             }
-            catch (FormatException ex)
+            catch (FormatException)
             {
                 return Result<GetExitTicketForAdminQueryResponse>.Fail(
                     new Error(
@@ -55,7 +56,12 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ScanQrCode
             // 2) Retrieve Ticket
             // Unique part = first 4 bytes of QR
             // ---------------------------
-            var ticketEntity = await GetTicketEntity(bytes, cancellationToken);
+            var code = Convert.ToHexString(bytes.AsSpan(0, 4));
+            var matches = await db.ListWithSpecAsync(new Matching<Ticket>(t => t.UniqueCode == code &&
+                t.ParkingGate.ParkingSystemConfigurationId == gate.ParkingSystemConfigurationId, 2), cancellationToken);
+            if (matches.Count > 1)
+                return Result<GetExitTicketForAdminQueryResponse>.Fail(TicketExitEligibilityService.AsError("AmbiguousTicket"));
+            var ticketEntity = matches.SingleOrDefault();
             if (ticketEntity is null)
             {
                 return Result<GetExitTicketForAdminQueryResponse>.Fail(
@@ -67,7 +73,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ScanQrCode
             var response = new GetExitTicketForAdminQueryResponse
             {
                 Id = ticketEntity.Id,
-                Eligibility = await eligibility.EvaluateAsync(ticketEntity, null, cancellationToken),
+                Eligibility = await eligibility.EvaluateAsync(ticketEntity, gate.Id, cancellationToken),
                 Price = ticketEntity.Price,
                 StartDate = ticketEntity.StartDate,
                 isCollectedByCashier = ticketEntity.IsCashierCollected,
@@ -75,14 +81,6 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ScanQrCode
                 TicketInfo = ticketEntity.VehicleNumber
             };
             return Result<GetExitTicketForAdminQueryResponse>.Ok(response);
-        }
-
-        private async Task<Ticket?> GetTicketEntity(byte[] qrBytes, CancellationToken cancellationToken)
-        {
-            // أول 4 Bytes هي الـ UniqueGuidPart المستخدمة في الـ Ticket
-            var uniquePart = qrBytes[..4];
-            var spec = new TicketByUniquePartSpecification(uniquePart);
-            return await _ticketRepository.FirstOrDefaultWithSpecAsync(spec, cancellationToken);
         }
     }
 }

@@ -11,12 +11,18 @@ using System.Text.RegularExpressions;
 namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
 {
     internal sealed class ValidateExitByTextCommandHandler(IByteVerificationService verification, IUnitOfWork db,
-        ITicketExitEligibilityService eligibility,
+        ITicketExitEligibilityService eligibility, OperationalGateAccess access,
         ILogger<ValidateExitByTextCommandHandler> logger)
         : ICommandHandler<ValidateExitByTextCommand, ValidateExitByTextCommandResponse>
     {
         public async Task<Result<ValidateExitByTextCommandResponse>> Handle(ValidateExitByTextCommand request, CancellationToken ct)
         {
+            var gate = request.MqttGateId is Guid trustedGate
+                ? await db.Repository<ParkingGate>().GetByIdAsync(trustedGate, ct)
+                : (await access.CurrentAsync(GatePurpose.Exit, ct))?.Gate;
+            if (gate?.GateType != NPark.Domain.Enums.GateType.Exit)
+                return Result<ValidateExitByTextCommandResponse>.Fail(OperationalGateAccess.Denied);
+            var parking = gate.ParkingSystemConfigurationId;
             var text = NormalizeInputText(request.Text);
             if (string.IsNullOrWhiteSpace(text))
                 return Result<ValidateExitByTextCommandResponse>.Fail(new Error("ExitValidation.TextRequired",
@@ -31,11 +37,18 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
                 if (bytes is { Length: 5 } && verification.VerifyByte5(bytes))
                 {
                     var code = Convert.ToHexString(bytes.AsSpan(0, 4));
-                    ticket = await db.FirstOrDefaultWithSpecAsync(new Matching<Ticket>(t => t.UniqueCode == code), ct);
+                    var matches = await db.ListWithSpecAsync(new Matching<Ticket>(t =>
+                        t.UniqueCode == code && t.ParkingGate.ParkingSystemConfigurationId == parking, 2), ct);
+                    if (matches.Count > 1)
+                        return Result<ValidateExitByTextCommandResponse>.Ok(response with { ReasonCode = "AmbiguousTicket" });
+                    ticket = matches.SingleOrDefault();
                     if (ticket is null)
                     {
-                        var archive = await db.FirstOrDefaultWithSpecAsync(new Matching<TicketArchive>(x => x.UniqueCode == code), ct);
-                        if (archive != null)
+                        var archives = await db.ListWithSpecAsync(new Matching<TicketArchive>(x =>
+                            x.UniqueCode == code && x.ParkingGate.ParkingSystemConfigurationId == parking, 2), ct);
+                        if (archives.Count > 1)
+                            return Result<ValidateExitByTextCommandResponse>.Ok(response with { ReasonCode = "AmbiguousTicket" });
+                        if (archives.SingleOrDefault() is { } archive)
                             return Result<ValidateExitByTextCommandResponse>.Ok(response with
                                 { ReasonCode = "TicketArchived", TicketId = archive.Id, EndDate = archive.EndDate });
                     }
@@ -43,14 +56,14 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
                 }
             }
 
-            if (ticket is null && !request.QrOnly)
+            if (ticket is null && !request.MqttGateId.HasValue)
             {
                 var cardText = request.Text.Trim().Trim('"');
-                var candidates = await db.ListWithSpecAsync(new TicketByCardNumberSpecification(cardText, text), ct);
+                var candidates = await db.ListWithSpecAsync(new TicketByCardNumberSpecification(parking, cardText, text), ct);
                 match = "CardNumber";
                 if (candidates.Count == 0)
                 {
-                    candidates = await db.ListWithSpecAsync(new TicketByVehicleNumberSpecification(request.Text), ct);
+                    candidates = await db.ListWithSpecAsync(new TicketByVehicleNumberSpecification(parking, request.Text), ct);
                     match = "VehicleNumber";
                 }
                 if (candidates.Count > 1)
@@ -60,7 +73,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText
             if (ticket is null)
                 return Result<ValidateExitByTextCommandResponse>.Ok(response);
 
-            var assessment = await eligibility.EvaluateAsync(ticket, null, ct);
+            var assessment = await eligibility.EvaluateAsync(ticket, gate.Id, ct);
             return Result<ValidateExitByTextCommandResponse>.Ok(response with
             {
                 MatchType = match,

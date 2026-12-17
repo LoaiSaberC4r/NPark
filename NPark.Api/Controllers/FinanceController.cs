@@ -9,6 +9,7 @@ namespace NPark.Api.Controllers;
 [ApiController, Authorize, Route("api/[controller]")]
 public sealed class FinanceController(ISender sender) : ControllerBase
 {
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("gate-outstanding-balance")]
     public async Task<IActionResult> GateOutstandingBalance([FromQuery] GetGateOutstandingBalance query, CancellationToken ct) =>
         (await sender.Send(query, ct)).ToIActionResult(ct);

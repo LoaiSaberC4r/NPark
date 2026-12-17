@@ -24,6 +24,7 @@ using NPark.Application.Feature.TicketsManagement.Query.GetTicketDetails;
 using NPark.Application.Feature.TicketsManagement.Query.GetTicketForEntryGate;
 using NPark.Application.Feature.TicketsManagement.Query.GetTicketForExitGate;
 using NPark.Application.Feature.TicketsManagement.Query.GetTicketInsidePark;
+using NPark.Application.Feature.TicketsManagement.Query.GetTicketInsideParkV2;
 using NPark.Application.Feature.TicketsManagement.Query.GetUncollectedEnterTickets;
 using NPark.Application.Feature.TicketsManagement.Query.ReportTickets;
 using NPark.Application.Feature.TicketsManagement.Query.SearchTicket;
@@ -168,6 +169,12 @@ namespace NPark.Api.Controllers
             var result = await sender.Send(query, cancellationToken);
             return result.ToIActionResult();
         }
+
+        [Permission("GetTickets")]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        [HttpGet(nameof(TicketsInsideParkV2))]
+        public async Task<IActionResult> TicketsInsideParkV2([FromQuery] GetTicketInsideParkV2Query query, CancellationToken ct) =>
+            (await sender.Send(query, ct)).ToIActionResult();
 
         [Permission("GetTickets")]
         [HttpGet(nameof(TicketsInsidePark))]
