@@ -10,7 +10,7 @@ using NPark.Domain.FileNames;
 
 namespace NPark.Application.Services;
 
-public enum GatePurpose { Exit, Payment, Verify, Entry, Read, Manual, Balance, Configuration, Reconcile }
+public enum GatePurpose { Exit, Payment, Verify, Entry, Read, Manual, Balance, Configuration, Reconcile, ActiveTicketsRead }
 
 public sealed record GateActor(Guid User, ParkingGate Gate, bool Supervisor);
 
@@ -38,6 +38,7 @@ public sealed class OperationalGateAccess(IDbContextProvider provider, IHttpCont
         if (purpose switch
         {
             GatePurpose.Exit => !exit,
+            GatePurpose.ActiveTicketsRead => !exit && !supervisor,
             GatePurpose.Entry => !entrance && !admin,
             GatePurpose.Payment or GatePurpose.Verify => !entrance && !exit,
             GatePurpose.Balance or GatePurpose.Configuration => !entrance && !exit && !supervisor,
@@ -60,6 +61,7 @@ public sealed class OperationalGateAccess(IDbContextProvider provider, IHttpCont
             db.Set<User>().Any(u => u.Id == user && u.RoleId == roleId &&
                 u.Role.GetPermissions.Any(p => p.Permission.NameEn == permission)), ct);
         if (gate == null || gate.GateType is not (GateType.Entrance or GateType.Exit) ||
+            purpose == GatePurpose.ActiveTicketsRead && gate.GateType != GateType.Exit ||
             !supervisor && gate.IsAssigned && gate.AssignedTo.HasValue && gate.AssignedTo != user) return null;
 
         if (entrance || exit)

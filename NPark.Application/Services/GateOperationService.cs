@@ -296,20 +296,16 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
         {
             var prior = await TicketExitEligibilityService.FindReservationAsync(db, ticketId, ct)
                 ?? await FindCompletedAsync(db, ticketId, command.Type, ct);
+            // New camera readings can observe the same gate's existing exit. Preserve
+            // the conflict rule for a different keyed HTTP request and hide other gates.
             if (prior is not null)
                 return hardware is not null || command.Type == GateOperationType.Entry && prior.EntryRequestId.HasValue
                     ? Fail("EntryNotAuthorized") :
-                    CheckPrior(prior, gate.Id, numeric, command.Type, command.HasRequestId, logger);
+                    CheckPrior(prior, gate.Id, numeric, command.Type, command.HasRequestId && !command.LprExit, logger);
 
             var ticket = await db.Repository<Ticket>().GetByIdAsync(ticketId, ct);
             if (command.Type == GateOperationType.Exit)
             {
-                // A new explicit cashier request can follow a failed automatic attempt.
-                // A repeated camera read or legacy unkeyed submission cannot start one.
-                if ((command.LprExit || !command.HasRequestId) &&
-                    await db.AnyWithSpecAsync(new Matching<GateOperation>(op => op.Type == GateOperationType.Exit &&
-                        op.TicketIdSnapshot == ticketId && op.Source == "Lpr"), ct))
-                    return Fail("GateFreshRequestRequired");
                 var assessment = await eligibility.EvaluateAsync(ticket, gate.Id, ct);
                 if (!assessment.IsValidForExit)
                     return Fail(assessment.ReasonCode);

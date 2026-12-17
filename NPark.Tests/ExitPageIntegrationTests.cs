@@ -231,11 +231,13 @@ public sealed partial class ParkingWorkflowIntegrationTests
         using var wrongRole = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.EntryCashier);
         using var wrongType = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.ExitCashier);
         using var supervisor = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.Supervisor);
-        foreach (var unauthorized in new[] { wrongRole, wrongType, supervisor })
+        foreach (var unauthorized in new[] { wrongRole, wrongType })
             Assert.Equal(HttpStatusCode.Forbidden, (await unauthorized.GetAsync(ActivePath)).StatusCode);
 
         await using var db = fixture.OpenDb();
         var ticket = await db.Set<Ticket>().SingleAsync();
+        var visible = await supervisor.GetFromJsonAsync<Pagination<ActiveTicketDto>>(ActivePath);
+        Assert.Equal(ticket.Id, Assert.Single(visible!.Data).TicketId);
         var fine = await db.Set<Sanction>().SingleAsync(s => s.Id == seed.OrdinaryId);
         var assessed = TicketExceedTransaction.Create(ticket, 0, fine.Amount, seed.ExitGate, seed.ExitCashier,
             [fine], fixture.Clock.UtcNow, fixture.Clock.LocalNow, "assessment", SanctionClassification.Ordinary, null, null, "[]");
@@ -269,5 +271,115 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var empty = await cashier.GetFromJsonAsync<Pagination<ActiveTicketDto>>(ActivePath);
         Assert.Empty(empty!.Data);
         Assert.Equal(0, empty.TotalItems);
+    }
+
+    [SqlFact]
+    public async Task Pr15SupervisorNeedsCurrentExitScopeAndPermissionForReadOnlyInventory()
+    {
+        await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1);
+        var seed = await fixture.SeedAsync(true);
+        using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
+        using var supervisor = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.Supervisor);
+        using var entrance = await fixture.CreateHttpClientAsync(seed.EntryGate, seed.Supervisor);
+        using var missingGate = await fixture.CreateHttpClientAsync(null, seed.Supervisor);
+        using var anonymous = new HttpClient { BaseAddress = cashier.BaseAddress };
+        await using var db = fixture.OpenDb();
+        var adminId = await db.Set<User>().Where(u => u.RoleId == SystemRoles.AdminRoleId).Select(u => u.Id).SingleAsync();
+        using var admin = await fixture.CreateHttpClientAsync(seed.ExitGate, adminId);
+        foreach (var authorized in new[] { cashier, supervisor })
+            Assert.Equal(seed.TicketId, Assert.Single((await authorized.GetFromJsonAsync<Pagination<ActiveTicketDto>>(ActivePath))!.Data).TicketId);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(ActivePath)).StatusCode);
+        foreach (var denied in new[] { entrance, missingGate, admin })
+            Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(ActivePath)).StatusCode);
+
+        // This test principal has CollectTickets but no GetTickets claim.
+        var deniedClaim = await fixture.SendAsync(new GetTicketInsideParkV2Query(), seed.ExitGate, seed.Supervisor, "Supervisor");
+        Assert.Equal("Gate.Forbidden", Assert.Single(deniedClaim.Errors).Code);
+        var invalidGate = await fixture.SendAsync(new GetTicketInsideParkV2Query(), Guid.NewGuid(), seed.Supervisor,
+            "Supervisor", "GetTickets");
+        Assert.Equal("Gate.Forbidden", Assert.Single(invalidGate.Errors).Code);
+        var request = new ExitTicketCommand { TicketId = seed.TicketId, RequestId = Guid.NewGuid() };
+        Assert.Equal(HttpStatusCode.Forbidden, (await supervisor.PostAsJsonAsync(ExitPath, request)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await supervisor.PostAsJsonAsync("/api/Ticket/CollectCashierV2",
+            new { ticketId = seed.TicketId, expectedBasePrice = 20 })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await supervisor.PostAsJsonAsync("/api/TicketExceedTransaction/Create",
+            Payment(seed, seed.OrdinaryId, 25, "supervisor"))).StatusCode);
+        Assert.Empty(db.Set<GateOperation>());
+        Assert.Empty(db.Set<TicketExceedTransaction>());
+
+        db.Remove(await db.Set<RolePermission>().SingleAsync(p => p.RoleId == SystemRoles.SupervisorRoleId &&
+            p.Permission.NameEn == "GetTickets"));
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await supervisor.GetAsync(ActivePath)).StatusCode);
+        (await cashier.GetAsync(ActivePath)).EnsureSuccessStatusCode();
+    }
+
+    [SqlFact]
+    public async Task Pr15VisitorAndSubscriberCardSearchFiltersBeforeSqlPagingForBothReaders()
+    {
+        var probe = new ActiveSqlProbe();
+        await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1,
+            entranceSettings: SoftwareExitSettings(), sqlProbe: probe);
+        var seed = await fixture.SeedAsync(true);
+        using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
+        using var supervisor = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.Supervisor);
+        await using var db = fixture.OpenDb();
+        var park = ParkingSystemConfiguration.Create(1, 1, 100, PriceType.Enter,
+            VehiclePassengerData.ScannerId, PrintType.QrCode, true, true, true, null);
+        db.Add(park);
+        await db.SaveChangesAsync();
+        var outside = ParkingGate.Create(10, GateType.Entrance, park.Id, controlIp: "54327");
+        db.Add(outside);
+        await db.SaveChangesAsync();
+        Ticket AddCard(string card, int minute, string? plate = null, Guid? entry = null, bool pending = false, bool member = false)
+        {
+            var ticket = Ticket.Create(seed.StartDate.AddMinutes(minute), 0, entry ?? seed.EntryGate,
+                seed.EntryCashier, fixture.Clock.BusinessDate, PriceType.Enter);
+            if (member) ticket.SetSubscriber("never-search-this", plate, card);
+            else
+            {
+                ticket.AssignVisitorCard(card);
+                if (plate != null) ticket.SetVehicleNumber(plate);
+                ticket.ConfirmBasePayment(seed.EntryCashier, entry ?? seed.EntryGate, fixture.Clock.UtcNow);
+            }
+            if (!pending) ticket.ConfirmEntry(fixture.Clock.UtcNow);
+            db.Add(ticket);
+            return ticket;
+        }
+        var plain = AddCard("00076541", 1);
+        var visitor = AddCard("00076542", 2, "VIS 001");
+        var subscriber = AddCard("00076543", 3, "SUB 001", member: true);
+        AddCard("00076541", 4, entry: outside.Id);
+        AddCard("00076544", 5, pending: true);
+        var archived = AddCard("00076545", 6);
+        await db.SaveChangesAsync();
+        (await cashier.PostAsJsonAsync(ExitPath, new ExitTicketCommand { TicketId = archived.Id, RequestId = Guid.NewGuid() }))
+            .EnsureSuccessStatusCode();
+        Assert.True(await db.Set<TicketArchive>().AnyAsync(x => x.Id == archived.Id));
+
+        async Task<Pagination<ActiveTicketDto>> Search(HttpClient client, string text, int page = 1) =>
+            (await client.GetFromJsonAsync<Pagination<ActiveTicketDto>>(
+                $"{ActivePath}?searchText={Uri.EscapeDataString(text)}&pageSize=2&pageNumber={page}"))!;
+        foreach (var reader in new[] { supervisor, cashier })
+        {
+            probe.Commands.Clear();
+            var first = await Search(reader, " 0007654 ");
+            Assert.Equal(2, probe.Commands.Count);
+            Assert.Contains("COUNT(", probe.Commands[0]);
+            Assert.Contains("CardNumber", probe.Commands[0]);
+            Assert.Contains("FETCH NEXT", probe.Commands[1]);
+            Assert.Equal((3, 2), (first.TotalItems, first.TotalPages));
+            Assert.Equal(new[] { subscriber.Id, visitor.Id }, first.Data.Select(x => x.TicketId));
+            var last = Assert.Single((await Search(reader, "7654", 2)).Data);
+            Assert.Equal(plain.Id, last.TicketId);
+            Assert.Null(last.VehicleNumber);
+            Assert.False(last.IsSubscriber);
+            foreach (var ticket in new[] { plain, visitor, subscriber })
+                Assert.Equal(ticket.Id, Assert.Single((await Search(reader, ticket.CardNumber!)).Data).TicketId);
+            foreach (var text in new[] { "v i s 0", "VIS001" })
+                Assert.Equal(visitor.Id, Assert.Single((await Search(reader, text)).Data).TicketId);
+            foreach (var text in new[] { "000076541", "00076544", "00076545", "never-search-this" })
+                Assert.Empty((await Search(reader, text)).Data);
+        }
     }
 }

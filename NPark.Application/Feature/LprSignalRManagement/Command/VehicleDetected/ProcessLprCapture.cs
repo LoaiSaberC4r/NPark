@@ -89,16 +89,8 @@ internal sealed class ProcessLprCaptureHandler(IDbContextProvider provider, IUni
             await finance.TicketAsync(candidate, ct);
         var ids = await command.MatchingTickets(Db).ToListAsync(ct);
         Guid? ticket = ids.Count == 1 ? ids[0] : null;
-        var cutoff = now.AddSeconds(-options.Value.DuplicateCaptureWindowSeconds);
-        var recent = await Db.Set<LprCaptureReceipt>().AsNoTracking().Where(r => r.DeviceId == command.Device &&
-                r.GateId == gate.Id && r.ParkingId == command.Parking && r.Mode == mode && r.PlateHash == hash &&
-                r.TicketId == ticket && r.Disposition != "Rejected" && r.DuplicateOf == null && r.ReceivedAtUtc >= cutoff)
-            .OrderByDescending(r => r.ReceivedAtUtc).FirstOrDefaultAsync(ct);
-        if (recent != null)
-        {
-            receipt.Record("DuplicateSuppressed", ticket, recent.ReasonCode, recent.OperationId, recent.CaptureId);
-            return outcome;
-        }
+        // Only a matching external ID proves replay. An identical plate can be a new
+        // reading immediately after payment, a controller release or a terminal outcome.
         if (!options.Value.Backend)
         {
             receipt.Record("FrontendAccepted", ticket);
@@ -112,21 +104,6 @@ internal sealed class ProcessLprCaptureHandler(IDbContextProvider provider, IUni
 
         if (ticketId != command.Candidate)
             return Result<CaptureOutcome>.Fail(Error.Conflict("Lpr.Busy", "The active ticket changed during capture."));
-        // Never initiate an automatic second attempt for the same ticket. A person can
-        // explicitly authorize a fresh request. A subsequent ticket has a different ID.
-        var existing = await Db.Set<GateOperation>().AsNoTracking()
-            .Where(o => o.Type == GateOperationType.Exit && o.TicketIdSnapshot == ticketId)
-            .OrderByDescending(o => o.CommandId).FirstOrDefaultAsync(ct);
-        if (existing != null)
-        {
-            var failed = existing.Status is GateOperationStatus.Failed or GateOperationStatus.TimedOut or GateOperationStatus.Unknown;
-            var local = existing.GateId == gate.Id;
-            receipt.Record(failed ? "DuplicateSuppressed" : local ? "OperationReused" : "NotEligible", ticket,
-                failed ? "GateFreshRequestRequired" : local ? null : "GateOperationPending",
-                local ? existing.Id : null, local && existing.Source == "Lpr" ? existing.Id : null);
-            return outcome;
-        }
-
         // Run the same final reservation and eligibility checks inside this serializable
         // transaction. Business denials are durable capture outcomes, never nested rollbacks.
         var result = await authorization.Handle(new AuthorizeGateOperation(capture.Id, ticketId, gate.Id,

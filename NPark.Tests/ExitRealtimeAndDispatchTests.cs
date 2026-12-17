@@ -1,3 +1,6 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using NPark.Application.Feature.ParkingSystemConfigurationManagement.Command.Update;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
@@ -175,5 +178,114 @@ public sealed partial class ParkingWorkflowIntegrationTests
             Assert.DoesNotContain(foreign.Id.ToString(), reading);
         }
         Assert.Empty(db.Set<GateOperation>());
+    }
+
+    private sealed class MappingProbe : DbCommandInterceptor
+    {
+        public TaskCompletionSource DispatchChecked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource WriterHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AllowUpdate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource NextWriter { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private static bool IsWriter(DbCommand command) => command.Parameters.Cast<DbParameter>()
+            .Any(p => p.Value is "NPark:Entry:controller-mapping");
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (IsWriter(command) && WriterHeld.Task.IsCompleted) NextWriter.TrySetResult();
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command,
+            CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (IsWriter(command) && WriterHeld.TrySetResult())
+                await AllowUpdate.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+            if (command.CommandText.Contains("NPark:Entry:controller-mapping") && command.CommandText.Contains("'Shared'"))
+                DispatchChecked.TrySetResult();
+            return result;
+        }
+    }
+
+    [SqlBrokerFact]
+    public async Task Pr15MappingWriterAndDispatcherExcludeEachOtherThroughPublicationSettlement()
+    {
+        var time = EntranceTime();
+        var probe = new MappingProbe();
+        var publisher = new DelayedPublisher();
+        await using var fixture = await Fixture.StartAsync(time, publisher: publisher, sqlProbe: probe);
+        var seed = await fixture.SeedAsync(true);
+        await SetExitCameraAsync(fixture, seed.ExitGate);
+        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        await fixture.Logs.WaitForAsync(s => s.Contains("Gate ACK subscription confirmed"));
+        await using var db = fixture.OpenDb();
+
+        UpdateParkingConfigurationCommand Remap(string controller) => new()
+        {
+            EntryGatesCount = 1, ExitGatesCount = 1, AllowedParkingSlots = 100, PriceType = PriceType.Enter,
+            VehiclePassengerData = VehiclePassengerData.ScannerId, PrintType = PrintType.Both, gracePeriodMinutes = 15,
+            EntryGates = [new GateInfo { GateId = seed.EntryGate, GateNumber = 1, ControlIp = "54320", HasScanner = false }],
+            ExitGates = [new GateInfo { GateId = seed.ExitGate, GateNumber = 2, ControlIp = controller,
+                LprIp = ExitIp, HasScanner = false }]
+        };
+        async Task<string?> Mapping() => await db.Set<ParkingGate>().AsNoTracking()
+            .Where(g => g.Id == seed.ExitGate).Select(g => g.ControlIp).SingleAsync();
+        async Task<int> ExclusiveAvailable()
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var value = await db.Database.SqlQueryRaw<int>(
+                "SELECT APPLOCK_TEST('public','NPark:Entry:controller-mapping','Exclusive','Transaction') AS [Value]").SingleAsync();
+            await tx.CommitAsync();
+            return value;
+        }
+
+        var writer = fixture.SendAsync(Remap("54322"), seed.ExitGate, seed.Supervisor, "Supervisor");
+        Guid stale;
+        try
+        {
+            await probe.WriterHeld.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            var capture = await CaptureAsync(camera, Reading());
+            stale = capture.Operation!.OperationId;
+            await probe.DispatchChecked.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            Assert.False(publisher.Entered.Task.IsCompleted);
+            Assert.Null((await db.Set<GateOperation>().AsNoTracking().SingleAsync()).DispatchStartedAtUtc);
+        }
+        finally { probe.AllowUpdate.TrySetResult(); }
+        (await writer).ThrowIfFailure();
+        await fixture.WaitForStatusAsync(stale, GateOperationStatus.Failed);
+        Assert.False(publisher.Entered.Task.IsCompleted);
+        var failed = await db.Set<GateOperation>().AsNoTracking().SingleAsync();
+        Assert.Equal("GateMappingChanged", failed.ErrorCode);
+        Assert.Null(failed.ReservedControllerId);
+        Assert.Null(failed.ReservedTicketId);
+        Assert.Equal(54321, failed.ControllerId);
+        var next = await CaptureAsync(camera, Reading());
+        var op = next.Operation!;
+        Assert.Equal(54322, op.ControllerId);
+        try
+        {
+            await publisher.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.NotNull((await db.Set<GateOperation>().AsNoTracking().SingleAsync(x => x.Id == op.OperationId)).DispatchStartedAtUtc);
+            Assert.Equal(0, await ExclusiveAvailable());
+            var concurrent = fixture.SendAsync(Remap("54323"), seed.ExitGate, seed.Supervisor, "Supervisor");
+            await probe.NextWriter.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.False(concurrent.IsCompleted);
+            Assert.Equal("54322", await Mapping());
+            publisher.Settle.TrySetResult();
+            (await concurrent).ThrowIfFailure();
+        }
+        finally { publisher.Settle.TrySetResult(); }
+        await fixture.WaitForStatusAsync(op.OperationId, GateOperationStatus.Published);
+        Assert.True(await publisher.PastDeadlineSendAllowed.Task);
+        Assert.Equal("54323", await Mapping());
+        Assert.Equal(1, await ExclusiveAvailable());
+        time.Advance(TimeSpan.FromSeconds(3));
+        await fixture.WaitForStatusAsync(op.OperationId, GateOperationStatus.TimedOut);
+        var terminal = await db.Set<GateOperation>().AsNoTracking().SingleAsync(x => x.Id == op.OperationId);
+        Assert.Equal(54322, terminal.ControllerId);
+        Assert.Null(terminal.ReservedTicketId);
+        Assert.Null(terminal.ReservedControllerId);
+        Assert.Empty(db.Set<TicketArchive>());
     }
 }

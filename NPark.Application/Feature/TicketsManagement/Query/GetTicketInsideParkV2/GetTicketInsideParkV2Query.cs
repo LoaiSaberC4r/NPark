@@ -36,7 +36,7 @@ internal sealed class GetTicketInsideParkV2QueryHandler(IDbContextProvider provi
                 "Supply a valid page, page size from 1 to 100 and up to 200 search characters."));
 
         await using var read = await unit.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        if (await access.CurrentAsync(GatePurpose.Exit, ct) is not { Gate: var gate })
+        if (await access.CurrentAsync(GatePurpose.ActiveTicketsRead, ct) is not { Gate: var gate })
             return Result<Pagination<ActiveTicketDto>>.Fail(OperationalGateAccess.Denied);
 
         var db = provider.Context;
@@ -49,8 +49,8 @@ internal sealed class GetTicketInsideParkV2QueryHandler(IDbContextProvider provi
         if (!string.IsNullOrEmpty(search))
         {
             var key = VehicleNumberNormalizer.NormalizeForComparison(search);
-            query = query.Where(t => key != "" && VehicleNumberComparison.NormalizeStoredValue(t.VehicleNumber)!.Contains(key) ||
-                t.IsSubscriber && t.CardNumber != null && t.CardNumber.Contains(search));
+            query = query.Where(t => (key != "" && VehicleNumberComparison.NormalizeStoredValue(t.VehicleNumber)!.Contains(key)) ||
+                (t.CardNumber != null && t.CardNumber.Contains(search)));
         }
 
         var total = await query.CountAsync(ct);
