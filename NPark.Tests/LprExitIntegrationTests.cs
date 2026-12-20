@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using MQTTnet;
@@ -36,27 +38,66 @@ public sealed partial class ParkingWorkflowIntegrationTests
     }
 
     [SqlFact]
-    public async Task ExitV2LprRequiresBoundDeviceAndDurableCaptureBeforeAnyAuthorization()
+    public async Task AnonymousLprAcceptsOriginalBodyAndLeavesUserOperationsProtected()
+    {
+        await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1);
+        var seed = await fixture.SeedAsync(true);
+        await using var db = fixture.OpenDb();
+        var gate = (await db.Set<ParkingGate>().FindAsync(seed.EntryGate))!;
+        db.Entry(gate).Property(x => x.LprIp).CurrentValue = "10.55.199.198";
+        await db.SaveChangesAsync();
+        using var anonymous = fixture.AnonymousClient();
+        using var response = await anonymous.PostAsJsonAsync(LprPath, new { lprIp = "10.55.199.198", vehicleNumber = "ABC1234" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<LprVehicleDetectedCommandResponse>();
+        Assert.Equal((seed.EntryGate, "FrontendAccepted", "A B C 1234"), (body!.GateId, body.Disposition, body.VehicleNumber));
+        Assert.Equal((seed.EntryGate, body.VehicleNumber), Assert.Single(fixture.Notifications.Lpr));
+        var receipt = await db.Set<LprCaptureReceipt>().SingleAsync();
+        Assert.Equal($"gate:{seed.EntryGate:N}", receipt.DeviceId);
+        Assert.Null(receipt.ExternalId);
+        Assert.Equal(seed.TicketId, (await db.Set<Ticket>().SingleAsync()).Id);
+        Assert.Empty(db.Set<GateOperation>());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(ExitPath, new { ticketId = seed.TicketId })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"/api/Gate/{seed.EntryGate}/connection-info")).StatusCode);
+
+        using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
+        cashier.DefaultRequestHeaders.Add("X-Lpr-Device", "wrong-gate");
+        cashier.DefaultRequestHeaders.Add("X-Lpr-Key", "obsolete");
+        var input = Reading("ABC1234", Guid.NewGuid()) with { LprIp = gate.LprIp! };
+        var captured = await CaptureAsync(cashier, input);
+        Assert.Equal(seed.EntryGate, captured.GateId);
+        var replay = await CaptureAsync(anonymous, input);
+        Assert.Equal(("DuplicateSuppressed", captured.CaptureId), (replay.Disposition, replay.CaptureId));
+        Assert.Equal(2, fixture.Notifications.Lpr.Count);
+    }
+
+    [SqlFact]
+    public async Task AnonymousLprRequiresUniqueValidMappingAndDurableCaptureBeforeAuthorization()
     {
         await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
-        using var anonymous = new HttpClient { BaseAddress = device.BaseAddress };
-        using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
-        using var disabled = await fixture.DeviceAsync(seed.ExitGate, "disabled", enabled: false);
-        using var invalid = await fixture.DeviceAsync(seed.ExitGate, "invalid");
-        invalid.DefaultRequestHeaders.Remove("X-Lpr-Key");
-        invalid.DefaultRequestHeaders.Add("X-Lpr-Key", new string('x', 48));
-        foreach (var client in new[] { anonymous, cashier, disabled, invalid })
-            Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(LprPath, Reading())).StatusCode);
-        using var wrongGate = await fixture.DeviceAsync(seed.EntryGate);
-        using var wrongPark = await fixture.DeviceAsync(seed.ExitGate, "other", int.MaxValue);
-        foreach (var client in new[] { wrongGate, wrongPark })
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(LprPath, Reading())).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await device.PostAsJsonAsync(LprPath, Reading() with { LprIp = "192.0.2.99" })).StatusCode);
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await device.PostAsJsonAsync(LprPath, Reading(" -- "))).StatusCode);
+        using var device = fixture.AnonymousClient();
         await using var db = fixture.OpenDb();
+        async Task AssertDeniedAsync(string ip)
+        {
+            using var denied = await device.PostAsJsonAsync(LprPath, Reading() with { LprIp = ip });
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            Assert.Contains("Lpr.Forbidden", await denied.Content.ReadAsStringAsync());
+        }
+        await AssertDeniedAsync("192.0.2.99");
+        var entry = (await db.Set<ParkingGate>().FindAsync(seed.EntryGate))!;
+        foreach (var ip in new[] { ExitIp, "invalid-address" })
+        {
+            db.Entry(entry).Property(x => x.LprIp).CurrentValue = ip;
+            await db.SaveChangesAsync();
+            await AssertDeniedAsync(ip);
+        }
+        using var invalid = await device.PostAsJsonAsync(LprPath, Reading(" -- "));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        Assert.Contains("Lpr.InvalidPlate", await invalid.Content.ReadAsStringAsync());
+        Assert.Empty(fixture.Notifications.Lpr);
+        Assert.Empty(db.Set<LprCaptureReceipt>());
         Assert.Empty(db.LprCaptures);
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE LprCaptureReceipts ADD CONSTRAINT TestRejectReceipt CHECK (ControllerId = 0)");
         Assert.False((await device.PostAsJsonAsync(LprPath, Reading())).IsSuccessStatusCode);
@@ -74,6 +115,50 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Empty(db.Set<GateOperation>());
     }
 
+    [SqlFact]
+    public async Task AnonymousLprReplaysArchivedDeviceReceiptsAndRejectsConflictingHistory()
+    {
+        await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, recoveryIntervalSeconds: 120);
+        var seed = await fixture.SeedAsync(true);
+        await SetExitCameraAsync(fixture, seed.ExitGate);
+        await using var db = fixture.OpenDb();
+        var parking = (await db.Set<ParkingSystemConfiguration>().SingleAsync()).Id;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes("TEST123")));
+        // Only durable receipts remain. The old registrations and live captures are gone.
+        LprCaptureReceipt Legacy(string device, Guid externalId, int parkingId)
+        {
+            var capture = new LprCapture(seed.ExitGate, 54321, ExitIp, "TEST 123", fixture.Clock.UtcNow.AddDays(-5));
+            var receipt = new LprCaptureReceipt(capture, device, externalId, hash, parkingId, "Backend");
+            receipt.Record("NotEligible", seed.TicketId, "BasePaymentRequired");
+            return receipt;
+        }
+        var original = Legacy("retired-sender", Guid.NewGuid(), parking);
+        var ambiguous = Guid.NewGuid();
+        var moved = Guid.NewGuid();
+        db.AddRange(original, Legacy("first", ambiguous, parking), Legacy("second", ambiguous, parking),
+            Legacy("relocated", moved, parking + 1));
+        await db.SaveChangesAsync();
+        using var client = fixture.AnonymousClient();
+        var reading = Reading(id: original.ExternalId);
+        var replay = await CaptureAsync(client, reading);
+        Assert.Equal(("DuplicateSuppressed", original.CaptureId, "BasePaymentRequired"),
+            (replay.Disposition, replay.DuplicateOf, replay.ReasonCode));
+        Assert.Null(replay.Operation);
+        await db.Entry(original).ReloadAsync();
+        Assert.Equal("retired-sender", original.DeviceId);
+        Assert.NotNull(original.LastReplayAtUtc);
+        foreach (var conflict in new[] { reading with { VehicleNumber = "OTHER" }, Reading(id: ambiguous), Reading(id: moved) })
+        {
+            using var response = await client.PostAsJsonAsync(LprPath, conflict);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Contains("Lpr.CaptureConflict", await response.Content.ReadAsStringAsync());
+        }
+        Assert.Empty(fixture.Notifications.Lpr);
+        Assert.Empty(db.LprCaptures);
+        Assert.Empty(db.Set<GateOperation>());
+        Assert.Equal(4, await db.Set<LprCaptureReceipt>().CountAsync());
+    }
+
     [SqlBrokerFact]
     public async Task ExitV2LprNoCashierConcurrentReplayHardwareAckAndArchive()
     {
@@ -81,7 +166,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(time);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         using var simulator = new MqttFactory().CreateMqttClient();
         var frames = Channel.CreateUnbounded<MqttApplicationMessage>();
         await SubscribeToCommandsAsync(simulator, fixture.Port, frames.Writer);
@@ -119,7 +204,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(time, brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         var originalReading = Reading(id: Guid.NewGuid());
         var original = await CaptureAsync(device, originalReading);
         Assert.Equal("BackendAccepted", original.Disposition);
@@ -140,7 +225,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await db.SaveChangesAsync();
         time.Advance(TimeSpan.FromMinutes(3));
         await fixture.RestartAsync();
-        using var restored = await fixture.DeviceAsync(seed.ExitGate);
+        using var restored = fixture.AnonymousClient();
         await AssertReplayAsync(restored, originalReading, original, "Failed");
         Assert.Equal(2, await db.Set<GateOperation>().CountAsync());
         var retry = await fixture.SendAsync(new ExitTicketCommand { TicketId = seed.TicketId, RequestId = Guid.NewGuid() },
@@ -158,7 +243,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync();
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         await using var db = fixture.OpenDb();
         var unpaid = Ticket.Create(seed.StartDate, 0, seed.EntryGate, seed.EntryCashier, fixture.Clock.BusinessDate, PriceType.Exit);
         unpaid.SetVehicleNumber("UNPAID");
@@ -190,7 +275,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, entranceSettings: SoftwareExitSettings());
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         var reading = Reading(id: Guid.NewGuid());
         var first = await CaptureAsync(device, reading);
         Assert.Equal("FrontendAccepted", first.Disposition);
@@ -222,8 +307,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
             lprIp: "192.0.2.88", controlIp: "54322");
         setup.Add(other);
         await setup.SaveChangesAsync();
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
-        using var camera2 = await fixture.DeviceAsync(other.Id);
+        using var camera = fixture.AnonymousClient();
+        using var camera2 = fixture.AnonymousClient();
         using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
         var qr = await fixture.GetTicketQrAsync(seed.TicketId);
         var manual = cashier.PostAsJsonAsync(ExitPath, new ExitTicketCommand { TicketId = seed.TicketId, RequestId = Guid.NewGuid() });
@@ -243,7 +328,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(seed.TicketId, row.ReservedTicketId);
         Assert.Equal(2, await setup.Set<LprCaptureReceipt>().CountAsync());
         await fixture.RestartAsync();
-        using var restarted = await fixture.DeviceAsync(seed.ExitGate);
+        using var restarted = fixture.AnonymousClient();
         time.Advance(TimeSpan.FromSeconds(6));
         var repeat = await CaptureAsync(restarted, Reading());
         if (row.GateId == seed.ExitGate) Assert.Equal(row.Id, repeat.Operation!.OperationId);
@@ -258,7 +343,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(time, brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         await using var db = fixture.OpenDb();
         foreach (var unknown in new[] { true, false })
         {
@@ -323,7 +408,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(time, brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync();
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
         await using var db = fixture.OpenDb();
         var park = ParkingSystemConfiguration.Create(1, 1, 100, PriceType.Enter,
             VehiclePassengerData.ScannerId, PrintType.QrCode, true, true, true, null);
@@ -332,7 +417,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var foreign = ParkingGate.Create(8, GateType.Entrance, park.Id, controlIp: "54326");
         db.Add(foreign);
         await db.SaveChangesAsync();
-        foreach (var (id, plate) in new[] { (foreign.Id, "test123"), (seed.EntryGate, "DUP"), (seed.EntryGate, "D U P") })
+        foreach (var (id, plate) in new[] { (foreign.Id, "test123"), (foreign.Id, "FOREIGN"),
+            (seed.EntryGate, "DUP"), (seed.EntryGate, "D U P") })
         {
             var ticket = Ticket.Create(seed.StartDate, 20, id, seed.EntryCashier, fixture.Clock.BusinessDate, PriceType.Enter);
             ticket.SetVehicleNumber(plate);
@@ -341,6 +427,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             db.Add(ticket);
         }
         await db.SaveChangesAsync();
+        Assert.Equal("TicketNotFound", (await CaptureAsync(camera, Reading("FOREIGN"))).ReasonCode);
         Assert.Equal("AmbiguousTicket", (await CaptureAsync(camera, Reading("dup"))).ReasonCode);
         var overnight = Reading(id: Guid.NewGuid());
         var rejected = await CaptureAsync(camera, overnight);
@@ -390,7 +477,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(time, brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
         await using var db = fixture.OpenDb();
         var reading = Reading(id: Guid.NewGuid());
         var current = await CaptureAsync(camera, reading);
@@ -453,8 +540,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
             lprIp: "192.0.2.88", controlIp: "54322");
         db.Add(other);
         await db.SaveChangesAsync();
-        using var first = await fixture.DeviceAsync(seed.ExitGate);
-        using var second = await fixture.DeviceAsync(other.Id);
+        using var first = fixture.AnonymousClient();
+        using var second = fixture.AnonymousClient();
         var original = await CaptureAsync(first, Reading());
         var old = await db.Set<GateOperation>().SingleAsync();
         old.BeginDispatch(fixture.Clock.UtcNow);
@@ -492,7 +579,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         await using var db = fixture.OpenDb();
         var ticket = await db.Set<Ticket>().SingleAsync();
         var sanction = await db.Set<Sanction>().SingleAsync(s => s.Id == seed.OrdinaryId);
@@ -528,7 +615,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, recoveryIntervalSeconds: 120);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
         await using var db = fixture.OpenDb();
         async Task FailAsync(Guid id, string source)
@@ -569,7 +656,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             entranceSettings: new() { ["LprExit:AutomationMode"] = "Frontend" });
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var device = await fixture.DeviceAsync(seed.ExitGate);
+        using var device = fixture.AnonymousClient();
         using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
         var reading = Reading(id: Guid.NewGuid());
         var initial = await CaptureAsync(device, reading);

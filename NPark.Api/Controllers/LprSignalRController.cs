@@ -13,7 +13,7 @@ namespace NPark.Api.Controllers
         {
         }
 
-        [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = "LprDevice")]
+        [Microsoft.AspNetCore.Authorization.AllowAnonymous]
         [HttpPost("vehicle-detected")]
         public async Task<IActionResult> VehicleDetected(
             [FromBody] LprVehicleDetectedCommand command,

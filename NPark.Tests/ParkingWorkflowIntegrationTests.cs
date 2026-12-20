@@ -39,9 +39,6 @@ using NPark.Application.Feature.TicketsManagement.Command.ExitTicket;
 using NPark.Application.Feature.TicketsManagement.Command.ValidateExitByText;
 using NPark.Application.Feature.TicketsManagement.Query.ValidateExitByVehicleNumber;
 using NPark.Application.Services;
-using NPark.Application.Options;
-using Microsoft.Extensions.Options;
-using System.Security.Cryptography;
 using NPark.Application.Shared.Dto;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -561,24 +558,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
 
         private readonly SemaphoreSlim gateSelection = new(1);
 
-        public async Task<HttpClient> DeviceAsync(Guid gateId, string? deviceId = null, int? parking = null, bool enabled = true)
-        {
-            await using var db = OpenDb();
-            var gate = await db.Set<ParkingGate>().SingleAsync(g => g.Id == gateId);
-            var settings = host.Services.GetRequiredService<IOptionsMonitor<LprDeviceOptions>>().CurrentValue;
-            var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            var device = new LprDevice
-            {
-                GateId = gateId, Id = deviceId ?? gateId.ToString(), Enabled = enabled,
-                ParkingSystemConfigurationId = parking ?? gate.ParkingSystemConfigurationId,
-                KeyHashes = [Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))]
-            };
-            settings.Devices = [.. settings.Devices.Where(x => x.Id != device.Id), device];
-            var client = new HttpClient { BaseAddress = new Uri(Assert.Single(host.Urls)) };
-            client.DefaultRequestHeaders.Add("X-Lpr-Device", device.Id);
-            client.DefaultRequestHeaders.Add("X-Lpr-Key", key);
-            return client;
-        }
+        public HttpClient AnonymousClient() => new() { BaseAddress = new Uri(Assert.Single(host.Urls)) };
 
         // Older workflow fixtures predate occupancy. Issue a real database grant once,
         // sharing it among clients for the same simulated login. Never take another owner's gate.

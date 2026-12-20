@@ -2,7 +2,9 @@
 
 ## Exit page V2 · coordinated handover
 
-For `/tickets/exit` use the [REST routes, DTOs, errors and JSON examples](API_CONTRACT_CHANGES.md#operational-authorization) together with this section. These instructions supersede previous exit submission guidance. Coordinate the API, Angular client, device sender and deployment settings. Older clients may fail to connect or try to act on a capture twice. Device credentials belong only to the authorized sender.
+For `/tickets/exit` use the [REST routes, DTOs, errors and JSON examples](API_CONTRACT_CHANGES.md#operational-authorization) together with this section. These instructions supersede previous exit submission guidance. Coordinate the API, Angular client, device sender and deployment settings. Older clients may fail to connect or try to act on a capture twice.
+
+**Camera submission only.** The sender can POST `lprIp`, `vehicleNumber` and optional `externalCaptureId` to `/api/lpr-signalr/vehicle-detected` without a bearer token, device headers or a cashier session. Keep this route behind [restricted ingress](EXIT_BACKEND_REPORT.md#trusted-lpr-ingress). Do not add browser submission or expose it through a public frontend proxy. Angular continues to authenticate both hubs and user actions with the current JWT. The gate-scoped event payloads and exit modes are unchanged.
 
 ### PR 15 correction handover
 
@@ -11,7 +13,7 @@ For Angular reference `a2d0215c69242a941f7fc331232e9dabb640ac0e`, use the [captu
 - **Backend mode.** Treat `lprExitProcessed` as read-only. Track `operation.operationId`, source, ticket, gate and decimal-string commandId. A new BackendAccepted capture can start another operation on the same ticket immediately after payment or terminal failure. Replace the previous terminal presentation only after verifying the new identity. Preserve the older attempt as history. OperationReused points at an existing operation. Never submit ExitTicket or Gate/open from this event.
 - **Frontend mode.** Only a new `lprVehicleDetected` with FrontendAccepted, a matching gate and a new captureId may start assisted validation. A preceding Failed, TimedOut or Unknown operation does not block this. Deduplicate the exact capture and allow a fresh observation even within five seconds. Recheck eligibility and in-flight reservations. Use a fresh requestId for each new intentional exit and the identical saved requestId and body for any HTTP replay. A replay of a camera's external UUID emits no second action event.
 - **Ordering and recovery.** Keep state by operationId. Ignore an older operation's late events for the current attempt, regardless of arrival order. If chronology is uncertain, refresh gate history and fetch each original ID. Use server timestamps and compare decimal command IDs without losing integer precision. Never create a command during reconnect, polling or recovery. Refresh both Active Tickets and the gate balance from the server on resync and after lifecycle changes as described below.
-- **Risk.** Timeout and unknown delivery may follow physical movement. A fresh authenticated detection can cause a second movement. Prefer stable sender IDs because a missing externalCaptureId cannot distinguish a new observation from transport redelivery. No timer should generate attempts.
+- **Risk.** Timeout and unknown delivery may follow physical movement. A fresh detection can cause a second movement. Keep the externalCaptureId stable on transport retries. Without it, a retry can look like a new observation. No timer should generate attempts.
 
 ### Authentication and events
 

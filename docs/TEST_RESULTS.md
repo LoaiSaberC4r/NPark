@@ -1,5 +1,56 @@
 # Verification
 
+## Anonymous LPR vehicle detection
+
+17 December 2026 · `codex/anonymous-lpr-vehicle-detection` · base `f3f1020`. See the [implementation report](EXIT_BACKEND_REPORT.md#anonymous-lpr-vehicle-detection) for replay semantics and release requirements.
+
+**223 passed, 0 failed, 0 skipped with the isolated fixtures enabled.** All six processes exited successfully. The 22 focused LPR cases are included once. The combined TRX reports contained 223 distinct test IDs and 223 distinct names by ordinal comparison, exactly matching discovery. The LPR report matched every selected method from both files.
+
+| Run | LPR | Group 0 | Group 1 | Group 2 | Group 3 | Group 4 |
+|---|---:|---:|---:|---:|---:|---:|
+| Broker port | 39573 | 39574 | 39575 | 39576 | 39577 | 39578 |
+| Passed | 22 | 32 | 65 | 46 | 24 | 34 |
+
+### Environment and execution
+
+Commands ran from the solution root on Windows with SDK 11.0.101 and .NET 8.0.34. The SQL fixtures migrated disposable databases on a dedicated SQL Server 2025 LocalDB instance, `NParkAnonLpr17`. The full run used six separate, nonpersistent Mosquitto listeners on 127.0.0.1, ports 39573–39578, with simulated controllers. No live database, site broker, physical controller, IIS change or network reconfiguration.
+
+| Command | Result |
+|---|---|
+| `dotnet restore` | Succeeded. Existing NU1603 package fallback and NU1902/NU1903 advisories for MailKit, MimeKit and ImageSharp. No package changes. |
+| `dotnet build --no-restore` | Succeeded with 27 warnings and zero errors on the build used for the full run. |
+| `dotnet test --no-build` | Default environment, 106 passed and 117 skipped because the fixture variables were unset. Those cases require SQL or SQL and MQTT. |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --filter "FullyQualifiedName~LprExitIntegrationTests\|FullyQualifiedName~ExitLprConcurrencyTests"` | Zero matches. Both files contribute to the partial class `ParkingWorkflowIntegrationTests`. The focused run selected all their methods explicitly. |
+| `dotnet test NPark.Tests/NPark.Tests.csproj --no-build --list-tests` | 223 cases discovered. |
+
+The first six-case probe had five passes and one HTTP 409 when independent plates and UUIDs were submitted together. A serializable search across historical device IDs could block unrelated receipt inserts. The application project could not compile a SQL-specific query directly. Moving that query to the infrastructure layer kept the existing exclusive request lock and scoped the read hint to one lookup. The two-case retest passed, including all six unrelated submissions. The earlier probe, retest and default run do not count toward the full suite.
+
+### Reproducing the selection
+
+Set `NPARK_TEST_SQL` to the dedicated LocalDB connection and `NPARK_TEST_MQTT_PORT` to a different loopback test listener in each process. Use this PowerShell selection for the two requested files.
+
+```powershell
+$files = 'NPark.Tests/LprExitIntegrationTests.cs', 'NPark.Tests/ExitLprConcurrencyTests.cs'
+$filter = (Get-Content -LiteralPath $files | ForEach-Object {
+    if ($_ -match '^    public (?:async )?Task (\w+)\(') {
+        "FullyQualifiedName=NPark.Tests.ParkingWorkflowIntegrationTests.$($Matches[1])"
+    }
+}) -join '|'
+dotnet test NPark.Tests/NPark.Tests.csproj --no-build --filter "$filter" --logger "trx;LogFileName=lpr.trx"
+```
+
+For the remaining five processes, distribute the other workflow methods in discovery order by zero-based index modulo five. Assign the other distinct classes in sorted order by the same rule. Join exact method filters and `FullyQualifiedName~NPark.Tests.<class>.` filters within each group with `|`. Use a separate TRX filename for each run.
+
+### Coverage and limits
+
+| Cases | Evidence |
+|---|---|
+| TC-01 to TC-08 | Original JSON body without JWT, device headers or occupancy, legacy headers unable to change the gate, unknown and ambiguous addresses, invalid stored IP and plate, receipt rollback, entrance normalization and subscriber button lock with simulated ACKs. |
+| TC-09 to TC-16 | Frontend notification and manual exit, autonomous Backend authorization, unpaid base or sanction, overnight validity, pending entry, multiple local tickets and a foreign-only plate. |
+| TC-17 to TC-22 | Exact replay and conflict, independent concurrent plates, competing gates, both payment lock orders, fresh attempts, timeouts, late ACK isolation, successful ACK and archive with one payment. |
+| TC-23 to TC-25 | Anonymous user calls and hub negotiation denied, gate audience separation, retired device receipts without raw captures, ambiguous history and changed parking, restart and archive replay. Capture tests record notifier calls in the fixture. Separate WebSocket tests exercise actual hub authorization and audiences. |
+| TC-26 | [Ingress verification](EXIT_BACKEND_REPORT.md#trusted-lpr-ingress) remains a production release blocker. The loopback suite cannot establish site restrictions, physical movement or deployed sender behavior. |
+
 ## PR 15 correction verification
 
 17 December 2026 · `codex/npark-exit-backend-v2` · code `75a6dd6` · starting head `c1f541c`. The [correction report](EXIT_BACKEND_REPORT.md#pr-15-correction-report) identifies the findings, changes and deployment blockers.

@@ -6,10 +6,11 @@ This section supersedes older exit, gate, LPR, notification and default-mode not
 
 ### Operational authorization
 
-Use a bearer JWT from gate selection. For a cashier, the current database role, permission, gate type, assignment, occupied flag, owner, occupancy ID and login session ID must all agree. A login-only token or displaced grant cannot act. The token and database must both include the listed permission. Supervisor and Admin tokens require their own gate context without cashier occupancy. A temporary Supervisor settlement token remains separate. Only exit cashiers may initiate the human ticket exit flow.
+Use a bearer JWT from gate selection for user operations. For a cashier, the current database role, permission, gate type, assignment, occupied flag, owner, occupancy ID and login session ID must all agree. A login-only token or displaced grant cannot act. The token and database must both include the listed permission. Supervisor and Admin tokens require their own gate context without cashier occupancy. A temporary Supervisor settlement token remains separate. Only exit cashiers may initiate the human ticket exit flow.
 
 | Method and route | Authorized context | Input and successful result |
 |---|---|---|
+| POST `/api/lpr-signalr/vehicle-detected` | Anonymous on [restricted camera ingress](EXIT_BACKEND_REPORT.md#trusted-lpr-ingress) only | [Capture body and response](#device-capture-and-operation-identity). 200 or 202. |
 | GET `/api/Gate/{gateId}/connection-info` | Selected gate, GetTickets | 200. `gateId`, numeric `gateType` (1 entrance, 2 exit), `pcIp?`, `lprIp?`, `controlIp?`, `qrPrinterName?`, `receiptPrinterName?`, boolean `hasQrPrinterName`, `hasReceiptPrinterName`, `hasScanner?`, `onvifCameraSetting? {id,url}`, `lprAutomationMode` (Backend or Frontend), boolean `enableExitGateMqtt`. User information, query and fragment are stripped from camera URLs. Unsupported URLs become empty. |
 | POST `/api/Ticket/validate-exit-by-text` | Exit, GetTickets | `{text:string}`. 200. QR, then card, then exact vehicle. Returns inputText, matchType?, ticketId?, ticketNumber?, cardNumber?, vehicleNumber?, startDate?, endDate?, isValidForExit, reasonCode, failureReasons, eligibility? and the existing eligibility fields. |
 | GET `/api/Ticket/validate-exit-by-vehicle-number?vehicleNumber=TEST123` | Exit, GetTickets | 200. Exact normalized plate only. Same eligibility fields and ticketId?, vehicleNumber?, startDate?. |
@@ -103,13 +104,19 @@ Vehicle and card strings, UTC confirmation and pricingMode (Enter or Exit) are n
 
 ### Device capture and operation identity
 
-`POST /api/lpr-signalr/vehicle-detected` requires HTTPS in deployment and separate `X-Lpr-Device` and `X-Lpr-Key` headers for both directions. The credential is bound to one gate and parking configuration. IP is checked against that gate and must be unique. The [deployment guide](EXIT_BACKEND_REPORT.md) describes key storage and rotation.
+`POST /api/lpr-signalr/vehicle-detected` accepts `Content-Type: application/json` without a JWT, cashier session, `X-Lpr-Device` or `X-Lpr-Key`. Only this action changes. For either direction the server uses the unique configured gate matching the reported `lprIp`. Credentials cannot override the gate or parking system. **Block production release until [trusted ingress](EXIT_BACKEND_REPORT.md#trusted-lpr-ingress) is enforced and verified.** Anyone who can reach this action can submit readings.
+
+```json
+{"lprIp":"10.55.199.198","vehicleNumber":"ABC1234"}
+```
+
+IP and raw plate are required strings up to 100 and 50 characters. The plate must contain a letter or digit. Senders can include an optional nonempty UUID for transport retries.
 
 ```json
 {"lprIp":"192.0.2.77","vehicleNumber":"TEST 123","externalCaptureId":"50000000-0000-0000-0000-000000000001"}
 ```
 
-IP and raw plate are required strings up to 100 and 50 characters. Plate must contain a letter or digit. externalCaptureId is an optional nonempty UUID per device. Preserve the original UUID on replay. Unknown, disabled, missing, shared or incorrect keys return 401. Mismatched device scope returns 403 Lpr.Forbidden. Malformed JSON returns 400, invalid fields 422, reused ID with changed plate or scope 409 Lpr.CaptureConflict. A vehicle lock failure or a changed unique ticket during authorization returns 409 Lpr.Busy. An unusable plate returns 422 Lpr.InvalidPlate. Persistence errors never authorize a fallback.
+Malformed JSON returns 400 and field validation errors return 422, including `Lpr.InvalidPlate` for an unusable plate. An unknown, invalid, ambiguous or changed gate mapping returns 403 `Lpr.Forbidden`. A vehicle lock failure or a changed unique ticket during authorization returns 409 `Lpr.Busy`. Persistence errors never authorize a fallback.
 
 HTTP 202 example with a pending backend operation
 
@@ -140,7 +147,7 @@ New operations have nullable `source` (Human, Lpr, MqttQr or MqttEntry) and `cap
 
 ### PR 15 capture identity and fresh attempts
 
-Use a distinct `externalCaptureId` UUID for each camera observation and keep it stable for transport retries. The authenticated device ID and external UUID identify an existing receipt. The bound gate, parking configuration and normalized plate fingerprint must match. Reusing an ID with conflicting data returns 409 `Lpr.CaptureConflict` after device authorization. Invalid device or scope still fails authentication or authorization. Historical receipts remain valid after restart and raw capture archival. No new HTTP status, DTO or reason code was added.
+Use a distinct `externalCaptureId` UUID for each observation and keep it stable for retries. The server checks the UUID at the resolved gate, including historical receipts under previous device IDs. One matching receipt must agree on gate, parking system and normalized plate fingerprint. Conflicting data or several possible originals return 409 `Lpr.CaptureConflict`. Replay protection survives a restart and raw capture archival. No new HTTP status, DTO or reason code was added.
 
 | Result | Meaning for the caller |
 |---|---|
@@ -817,7 +824,7 @@ A successful first renewal returns these fields.
 
 ## Automatic entrance processing
 
-- `POST /api/lpr-signalr/vehicle-detected` keeps its existing input and response. The `lprVehicleDetected` event on `/hubs/lpr` still contains `gateId` and `vehicleNumber`, including for exit gates and non-subscribers. If LPR persistence fails, the API logs the degraded capture and still notifies when possible. With B2 enabled, eligible detections with the registered payload `lprIp` wait for the bounded Lock outcome before notification. Gate lookup and Lock eligibility work the same way for direct and relayed requests. An unregistered `lprIp` still returns HTTP 404 with `LPR_IP_NOT_FOUND`.
+- See the [current anonymous capture contract](#device-capture-and-operation-identity) for authentication, mapping errors, persistence and exit events. With B2 enabled, eligible entrance detections wait for the bounded Lock outcome before `lprVehicleDetected`. Gate lookup and Lock eligibility work the same way for direct and relayed requests.
 - Existing endpoint authorization and request contracts remain in effect. The public `POST /api/Gate/open` still accepts the existing public operation choices. Gate operation responses and history can now include the string `LockCardButton` for a ticketless internal action. Persisted operation values are Entry 1, Exit 2, Manual 3, and LockCardButton 4. `commandId` remains a decimal string.
 - Automatic visitor commands and gate-scoped `GateOperationStatusChanged` events include `isAutomaticVisitorEntry: true` and the entry request ID. An issued ticket's gate-scoped `TicketAdded` includes its ticket identity, initial data and the automatic indicator.
 - The backend issues a normal unpaid visitor ticket under Exit Pricing, with the hardware UID, actor, entrance gate, original receipt's Cairo business date, and the latest capture at or before receipt from that gate and controller. If the latest capture was already claimed, the ticket uses only the card. The optional `LprCapture:MaxMatchingAgeSeconds` is disabled by default. Infrequent camera reads can leave a stale latest plate. Independent cashier and hardware visits may create two tickets where existing rules permit it.
