@@ -1,8 +1,21 @@
 # API contracts
 
-## NPARK-BE-DASHBOARD-V2 · 20 December 2026
+## NPARK-BE-DASHBOARD-03 · 20 December 2026
 
-The [dashboard contract](DASHBOARD_V2.md) adds 22 GET routes under `/api/Dashboard/v2`, two administrative line explorers under `/api/Finance` and a limited employee profile under `/api/User`. Existing `GET /api/Dashboard`, settlement receipts, balances and SignalR handlers remain available. V2 uses a section envelope and server-supplied navigation filters. See the [release blocker and validation report](DASHBOARD_V2_REPORT.md) before enabling this surface.
+**Breaking release.** Replace all four retired GETs at the same time as the Angular build. Unmatched routes have no adapter or feature switch. [Final route inventory, access rules and schemas](DASHBOARD_V2.md) · [Client migration](FRONTEND_INTEGRATION.md) · [Verification and release gates](DASHBOARD_V2_REPORT.md).
+
+| Retired GET | Final target |
+|---|---|
+| `/api/Dashboard` | `/api/Dashboard/v2/overview` for current state and the V2 traffic, finance, memberships, gates, alerts and activity sections for their own populations |
+| `/api/Finance/payments` | `/api/Finance/payments/explorer` |
+| `/api/Finance/unsettled` | `/api/Finance/payments/explorer?settlementStatus=Unsettled` |
+| `/api/Finance/employees` | New `/api/Finance/balances` for outstanding groups across all dates |
+
+- The 22 dashboard GETs remain Admin-only. The two finance explorers now share the operational FinanceAccess boundary with balances. Scoped supervisor queries cannot read outside their permitted parking gate or membership gate/office. The Admin-only `/api/User/{id}/financial-profile` adds all-date payment and receipt totals and links.
+- Dashboard and finance explorers use typed section envelopes with navigation, scope, date basis, applied filters and optional financial quality. Use `pagination.totalItems` and `totalAmount` across matches. Send `cashierId`, `paymentGateId` and `paymentCategory` on the replacement reads. Preserve `employeeUserId` and `gateId` where required by command and receipt schemas.
+- Dated payments use only confirmation instants. Receipts use settlement instants. Missing dates are reviewable without a date filter. Office fees are gate-less memberships. Null parking attribution needs review. Current open balances have no reporting period.
+- Overview now differentiates `availablePhysicalSpaces` and `availableAdmissionSlots`. New admission can fail with 409 and `ParkingFull`, `EntryCapacityUnavailable` or `EntryCapacityBusy`. Read `errors[].code`. Existing successful authorization or payment evidence survives a replay or failure.
+- Gate outstanding balance, modern supervisor batch history, receipts, recovery by request, settlement preview and confirmation retain their dedicated endpoints. Existing membership commands, gate protocol and notification events remain. No migration or database setting change is required.
 
 ## NPARK-EXIT-BACKEND-V2 · PR #15 corrections · 17 December 2026
 
@@ -533,7 +546,7 @@ The [wire schemas, examples and status codes](FINANCE_V2_HANDOVER.md) are author
 
 | Path under `/api/Finance` | Purpose |
 |---|---|
-| GET `payments`, `unsettled`, `employees` | Payment-date reconciliation, outstanding items and employee balances |
+| GET `payments/explorer`, `settlements/explorer`, `balances` | Current reconciliation surfaces as revised in DASHBOARD-03 |
 | POST `settlements/preview`, `settlements` | Read-only selection review and atomic parking confirmation |
 | GET `settlements`, `settlements/{id}`, `settlements/by-request/{requestId}` | The signed-in supervisor's V2 settlement-date history and receipt recovery at this gate |
 
@@ -560,7 +573,7 @@ This section supersedes earlier membership creation and update guidance. The [fr
 | GET `/api/reports/membership-employees/{id}/collections` | ViewMembershipFinance | Payment report for the route employee. |
 | GET `/api/reports/membership-supervisors/{id}/settlements` | ViewMembershipFinance | Settlement report for the route supervisor across scopes. |
 | GET `/api/reports/membership-history` | ViewMembershipFinance | Paged lifecycle report across memberships. |
-| GET `/api/Dashboard` | ViewMembershipFinance | **Breaking.** Requires financial access. Total, collected and pending now include subscription payments. Nine new fee fields. |
+| Former GET `/api/Dashboard` | Removed | Use V2 finance and membership summaries as described above. |
 
 All new successes return HTTP 200. An accepted retry returns the original operation result. For current settlement state read the ledger. Responses use numeric enums and camel case. Errors follow the existing ProblemDetails convention with stable `errors[].code` values. Middleware authentication and binding failures can use their own default responses.
 

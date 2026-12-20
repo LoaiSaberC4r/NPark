@@ -1,28 +1,37 @@
 # Dashboard V2 integration contract
 
-Backend branch `codex/npark-be-dashboard-v2` · 20 December 2026. See the [verification and release report](DASHBOARD_V2_REPORT.md). Capacity enforcement blocks release. A free-space estimate is never permission to admit a vehicle.
+NPARK-BE-DASHBOARD-03 · `codex/npark-be-dashboard-03` · 20 December 2026. The backend and Angular cutover must ship together. See the [implementation and release report](DASHBOARD_V2_REPORT.md), [migration guide](FRONTEND_INTEGRATION.md) and [run evidence](TEST_RESULTS.md). An overview is a snapshot. Only the server can authorize an entry.
 
 ## Access and protocol
 
-All operations below are read-only GETs. The 22 new dashboard paths share `/api/Dashboard/v2/`. A bearer token must identify a current Admin with `ViewMembershipFinance`, `GetTickets` and `ReadMembershipHistory` in the claims and database. This is the seeded global administration role. Cashiers and supervisors continue using their scoped business APIs. No dashboard route takes a gate grant as authority to read another gate. Employee and configuration links additionally require `Read`. Keep the existing `GET /api/Dashboard?from=…&to=…`, its DashboardDto and the original hub handlers for clients that have not migrated.
+Use bearer authentication. The 22 retained dashboard reads share `/api/Dashboard/v2/`. The finance explorer boundary also supports operational callers.
+
+| Caller | Reads and scope |
+|---|---|
+| Admin | Admin role plus `ViewMembershipFinance` in the token and database for global Payments and EmployeeBalances. Dashboard, settlement explorer and dashboard details additionally require `GetTickets` and `ReadMembershipHistory`. Financial profiles also require `Read`. Enforce the destination's permission for configuration or plan lookup. |
+| Gate supervisor | Current Supervisor role, valid token gate and operational `CollectTickets` grant for parking at that payment gate. Parking receipt lines are restricted to the collecting supervisor. `SettleMemberships` in token and database adds membership activity at that gate. |
+| Office supervisor | Supervisor with `SettleMemberships` and **no gate claim** sees office membership fees and applicable settlements only. An invalid or removed gate cannot turn into office authority. |
+| Cashier | No dashboard, profile or finance explorers. Continue the authorized gate balance widget and existing entry, exit and payment workflows. |
+
+Explicit unauthorized gate or category requests can return 403. Filtering by a foreign source, cashier or settlement ID inside a scoped explorer cannot bypass its predicate. An empty authorized result reveals no foreign totals. Supervisor navigation omits administrative details. Reauthorize every target, including direct ID lookups. No claim in a descriptor grants access.
 
 Dates, IDs and amounts use these conventions throughout.
 
 - D means `from` and `to` are inclusive Cairo dates (`YYYY-MM-DD`), or supply both `fromUtc` and `toUtc` as ISO instants. Lower bounds are inclusive and upper instants exclusive. Send UTC with Z. Use one convention per request. A lone business date means one day. Section defaults are today. Entries, operations, all-ticket lists, payment and settlement explorers and History default to all dates. Ticket event views and Creation/Renewal default to today. A maximum of 366 inclusive business days applies, with hourly series limited to 31. Supported years start in 1901 and end in 9998.
 - G means `granularity` is Auto, Hourly, Daily, Weekly or Monthly. Auto selects hourly for one day, daily for 2–31, weekly for 32–90 and monthly thereafter. Weeks start Monday. Edges are clipped. Cairo clock changes can produce 23 or 25 real hours. Previous periods use the preceding equal number of business dates for whole days and equal elapsed time for partial intervals.
 - P means `pageNumber` starts at 1, `pageSize` defaults to 25 with a maximum of 100, `sortBy` uses the route's allowlist and `sortDirection` is Asc or Desc. Default order is descending except timeline. Identifiers break ties. Empty pages retain counts. Do not use page length as the total.
-- F means D plus `paymentGateId`, `cashierId`, `supervisorId`, `paymentCategory` (Base, Sanction, Membership) and `customerType` (Visitor, Subscriber, Unknown). IDs are GUIDs. Amounts are decimal EGP, enum values are names, booleans are JSON booleans. Command IDs are decimal strings. Use a decimal-safe display library. Never calculate a financial total from a page.
+- F means D plus `paymentGateId`, `cashierId`, `supervisorId`, `paymentCategory` (Base, Sanction, Membership) and `customerType` (Visitor, Subscriber, Unknown), plus `missingCashier`, `missingPaymentGate` and `missingSupervisor`. Use true to select a null key and false for non-null. IDs are GUIDs. Amounts are decimal EGP, enum values are names, booleans are JSON booleans. Command IDs are decimal strings. Use a decimal-safe display library. Never calculate a financial total from a page.
 - Unknown, repeated or incompatible fields, out-of-bounds paging, invalid dates or sort names return HTTP 400 ProblemDetails. 401 requires authentication. 403 means insufficient privileges. 404 applies to missing detail IDs. A valid empty list returns 200. Treat a failed section as unavailable. A new request should replace only its own section.
 
 ## Inventory
 
-Each row is implemented and new. All use the access policy above. Fields marked partial are constrained by source evidence. Payload names in the table describe `DashboardResponse.data`, not additional wrappers. Paged responses carry `pagination` beside `data`.
+All 22 paths use the dashboard policy above. Fields marked partial are constrained by source evidence. Payload names in the table describe `DashboardResponse.data`, not additional wrappers. Paged responses carry `pagination` beside `data`.
 
 | ID | GET path | Query | Data and limitations |
 |---|---|---|---|
-| 01 | overview | Live, ignores from/to | capacity, occupancy, tickets, operations. Partial admission evidence |
+| 01 | overview | Live, ignores from/to | capacity, occupancy, tickets, operations. Physical occupancy and durable admission commitments |
 | 02 | traffic/summary | D, gateId, customerType | issuedTickets, missingIssuanceTimes, confirmedEntries, completedExits, totalMovements, byCustomer, duration, comparison |
-| 03 | finance/summary | F | revenue fields, paymentCohort, settlementActivity |
+| 03 | finance/summary | F | revenue, paymentCohort, breakdown, settlementActivity and all-date outstanding totals |
 | 04 | memberships/summary | D | live.memberships, live.subscriberVehiclesInside, period.lifecycle, period.membershipRevenue, period.expirationEvents unavailable |
 | 05 | gates/summary | D | MQTT state and gates array including idle gates. Partial controller evidence |
 | 06 | traffic/trends | D, G, gateId, customerType | granularity and points with counts and two drill-downs |
@@ -47,24 +56,62 @@ Each row is implemented and new. All use the access policy above. Fields marked 
 
 | Resource | GET path | Status and policy |
 |---|---|---|
-| Payments | /api/Finance/payments/explorer | New, dashboard authorization, F and P plus money filters |
-| Settlements | /api/Finance/settlements/explorer | New, dashboard authorization, same filters on receipt lines |
-| Employee | /api/User/{id}/financial-profile | New, dashboard authorization plus Read, id, name, roleId and role, with navigation |
-| EmployeeBalances | /api/Finance/employees | Reused. Admin finance scope, employeeUserId, gateId, category, pageNumber and pageSize. Omit dates for current balances |
-| ParkingConfiguration | /api/ParkingConfiguration/Get | Reused with Read |
-| Plan | /api/PricingSchema/GetAll | Reused with Read. Use pricingSchemeId to identify the applicable plan |
-| Membership ledger | /api/ParkingMemberships/{id}/History and /api/ParkingMemberships/transactions | Reused where existing ReadMembershipHistory and ViewMembershipFinance policies apply |
-| Legacy finance | /api/Finance/payments and /api/Finance/unsettled | Reused for existing consumers and scoped reconciliation. These can include legacy business dates |
-| Supervisor receipts | /api/Finance/settlements/{id} and /api/ParkingMemberships/settlements/{id} | Existing supervisor-only policies remain in force. Admin receipt links use the new line explorer |
-| Media | authorized ticket and capture references only | Partial. Dashboard provides bounded IDs and never a path, camera credentials, card number or a new file-serving endpoint |
+| Payments | /api/Finance/payments/explorer | Retained under FinanceAccess. F and P plus money filters |
+| Settlements | /api/Finance/settlements/explorer | Retained under FinanceAccess. Receipt lines or grouped receipts |
+| EmployeeBalances | /api/Finance/balances | Introduced. All-date open cashier and payment-gate groups |
+| Employee | /api/User/{id}/financial-profile | Retained with expanded all-date totals, dashboard grants plus Read |
+| Gate widget | /api/Finance/gate-outstanding-balance | Retained. Operational gate grant, live outstanding balance |
+| Parking history | /api/Finance/settlements | Retained. Originating supervisor at original gate, modern parking batches |
+| Receipt and recovery | /api/Finance/settlements/{id} and /api/Finance/settlements/by-request/{requestId} | Retained. Same supervisor and gate ownership, existing receipt body |
+| ParkingConfiguration | /api/ParkingConfiguration/Get | Existing configuration permission |
+| Plan | /api/PricingSchema/GetAll | Existing pricing permission. Use pricingSchemeId |
+| Membership ledger | /api/ParkingMemberships/{id}/History and /api/ParkingMemberships/transactions | Existing ReadMembershipHistory and ViewMembershipFinance policies |
+| Membership receipt | /api/ParkingMemberships/settlements/{id} | Existing membership settlement authority |
+| Media | Authorized ticket and capture references only | Bounded IDs. No file paths, camera credentials or card numbers |
 
-The three new resources above use the same DashboardResponse as the dashboard routes. EmployeeBalances retains its existing FinancePage response with pageNumber, pageSize, totalItems, totals and data. Each data row is one employeeUserId and gateId combination, with baseCount, baseAmount, sanctionCount, sanctionAmount, membershipCount, membershipAmount, totalAmount and transactionCount. A missing employee ID cannot support a staff link. For a known cashier and payment gate, use Payments with cashierId, paymentGateId and settlementStatus=Unsettled, omitting dates. For office-only membership fees use office=true with paymentCategory=Membership instead of a gate. Totals come from the server. Do not sum across the displayed page.
+POST `/api/Finance/settlements/preview` and POST `/api/Finance/settlements` retain the parking supervisor selection, validation, expected total and idempotent confirmation contract. Membership settlement remains independent. See [command and receipt schemas](FINANCE_V2_HANDOVER.md).
+
+| Removed GET | Replacement |
+|---|---|
+| `/api/Dashboard` | Load 01–10 and 15–16 by section, then navigate to 11–14 and 17–22 |
+| `/api/Finance/payments` | Payments |
+| `/api/Finance/unsettled` | Payments with `settlementStatus=Unsettled` |
+| `/api/Finance/employees` | EmployeeBalances, or a dated Payments query for period reconciliation |
+
+## Admission decisions
+
+The admission scope is the gate's `ParkingSystemConfigurationId`. The supported installation has a single configuration. Manual visitors, subscribers, hardware events, fresh retries and pre-upgrade entry authorizations take the transaction-owned SQL lock `NPark:Entry:admission:{id}` before making a new commitment. The gate operation and related state commit together. A replay returns the existing outcome. Updating the singleton configuration takes the same lock. Shrinking it preserves occupants, payments and outstanding operations and blocks new admissions until a slot opens.
+
+| Event | Capacity effect |
+|---|---|
+| Prepared request or payment only | No slot yet |
+| Ticket-backed Entry operation Pending or Published | One durable reservation, including across restarts |
+| Correlated successful hardware ACK | Move to Inside, even before ticket creation. Successor ticket keeps the same identity and count |
+| Failed, TimedOut or Unknown | Release the reservation. Keep the payment and audit evidence. A fresh attempt needs a new capacity check |
+| Successful exit ACK or completed software exit | Release occupied space. A failed exit leaves the occupant inside. Archiving preserves the original ticket ID |
+
+Timeout and unknown outcomes cannot prove physical movement. Inspect GateTimedOut and GateUnknown alerts for the selected period and the underlying operation. Terminal commands are never retransmitted. Late ACKs do not change the business outcome. Existing logs are evidence where available. There is no new reconciliation requirement or sensor feed.
+
+For new admissions, HTTP 409 ProblemDetails carries `errors[].code`. `ParkingFull` means all slots are committed. `EntryCapacityBusy` means lock acquisition failed. `EntryCapacityUnavailable` means capacity cannot be established. Missing configuration or null slots yield NotConfigured, nonpositive slots Invalid, multiple configurations or facility mismatch Unavailable. Earlier invalid gate or configuration checks can reject the request first. Hardware events record the failure without dispatch. Unavailable capacity produces null capacity-dependent metrics, `isCapacityConfigured=false` and a warning. **The provisional policy blocks new attempts in those cases. Operations must approve that policy before release.**
+
+Example of `overview.data.capacity` when physical space remains but another entry has already reserved it.
+
+```json
+{
+  "totalCapacity": 10, "vehiclesInside": 9, "reservedEntrySlots": 1,
+  "occupiedAndReservedSlots": 10, "availablePhysicalSpaces": 1, "availableAdmissionSlots": 0,
+  "occupancyPercentage": 90, "isCapacityConfigured": true, "isFull": true,
+  "isOverCapacity": false, "overCapacityCount": 0, "capacityStatus": "Full"
+}
+```
 
 ## Response and routing
 
-Every response has `metadata`, `data`, `appliedFilters`, `navigation`, `pagination` and `totalAmount`. A null pagination means a non-paged response. A null totalAmount means there is no monetary page total. Metadata contains `generatedAtUtc`, `businessTimeZone`, `scope` (Live, Period, Mixed or AsOf), nullable `range` with fromUtc/toUtc, `dataStatus` (Complete, Partial or Unavailable), `warnings` and `legacyFallbackCount`. Snapshot membership, occupancy and current operation state stay live in Mixed sections. On AsOf use appliedFilters.asOfUtc. Scope Live on an undated explorer means the current database snapshot across all dates.
+Dashboard, explorer, balance and profile responses use `DashboardResponse<T>`. Each section has its own `data` schema, plus `metadata`, typed `appliedFilters`, `navigation`, nullable `pagination`, nullable `totalAmount` and nullable `quality`. OpenAPI describes alternative data shapes for historical sessions, membership events and receipt groups. Use the requested view to select the shape. The older command and receipt APIs keep their own contracts.
 
-Use `navigation[key]` or the inline `drillDown`, `entryDrillDown`, `exitDrillDown`, `payments` or `settlements`. A DrillDown contains a resource name, optional path ID and filters. Drop null filters, URL-encode each value, reset pageNumber to 1 and retain the parent route and original appliedFilters for back navigation. Resolve IDs through the same authenticated HTTP client. Disable unavailable destinations. Resource mappings are Tickets → 11, EntryRequests → 12, GateOperations → 13, Memberships → 14, Ticket → 17, Timeline → 18, EntryRequest → 19, GateOperation → 20, Gate → 21, Membership → 22, Overview → 01, Gates → 05 and the other resources above. No Angular URL is encoded by the API.
+Metadata includes `generatedAtUtc`, `businessTimeZone`, `scope` (Live, Period, Mixed, AsOf or AllDates), `dateBasis`, `accessScope` (Global, Gate or Office), nullable `scopeGateId`, nullable `range` with fromUtc/toUtc, `dataStatus` (Complete, Partial or Unavailable), `warnings` and `legacyFallbackCount`. Snapshot membership, occupancy, current operation state and outstanding totals stay independent of period selection. AsOf uses appliedFilters.asOfUtc. AllDates includes eligible older evidence.
+
+Use `navigation[key]` or the inline `drillDown`, `entryDrillDown`, `exitDrillDown`, `payments` or `settlements`. A DrillDown contains a resource enum, optional path ID, scope, dateBasis and typed filters. Only filters become query parameters. Drop null filters, URL-encode each value, reset pageNumber to 1 and retain the parent route and original appliedFilters for back navigation. Resolve IDs through the same authenticated HTTP client. Disable unavailable destinations. Resource mappings are Tickets → 11, EntryRequests → 12, GateOperations → 13, Memberships → 14, Ticket → 17, Timeline → 18, EntryRequest → 19, GateOperation → 20, Gate → 21, Membership → 22, Overview → 01, Gates → 05 and the other resources above. No Angular URL is encoded by the API.
 
 For example, `GET /api/Dashboard/v2/tickets?view=Inside&pageSize=1` can return this abbreviated snapshot.
 
@@ -73,7 +120,7 @@ For example, `GET /api/Dashboard/v2/tickets?view=Inside&pageSize=1` can return t
   "metadata": {
     "generatedAtUtc": "2026-11-25T10:00:00Z",
     "businessTimeZone": "Africa/Cairo",
-    "scope": "Live", "range": null, "dataStatus": "Complete",
+    "scope": "Live", "dateBasis": "State", "accessScope": "Global", "scopeGateId": null, "range": null, "dataStatus": "Complete",
     "warnings": [], "legacyFallbackCount": 0
   },
   "pagination": { "pageNumber": 1, "pageSize": 1, "totalItems": 2, "totalPages": 2 },
@@ -83,9 +130,9 @@ For example, `GET /api/Dashboard/v2/tickets?view=Inside&pageSize=1` can return t
     "recordType": "PendingEntryRequest", "ticketCode": null,
     "entryRequestId": "c4198188-7665-401d-9739-575333b74136",
     "lifecycleStatus": "AwaitingIssuance",
-    "drillDown": { "resource": "EntryRequest", "id": "c4198188-7665-401d-9739-575333b74136", "filters": {} }
+    "drillDown": { "resource": "EntryRequest", "scope": "Live", "dateBasis": "State", "id": "c4198188-7665-401d-9739-575333b74136", "filters": {} }
   }],
-  "navigation": {}, "totalAmount": null
+  "navigation": {}, "totalAmount": null, "quality": null
 }
 ```
 
@@ -100,7 +147,7 @@ For `GET /api/Dashboard/v2/finance/summary?from=2026-11-25` a payment may still 
     "settlementActivity": {"amount":20,"settlementCount":1}
   },
   "navigation": {
-    "baseRevenue": {"resource":"Payments","filters":{
+    "baseRevenue": {"resource":"Payments","scope":"Period","dateBasis":"ConfirmedAtUtc","filters":{
       "paymentCategory":"Base","fromUtc":"2026-11-24T22:00:00Z","toUtc":"2026-11-25T22:00:00Z"
     }}
   }
@@ -117,30 +164,35 @@ A Session has ticketId, recordType (Ticket, ArchivedTicket, PendingEntryRequest)
 
 **Entry requests.** Views are All, Pending, InProgress, AcknowledgedAwaitingIssuance, PaidUnissued, AttemptFailed and Issued. Use status Prepared/InProgress/Acknowledged/AttemptFailed/Issued, gateId, cashierId, customerType, ticketId, membershipId, paymentConfirmed, resourcesReserved and search (request/ticket ID, normalized vehicle or exact card). Date basis is createdAtUtc. Sort by createdAtUtc, completedAtUtc or baseAmount. A row returns id, ticketId, vehicleNumber?, membershipId?, gateId, userId, controllerId, status, pricingMode, pricingSchemeId?, baseAmount, paymentConfirmedAtUtc?, settledBy?, settlementId?, resourcesReserved, currentOperationId?, createdAtUtc, completedAtUtc? and lprCaptureId?. Use payment links for current settlement status after conversion. The request also links to its user, attempts, current operation and any known settlement. Operation details link back to the responsible user when recorded. Employee links require Read.
 
-**Operations.** Filter by status Pending/Published/Acknowledged/Completed/Failed/TimedOut/Unknown, operationType Entry/Exit/Manual/LockCardButton, completionMode Hardware/Software, gateId, controllerId, ticketId, entryRequestId, userId, errorCode and resourcesReserved. Optional view is All, Pending, PendingExit, ExitAwaitingArchive, HardwareOutcomes or Latency. The two exit views select only the correlated operation for the matching active ticket. D supports dateBasis Created (default), Outcome, Acknowledged, Completed or Published. Sort by createdAtUtc or commandId. Rows expose id, commandId, operationType, completionMode, status, gateId, controllerId, ticketId?, entryRequestId?, userId?, errorCode?, ackStatusCode?, createdAtUtc, dispatchStartedAtUtc?, publishedAtUtc?, acknowledgedAtUtc?, completedAtUtc?, reservedControllerId?, reservedTicketId?, reconciledAtUtc?, reconciledBy?, retryCount, source?, ackLatencyMs? and durationSeconds?. The reservation fields represent current state. Historical release times are unavailable.
+**Operations.** Filter by status Pending/Published/Acknowledged/Completed/Failed/TimedOut/Unknown, operationType Entry/Exit/Manual/LockCardButton, completionMode Hardware/Software, gateId, controllerId, ticketId, entryRequestId, userId, errorCode and resourcesReserved. Optional view is All, Pending, ReservedEntries, PendingExit, ExitAwaitingArchive, HardwareOutcomes or Latency. The two exit views select only the correlated operation for the matching active ticket. D supports dateBasis Created (default), Outcome, Acknowledged, Completed or Published. Sort by createdAtUtc or commandId. Rows expose id, commandId, operationType, completionMode, status, gateId, controllerId, ticketId?, entryRequestId?, userId?, errorCode?, ackStatusCode?, createdAtUtc, dispatchStartedAtUtc?, publishedAtUtc?, acknowledgedAtUtc?, completedAtUtc?, reservedControllerId?, reservedTicketId?, reconciledAtUtc?, reconciledBy?, retryCount, source?, ackLatencyMs? and durationSeconds?. The reservation fields represent current state. Historical release times are unavailable.
 
 **Memberships.** Filter by membershipId, pricingSchemeId and search. Current record views are All, Active, Expired, Upcoming, ExpiringToday, ExpiringTomorrow, ExpiringWithin7Days or ExpiringWithin30Days. Search by name, normalized vehicle or exact card. Sort by endDate, name or createdAt. Rows have id, name, pricingSchemeId, plan, vehicleNumber, createdAt, endDate and status. Event views Creation, Renewal and History support D, name search and date sorting. Event rows have id, membershipId, action, pricingSchemeId, pricingSchemeName, performedAtUtc, performedByUserId, periodStart, endDate, paymentId? and amount?. Use the history ID to keep repeat renewals distinct.
 
 **Money.** Filter by F, ticketId or membershipId, settlementId, sourceRecordId, settlementStatus, unattributed, office, parkingOnly, action Creation/Renewal or pricingSchemeId. Sort by date or amount. Payments also support ambiguous and undated (use undated=true without D). Settlement rows are always Settled and reference the actual receipt. A Money row has sourceRecordId, referenceId (ticket or membership), category, source? (PendingEntry, Ticket, Archive, Sanction, Membership), entryRequestId?, cashierId?, paymentGateId?, supervisorId?, settlementId?, settlementStatus, confirmedAtUtc?, settledAtUtc?, amount, ambiguous, unattributed, office, customerType, action?, pricingSchemeId? and links to payment, settlement?, related, cashier?, supervisor? and gate?. A base sourceRecordId is the reserved TicketId throughout the lifecycle. Always pair an ID with its category. The explorer's totalAmount sums all matching lines.
 
-Settlements default to view=Lines. Use view=Receipts for settlementCount. This returns settlementId, settledAtUtc, supervisorId, lineCount, amount and drillDown. Totals and lineCount reflect the applied filters. Follow drillDown for the entire receipt. On Tickets with view=ConfirmedEntries use missingIssuance=true to investigate missing issuance timestamps.
+Settlements default to view=Lines. Use view=Receipts for settlementCount. This returns settlementId, settledAtUtc, supervisorId, lineCount, amount and drillDown. Totals and lineCount reflect the applied filters. Follow drillDown for the filtered lines, fullReceipt for all authorized lines, includedPayments for associated confirmed sources and supervisor for an authorized employee profile. A missing historical source can leave only immutable receipt evidence. On Tickets with view=ConfirmedEntries use missingIssuance=true to investigate missing issuance timestamps. Duration links use invalidDuration and legacyDuration to isolate missing, negative or fallback evidence.
 
 **Events and alerts.** Events carry eventId, eventType, occurredAtUtc, entityType, entityId, gateId?, userId?, status?, evidence, amount?, currency? and drillDown. Event types include EntryRequestCreated, EntryConfirmed, TicketIssued, ExitConfirmed, TicketArchived, CustomerPaymentConfirmed, SanctionPaymentConfirmed, SupervisorSettlementCompleted, MembershipCreated, MembershipRenewed, GateFailed, GateTimedOut and GateUnknown. Timeline adds OperationCreated, ExitAttempt, CommandPublished, HardwareAcknowledged, ExitAcknowledged, SoftwareExitCompleted and ExitValidityRenewed when a confirmed penalty period exists. Event status is the current operation outcome where applicable. Timestamps are never inferred from the latest validity date. Alert fields are alertId, alertType, severity (Warning/Critical), title, reasonCode, occurredAtUtc?, detectedAtUtc, relatedEntityType, relatedEntityId?, classification (Historical/Current) and drillDown. Use reasonCode for localization and alertId for deduplication.
+
+**Balances and profiles.** `balances` takes P with `sortBy=amount`, the F dimensions without dates, `office` and `parkingOnly`. Each row has cashierId?, paymentGateId?, baseCount, baseAmount, sanctionCount, sanctionAmount, membershipCount, membershipAmount, transactionCount, totalAmount and drillDown. pagination.totalItems counts groups. Each row links to its complete all-date Unsettled population, including explicit null keys. For example, `/api/Finance/payments/explorer?settlementStatus=Unsettled&missingCashier=true&missingPaymentGate=true&parkingOnly=true`. Financial profiles return id, name, roleId, role, transactionCount, confirmedRevenue, outstandingCount, outstandingAmount, settledAmount, unresolvedAmount and supervisorReceipts with individual links.
+
+**Quality and conflicts.** For financial responses with quality, `undatedCount` and `undatedAmount` describe missing payment confirmation evidence, including excluded records across all dates with the same dimensions on dated customer reads. `ambiguousCount` and `ambiguousAmount` refer to the selected population. Preserve flags and warnings. Use `undated=true` without dates. Do not combine an ID with its missing flag set true, `office=true` with a gate or parking category, a ticket with a membership, or Unsettled with a settlement ID. Receipt views accept only settled evidence.
 
 ## KPI and navigation matrix
 
 Use the returned descriptors for the specified resource. Paged resources use the global Admin policy above unless a different permission is listed. Sum and count refer to the whole filtered set in the response transaction. Every date filter applies to the source event indicated in the table.
 
-### Live estimates and traffic
+### Admission, occupancy and traffic
 
 | Source and key | Formula and evidence | Destination |
 |---|---|---|
 | 01 totalCapacity, isCapacityConfigured, capacityStatus | Exactly one positive ParkingSystemConfigurations.AllowedParkingSlots. Missing/null is NotConfigured, multiple configurations Unavailable. Unlimited has no supported meaning | ParkingConfiguration with Read |
 | 01 vehiclesInside | Confirmed active Sessions plus correlated successful hardware entry ACKs awaiting issuance, excluding confirmed exits and archives | 11 Inside |
 | 01 visitors, subscribers, unknown | Inside grouped by stored IsSubscriber or pending SubscriberId. No join to today's subscriber list | 11 Inside and customerType |
-| 01 availableSpaces, overCapacityCount, isOverCapacity | max(capacity − inside, 0), max(inside − capacity, 0), inside greater than capacity | 11 Inside and configuration |
-| 01 occupancyPercentage | 100 × inside / capacity without a cap. Below 80 Available, 80 to below 100 NearlyFull, 100 Full, above 100 OverCapacity | 11 Inside |
-| 01 reservedEntrySlots, availableAdmissionSlots | Null. Resource reservations protect cards, controllers and vehicles. No capacity reservation ledger exists | No admission link |
+| 01 availablePhysicalSpaces, occupancyPercentage | max(capacity − inside, 0) and 100 × inside / capacity rounded to two places without a cap | 11 Inside and configuration |
+| 01 reservedEntrySlots | Pending or Published ticket-backed Entry operations | 13 ReservedEntries |
+| 01 occupiedAndReservedSlots | inside + reserved | .inside and .reserved links to 11 and 13 |
+| 01 availableAdmissionSlots, isFull, isOverCapacity, overCapacityCount | max(capacity − combined, 0), combined ≥ capacity, combined > capacity, max(combined − capacity, 0). Status Available below 80% committed, NearlyFull from 80%, Full at capacity, OverCapacity above | 01 components and configuration |
 | 01 activeTickets | Current Tickets rows, including tickets pending exit or confirmation | 11 Active |
 | 01 overnightVehicles | Inside with entry before current business midnight | 11 Overnight |
 | 01 expiredExitValidity | Inside and ValidExitDate earlier than current Cairo date | 11 ExpiredExitValidity |
@@ -173,7 +225,9 @@ The session source gives an archive precedence over an active duplicate, and eit
 | 03 unattributedRevenue, ambiguousCount | Missing employee or missing non-office payment gate, and count of FinancialSources ambiguity flags. Dimensions overlap revenue | Payments unattributed or ambiguous |
 | 03 paymentCohort | At read time divide D payments into Settled (receipt), Unsettled (open) or Unresolved (settled flag without receipt). Amounts and counts sum to the cohort including unresolved | Payments with settlementStatus |
 | 03/09 settlementActivity.amount, settlementCount, settlements | Receipt-line sum and distinct settlement IDs by SettledAtUtc in D. Legacy parking receipts use business CollectedAt converted to UTC | Settlements, scope by supervisorId, cashierId, paymentCategory, paymentGateId or settlementId |
-| 03 settlementActivity.bySupervisor, byCashier, byCategory | Sum lines by actual collector, responsible payment employee or category | Settlements using inline group filter |
+| 03 breakdown and settlementActivity.breakdown | Each of byCategory, byCustomer, byCashier, byPaymentGate, byOffice, bySupervisor, bySettlementState partitions its own parent into key, count and amount. A missing key is a distinct group | Inline drillDown to Payments or Settlements using the exact dimensions, including null-key filters |
+| 03 excludedUndatedAllDates, excludedUndatedAmount | Same dimensions, missing confirmation timestamp, no date limit | Payments undated |
+| 03 outstandingCount, outstandingAmount | All-date Unsettled payments for the same dimensions, independent of D | Payments Unsettled |
 | 03 currentCashierBalances | All-date open payments grouped by employee and attributed gate with counts and amounts by category | EmployeeBalances, then Employee or Payments with cashierId and Unsettled |
 | 09 points | Same revenue and settlement rules restricted to each bucket | Payments, category links and Settlements for UTC bounds |
 | 04 live.memberships | Count ParkingMemberships records. Active when CreatedAt ≤ local now < EndDate. Expired when EndDate ≤ local now. Upcoming when CreatedAt is future | 14 All, Active, Expired, Upcoming |
@@ -184,7 +238,7 @@ The session source gives an archive precedence over an active duplicate, and eit
 | 04/10 subscriberVehiclesInside, subscribersInside, subscriberEntries, subscriberExits | Inside now or traffic in D with the stored subscriber flag | 11 Inside, ConfirmedEntries, CompletedExits with Subscriber |
 | 04/10 expirationEvents, expirationTrend | Null. Current EndDate is overwritten by renewals and is not an expiration event ledger | None |
 
-Revenue excludes undated payment evidence. The finance summary reports `excludedUndatedAllDates` separately. Use the undated, all-date Payments explorer for investigation. Settlement activity uses immutable parking detail amounts and membership receipt lines. The customer payment gate is independent of entry and exit. Office fees have no gate. A paymentGateId filter excludes them and suppresses their navigation link. A supervisor filter on payments narrows the cohort to receipts associated with that supervisor, whereas on settlement activity it selects that supervisor's settlement lines. Historical flags can be incomplete. Ambiguity does not create additional revenue. Current balance totals may include older undated open items.
+Dated revenue excludes undated payment evidence. The finance summary reports `excludedUndatedAllDates` separately. Use the undated, all-date Payments explorer for investigation. Settlement activity uses immutable parking detail amounts and membership receipt lines. The customer payment gate is independent of entry and exit. Office fees have no gate. A paymentGateId filter excludes them and suppresses their navigation link. A supervisor filter on payments narrows the cohort to receipts associated with that supervisor, whereas on settlement activity it selects that supervisor's settlement lines. Historical flags can be incomplete. Ambiguity does not create additional revenue. Current balance totals may include older undated open items.
 
 ### Gate monitoring, exceptions and events
 
@@ -197,7 +251,7 @@ Revenue excludes undated payment evidence. The finance summary reports `excluded
 | 05/21 outcomes | Count by status in D. Outcome timestamp is completion then ACK then unreconciled terminal audit stamp. Omit undated outcomes. Pending/Published belong to live monitoring | 13 dateBasis Outcome, gateId, status |
 | 05/21 hardware.successRate | Successful hardware ACKs in Acknowledged/Completed divided by successes plus Failed and TimedOut. Unknown is separate, software and pending excluded. Manual and lock commands count as operations | 13 HardwareOutcomes, same D |
 | 05/21 latency | Count, mean and max milliseconds between dispatch and received nonnegative hardware ACK evidence, including rejection codes | 13 Latency, same D |
-| 15 current alerts | Capacity anomalies, missing admission evidence, broker subscription down, unknown/stale controller evidence, delayed completion, overdue operations, expired validity, long stays, paid unissued and unresolved financial evidence | Supplied detail, payment, gates or configuration link |
+| 15 current alerts | Capacity anomalies, missing or ambiguous capacity, broker subscription down, unknown/stale controller evidence, delayed completion, overdue operations, expired validity, long stays, paid unissued and unresolved financial evidence | Supplied detail, payment, gates or configuration link |
 | 15 historical alerts | Failed, timed out or unknown outcomes by D, repeated failures/timeouts in D by gate | 20 operation or 21 gate for that period |
 | 16/18 activity | Reliable timestamped events, one base payment identity through storage transitions, settlement by receipt. Timeline settlement amount is the ticket portion | Supplied related record link |
 
@@ -218,7 +272,8 @@ Connect with the authenticated JWT to `/hubs/notifications`. The server selects 
 | Parking settlement batch or line | Finance, CashierBalances, Activity, Alerts plus changed source dependencies |
 | Membership, history, fee or settlement | Memberships, Gates, Finance, CashierBalances, Activity, Alerts |
 | Pricing scheme | Memberships |
-| Parking configuration or gate | Overview, Gates, Alerts |
+| Parking configuration | Overview, Gates, Alerts |
+| Gate mapping | Overview, Gates, Alerts, Finance, CashierBalances |
 | ACK subscription connect/disconnect | Gates, Alerts |
 
 These hints carry no amounts, identities or raw payloads. Successful saves are queued after commit, coalesced and sent by a background worker. Delivery is best effort within the process. No replay or durable cross-node feed exists. Reload visible sections on reconnect, login change, tab resume and periodic refresh. Refresh when dates or thresholds roll over even without a write. Mark inactive charts stale and reload on demand. Keep a request generation per section and filter signature, cancel older reads and discard late responses. Compare generatedAtUtc and current totalItems with the parent snapshot, showing a changed-data indicator where appropriate. Keep filters, paging and originating breadcrumb separately for each resource. A drill-down is a new snapshot. Never retry a business command from a read, notification, reconnect or alert.

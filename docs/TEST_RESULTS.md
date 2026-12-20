@@ -1,65 +1,68 @@
 # Verification
 
-## NPARK-BE-DASHBOARD-V2
+## NPARK-BE-DASHBOARD-03 · 20 December 2026
 
-20 December 2026 · `codex/npark-be-dashboard-v2` · base `d044c06`. See the [implementation report](DASHBOARD_V2_REPORT.md) and [navigation contract](DASHBOARD_V2.md).
+### Final backend build
 
-**234 passed, 0 failed, 0 skipped, 0 blocked across the isolated runs.** Six regression groups contributed 223 cases. All 11 dashboard cases passed on the final build in 3.12 minutes. The seven TRX reports contained 234 unique test IDs and 234 distinct names. An ordinal comparison matched every test in the final assembly's discovery list. The default run below is separate.
+All seven isolated workers used **one build** on `codex/npark-be-dashboard-03`, based on `f212755b8c44bd8a10645f124f364d430278a8c1`. The working code tree is `ad8967bf0e11f28e6f8f4c2c46c197ecfaf00989`. This Git tree was generated in a temporary index from HEAD with the complete changes under NPark.Api, NPark.Application, NPark.Infrastructure and NPark.Tests, including new files. It excludes documentation and the noncompiled text export. No commit was created. SHA-256 of `NPark.Tests/bin/Debug/net8.0/NPark.Tests.dll` was `458b1e426a7ecd87d4f37a6cecca0254d1235ac2fe3fb6e03dc24d650b9117ca`.
 
-**Release is blocked.** The last-slot test passes by reproducing an existing defect. With one space free, two entrances can reserve entry attempts. This branch does not change admission decisions.
+| Run | Discovered | Passed | Failed | Skipped | Blocked |
+|---|---:|---:|---:|---:|---:|
+| Default solution, no integration variables | 238 | 107 | 0 | 131 | 0 |
+| Isolated test assembly, SQL Server and simulated MQTT | 238 | 238 | 0 | 0 | 0 |
 
-### Commands and environment
+The isolated run includes the default tests. Do not add the rows. Groups 0–6 passed 39, 28, 29, 32, 43, 37 and 30 cases respectively. TRX names exactly match discovery with 238 distinct test IDs. First start 15:09:58, last finish 15:16:40 UTC+02. No failed group was replaced with a retry. During development a worker could claim a synthetic hardware event before the test handler. Deferring that fixture's recovery time made the handler deterministic. All groups ran after this fix.
 
-| Command | Observed result |
+Restore completed. Build succeeded with 46 warnings and zero errors. NU1603 resolves Serilog.Expressions 4.0.0 for an unavailable 3.4.2 request. NU1902 and NU1903 include package advisories for ImageSharp, MailKit and MimeKit. Other warnings include obsolete members, nullable annotations, unawaited calls and xUnit2031. No dependencies were upgraded. EF returned exit code 0 and reported no pending model changes. No migration script is needed.
+
+### Reproduction
+
+Windows 10 Pro x64, PowerShell 7.6.9, .NET SDK 11.0.101, .NET 8.0.34 installed, Debug net8.0, VSTest 18.12.0, EF CLI 9.0.10, SQL Server 2025 LocalDB Express 17.0.4025.3 and Mosquitto 2.1.2. Run from the solution root with a fresh output directory. The instance below was created specifically for this work.
+
+```powershell
+$tmp = Join-Path $env:TEMP 'npark03'
+New-Item -ItemType Directory -Path $tmp -Force
+sqllocaldb create NPark03 -s
+dotnet restore NPark.sln
+dotnet build NPark.sln --no-restore
+dotnet test NPark.sln --no-build
+& ./NPark.Tests/Run-IsolatedRegression.ps1 -Instance NPark03 -Results "$tmp/suite" -Workers 7 -FirstPort 30990
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build
+```
+
+The [runner](../NPark.Tests/Run-IsolatedRegression.ps1) uses `dotnet vstest <assembly> --ListTests`, distributes unique method names round-robin and runs `dotnet vstest <assembly> "--TestCaseFilter:<filter>" "--ResultsDirectory:<suite>" "--Logger:trx;LogFileName=group<n>.trx" "--Logger:console;verbosity=normal"`. Each saved `filter<n>.txt` contains an OR of exact FullyQualifiedName values, keeping theory cases with their method. Local logs, discovery, filters and TRX outputs are under `%TEMP%\npark03` outside source control.
+
+- `NPARK_TEST_SQL=Server=(localdb)\NPark03;Integrated Security=True;TrustServerCertificate=True`. Fixtures use new `NParkV2Test_<GUID>` catalogs, apply real SQL migrations and dispose the databases. No user databases remained after verification.
+- `NPARK_TEST_MQTT_PORT` was 30990–30996, one anonymous listener bound exclusively to 127.0.0.1 per worker, persistence disabled. Brokers stopped after testing. Offline scenarios deliberately use an unavailable port. No live gate or production broker was contacted.
+- The isolated timing repeat used the same SQL variable and test DLL with no further build. The fixture selects an offline broker explicitly.
+
+```powershell
+$env:NPARK_TEST_SQL='Server=(localdb)\NPark03;Integrated Security=True;TrustServerCertificate=True'
+dotnet vstest NPark.Tests/bin/Debug/net8.0/NPark.Tests.dll "--TestCaseFilter:FullyQualifiedName~DashboardV2CairoBoundariesCapacityAndPerformance" "--ResultsDirectory:$tmp/perf" "--Logger:trx;LogFileName=idle.trx"
+```
+
+### What was exercised
+
+| Area | Evidence |
 |---|---|
-| `dotnet restore NPark.sln` | Succeeded. Existing NU1603 Serilog.Expressions resolution and NU1902/NU1903 package advisories including ImageSharp, MailKit and MimeKit remain |
-| `dotnet build NPark.sln --no-restore` | Final incremental build succeeded with 17 warnings and 0 errors |
-| `dotnet test NPark.sln --no-build` | Default environment, 107 passed, 127 skipped by fixture guards, 0 failed. 234 discovered |
-| `dotnet ef migrations list --no-connect --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build` | Latest migration `20261216192346_ExitCaptureReceipts` |
-| `dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build` | No pending model changes |
-| `dotnet ef migrations script --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build --output "$env:TEMP\npdv2-ef.sql"` | Generated successfully. Only disposable test databases received migrations |
+| Facility lock and lifecycle | DashboardV2LastSlotIsEnforcedAcrossEntrances required one success and one ParkingFull without client retry. DashboardAdmission tests cover two available slots, a competing configuration writer, reduction, replay, restart, manual, subscriber and hardware event paths, null and nonpositive slots, concurrent exit and admission. Lifecycle and recovery tests cover ACK before issuance, paid failed attempts, terminal release, retry and exit archival. |
+| Money | Settlement and membership cohorts, independent sanctions, archives, missing confirmation timestamps, null cashier/gate filters, office fees, all-date outstanding groups, settlement replay, amount and count links, paging, receipt lines and trend reconciliation. Original finance and membership assertions now use the canonical APIs. |
+| Access | Authenticated Admin, gate-scoped supervisor, missing membership authority, cross-gate source ID with empty scoped totals, lost authority after persisted role change, cashier denial, protected profiles, direct receipt ownership and existing session tests. |
+| Contract and analytics | Typed Swagger responses for 22 dashboard paths, two explorers, balances and profile. Removed routes absent from OpenAPI and rejected by HTTP. Cairo 23/25-hour days, midnight, range validation, stable archived TicketId, evidence warnings, historical snapshots, duration bands, invalid samples and representative navigation links. |
+| Realtime | Commit versus rollback, authenticated audience, reconnect, gate stream isolation, unavailable delivery and no command publication by dashboard reads. |
 
-Windows, SDK 11.0.101, .NET 8.0.34, EF Core 9.0.10 and a dedicated SQL Server 2025 LocalDB 17.0.4025.3 instance. `NPARK_TEST_SQL` pointed to `(localdb)\NParkDashV2` with integrated authentication. Fixtures created separate migrated databases. Each regression process used its own temporary loopback Mosquitto listener through `NPARK_TEST_MQTT_PORT`. Simulated MQTT, SQL migrations, restart and replay, rollback, finance, pricing, membership, gate, LPR, SignalR and authorization tests ran in these groups. V2 tests used the SQL fixture with network dispatch disabled or simulated. The WebSocket tests used the local ASP.NET Core host.
+### Performance and limits
 
-| Existing suite | Group 0 | Group 1 | Group 2 | Group 3 | Group 4 | Group 5 |
-|---|---:|---:|---:|---:|---:|---:|
-| Broker port | 29884 | 29885 | 29886 | 29887 | 29888 | 29889 |
-| Passed | 41 | 26 | 49 | 30 | 28 | 49 |
+Warm local HTTP timings in milliseconds. Each path used a warm-up and 20 sequential samples in a fixture with 105 active tickets, 1,900 archives and 1,900 completed software exits. The first measurement shared the host with other regression workers. The repeat ran alone with plan sampling and is one additional execution of a previously passed test.
 
-The 223 existing cases ran against a copy of the branch's Debug build before the last V2-only refinements. Discovery used `dotnet vstest "$out\net8.0\NPark.Tests.dll" --ListTests`. Excluding DashboardV2, the filter generator assigned unique ParkingWorkflowIntegrationTests method names and the other test classes round-robin across six groups. Class filters kept parameterized cases together. Each group ran `dotnet vstest "$out\net8.0\NPark.Tests.dll" "--TestCaseFilter:$filter" "--ResultsDirectory:$out" "--Logger:trx;LogFileName=group$n.trx" "--Logger:console;verbosity=normal"`. The working directory for results was `$env:TEMP\npdv2-suite`.
+| GET under /api/Dashboard/v2 | Parallel P50 | Parallel P95 | Alone P50 | Alone P95 | Prior proposed P95 ceiling |
+|---|---:|---:|---:|---:|---:|
+| overview | 1135.8 | 1925.5 | 49.6 | 153.2 | 500 |
+| tickets?view=Inside | 21.4 | 98.7 | 22.0 | 35.8 | 500 |
+| finance/summary | 338.3 | 458.5 | 60.1 | 138.3 | 1000 |
+| occupancy/history?from=2026-11-23&to=2026-11-25 | 596.7 | 862.3 | 214.3 | 503.5 | 3000 |
 
-The focused run used `dotnet test NPark.Tests --no-build --filter "FullyQualifiedName~DashboardV2" --logger "console;verbosity=detailed" --logger "trx;LogFileName=dashboard-release.trx" --results-directory "$env:TEMP\npdv2-suite"` with the SQL fixture enabled and port 29883. Default and intermediate runs are excluded from the combined totals.
-
-### Dashboard coverage
-
-The method names below have the prefix `DashboardV2` in [DashboardV2Tests.cs](../NPark.Tests/DashboardV2Tests.cs) and [DashboardV2Verification.cs](../NPark.Tests/DashboardV2Verification.cs). Several scenarios share each fixture.
-
-| Test | Evidence checked |
-|---|---|
-| EndpointsAndPermissions | Authenticated HTTP responses, direct financial and entity denial, 400/401/403/404, V1 shape, valid empty explorers, all-date employee balance |
-| SwaggerAdvertisesOnlySupportedFilters | 22 GET paths, JSON responses, parameter allowlist |
-| LastSlotIsNotEnforcedAcrossEntrances | Concurrent entrances, same-key conflict recovery, distinct reservations and null admission availability |
-| LifecycleAndPaymentContinuity | Failed entry, paid retry, ACK before issuance, pending exit and ACK before archive, concurrent reads, EGP 15 throughout, original TicketId, retry timeline, operation links, duration, gate rate, latency, as-of counts |
-| CairoBoundariesCapacityAndPerformance | 23/24/25-hour dates, empty periods, daily/weekly/monthly selection, warning/full/over/missing capacity, unconfirmed exclusion, percentile checks, stable paging, software exits, heatmap drill-down and HTTP timings |
-| OperationalExceptionsAndMembershipWindows | Manual and failed operations, late ACK rejection, timeout, unknown delivery, controller uncertainty, alerts, cumulative expiry windows and prior zero denominator |
-| ExitPricingIndependentSanctionsReplayAndArchive | EGP 30 + 25 + 50, two unique replay-safe sanctions, independent payment gate, matching filtered sums, software exit, concurrent settlement, three lines and one receipt event |
-| SettlementAndMembershipCohorts | Replay, day of payment versus day of settlement, office fees, creation and paid/free renewals, plan snapshots, privacy and paged event counts |
-| LegacyFallbackInvalidDurationsAndMissingEvidenceAreExplicit | One valid 75-minute fallback and one negative sample excluded, missing issuance times, EGP 20 undated and unattributed, no invented timeline events, future history unavailable |
-| MidnightIssuanceSubscriberHistoryAndFailedDelivery | Entry one tick before Cairo midnight and issuance at midnight, historical subscriber identity, matching hourly drill-down, settlement hints, committed EGP 37 remains visible after a simulated hub failure, no published frames |
-| InvalidationsOnlyAfterCommitAndForAuthorizedConnections | Explicit rollback and commit, admin reconnect, gate audience isolation, no sensitive payload, no gate operations on refresh and cancelled read |
-
-### Performance and verification limits
-
-Warm local HTTP timings in milliseconds. Each path used a warm-up request and 20 sequential samples. Data included 105 active tickets, 1,900 archives, 1,900 software exits and 2,005 positive payments. The [query plan discussion](DASHBOARD_V2_REPORT.md#database-and-performance) describes the live query optimization.
-
-| GET under /api/Dashboard/v2 | P50 ms | P95 ms | Proposed P95 ceiling, ms |
-|---|---:|---:|---:|
-| overview | 37.9 | 47.7 | 500 |
-| tickets?view=Inside | 10.6 | 12.6 | 500 |
-| finance/summary | 39.0 | 46.6 | 1,000 |
-| occupancy/history?from=2026-11-23&to=2026-11-25 | 175.2 | 206.4 | 3,000 |
-
-Unlimited capacity has no defined configuration semantics. Historical capacity utilization and definitive controller online/offline cannot be tested against a source of truth with this schema and protocol. No production-scale load, deployed multi-node delivery, live site database, physical hardware or Angular browser test was performed. Existing Angular usage was checked by static review. The local performance fixture provides a regression baseline only.
+The concurrent overview, software exit and admission test took 1,134.1 ms for the initial overlapping tasks, with a consistent snapshot and one final commitment after conflict handling. This single observation is not a percentile. The parallel overview P95 exceeds the earlier local target. Independent workers use separate databases, so this run cannot attribute the overhead to row blocking. See the [database review](DASHBOARD_V2_REPORT.md#database-and-performance). Measure same-database peak load including payments and settlements on staging. Production traffic, distributed notification delivery, Angular acceptance and physical hardware were outside this run.
 
 ## Anonymous LPR vehicle detection
 

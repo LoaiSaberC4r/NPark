@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using NPark.Application.Feature.Finance;
+using NPark.Application.Feature.Dashboard;
 using NPark.Application.Feature.Reports.Query.GetSupervisorCollectionsReport;
 using NPark.Application.Feature.TicketExceedTransactionsManagement.Command.CollectTicketExceedTransaction;
 using NPark.Application.Feature.TicketsManagement.Command.CalculateSalary;
@@ -34,9 +35,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         using var entry = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
         var selection = new ConfirmParkingSettlement(Guid.NewGuid(), data.EntryCashier, [new("Base", data.TicketId)], 20);
         const string path = "/api/Finance/settlements";
-        Assert.True((await fixture.SendAsync(new GetFinancePayments(new(), false), data.EntryGate, adminId,
+        Assert.True((await fixture.SendAsync(new DashboardQuery(Section.Payments, new()), data.EntryGate, adminId,
             "Supervisor", "ViewMembershipFinance")).IsFailure);
-        Assert.True((await fixture.SendAsync(new GetFinancePayments(new(), false), data.EntryGate, adminId, "Admin")).IsFailure);
+        Assert.True((await fixture.SendAsync(new DashboardQuery(Section.Payments, new()), data.EntryGate, adminId, "Admin")).IsFailure);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync(path, selection)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync(path + "/preview", selection)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(path)).StatusCode);
@@ -57,9 +58,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var receipt = await (await supervisor.PostAsJsonAsync(path, selection)).EnsureSuccessStatusCode().Content.ReadFromJsonAsync<ParkingReceipt>();
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(path + "/" + receipt!.SettlementId)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(path + "/by-request/" + selection.RequestId)).StatusCode);
-        var payments = await admin.GetFromJsonAsync<FinancePage<PaymentLine>>("/api/Finance/payments");
-        Assert.Equal(20, payments!.Totals.SettledRevenue);
-        Assert.Equal("Archive", Assert.Single(payments.Data).Source);
+        var payments = await ReadDashboard(admin, "/api/Finance/payments/explorer?settlementStatus=Settled");
+        Assert.Equal(20, payments.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal("Archive", Assert.Single(Data(payments).EnumerateArray()).GetProperty("source").GetString());
     }
 
     [SqlFact]
@@ -190,11 +191,12 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await db.SaveChangesAsync();
         await db.Database.ExecuteSqlRawAsync("UPDATE PendingEntryRequests SET Status=4, CurrentOperationId=NEWID(), CompletedAtUtc=CreatedAtUtc");
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Tickets SET IsCashierCollected=0 WHERE Id={data.TicketId}");
-        var report = await fixture.SendAsync(new GetFinancePayments(new(), false), data.EntryGate, data.Supervisor, "Supervisor");
-        Assert.Equal(60, report.Value.Totals.ConfirmedRevenue);
-        Assert.Equal(3, report.Value.Data.Select(x => x.SourceRecordId).Distinct().Count());
-        Assert.All(report.Value.Data, x => Assert.True(x.Ambiguous));
-        var keys = report.Value.Data.Select(x => new PaymentKey("Base", x.SourceRecordId)).ToArray();
+        using var finance = await fixture.CreateHttpClientAsync(data.EntryGate, data.Supervisor);
+        var report = await ReadDashboard(finance, "/api/Finance/payments/explorer");
+        Assert.Equal(60, report.GetProperty("totalAmount").GetDecimal());
+        var keys = Data(report).EnumerateArray().Select(x => new PaymentKey("Base", x.GetProperty("sourceRecordId").GetGuid())).ToArray();
+        Assert.Equal(3, keys.Distinct().Count());
+        Assert.All(Data(report).EnumerateArray(), x => Assert.True(x.GetProperty("ambiguous").GetBoolean()));
         var preview = await fixture.SendAsync(new PreviewParkingSettlement(data.EntryCashier, keys),
             data.EntryGate, data.Supervisor, "Supervisor");
         Assert.Equal(3, preview.Value.Unavailable.Length);
@@ -240,9 +242,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.True((await fixture.SendAsync(batch with { RequestId = Guid.NewGuid() }, data.ExitGate, data.Supervisor, "Supervisor")).IsFailure);
         var legacy = await fixture.SendAsync(new GetUncollectedEnterTicketsQuery(), data.EntryGate, data.Supervisor, "Supervisor");
         Assert.Empty(legacy.Value.Tickets);
-        var report = await fixture.SendAsync(new GetFinancePayments(new(), false), data.ExitGate, data.Supervisor, "Supervisor");
-        Assert.Equal(55, report.Value.Totals.SettledRevenue);
-        Assert.All(report.Value.Data, row => Assert.True(row.Settled && row.Ambiguous));
+        using var finance = await fixture.CreateHttpClientAsync(data.ExitGate, data.Supervisor);
+        var report = await ReadDashboard(finance, "/api/Finance/payments/explorer?settlementStatus=Settled");
+        Assert.Equal(55, report.GetProperty("totalAmount").GetDecimal());
+        Assert.All(Data(report).EnumerateArray(), row => Assert.True(row.GetProperty("ambiguous").GetBoolean()));
         var today = fixture.Clock.LocalNow.Date;
         var summary = await fixture.SendAsync(new GetSupervisorCollectionsReportQuery
             { SupervisorId = data.Supervisor, From = today, To = today }, data.ExitGate, data.Supervisor, "Supervisor");

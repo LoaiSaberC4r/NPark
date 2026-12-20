@@ -223,10 +223,27 @@ public sealed partial class ParkingWorkflowIntegrationTests
                 (await Follow(client, navigation.GetProperty(key))).GetProperty("totalAmount").GetDecimal());
         Assert.Equal(105, report.GetProperty("totalConfirmedRevenue").GetDecimal());
         Assert.Equal(75, report.GetProperty("sanctionRevenue").GetDecimal());
+        foreach (var dimension in report.GetProperty("breakdown").EnumerateObject())
+        {
+            Assert.Equal(105, dimension.Value.EnumerateArray().Sum(g => g.GetProperty("amount").GetDecimal()));
+            foreach (var group in dimension.Value.EnumerateArray())
+            {
+                var page = await Follow(client, group.GetProperty("drillDown"));
+                Assert.Equal(group.GetProperty("count").GetInt32(), Total(page));
+                Assert.Equal(group.GetProperty("amount").GetDecimal(), page.GetProperty("totalAmount").GetDecimal());
+            }
+        }
+        var chart = Data(await ReadDashboard(client, "finance/trends?paymentGateId=" + seed.ExitGate));
+        Assert.Equal(105, chart.GetProperty("points").EnumerateArray().Sum(x =>
+            x.GetProperty("values").GetProperty("totalConfirmedRevenue").GetDecimal()));
         Assert.Equal(0, Data(await ReadDashboard(client, "finance/summary?paymentGateId=" + seed.EntryGate)).GetProperty("totalConfirmedRevenue").GetDecimal());
         var payments = await ReadDashboard(client, $"/api/Finance/payments/explorer?ticketId={ticket.Id}&pageSize=1");
         Assert.Equal(3, Total(payments));
         Assert.Equal(105, payments.GetProperty("totalAmount").GetDecimal());
+        var beyond = await ReadDashboard(client, $"/api/Finance/payments/explorer?ticketId={ticket.Id}&pageSize=1&pageNumber=4");
+        Assert.Empty(Data(beyond).EnumerateArray());
+        Assert.Equal(105, beyond.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(3, Total(beyond));
         var timeline = Data(await ReadDashboard(client, $"tickets/{ticket.Id}/timeline")).EnumerateArray().ToArray();
         Assert.Contains(timeline, x => x.GetProperty("eventType").GetString() == "SoftwareExitCompleted");
         Assert.DoesNotContain(timeline, x => x.GetProperty("eventType").GetString() == "ExitAcknowledged");
@@ -267,6 +284,23 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.DoesNotContain(traffic.Parameters, x => x.Name.Equals("supervisorId", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(traffic.Parameters, x => x.Name.Equals("customerType", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("application/json", traffic.Responses["200"].Content.Keys);
+        Assert.DoesNotContain("/api/Dashboard", document.Paths.Keys);
+        foreach (var removed in new[] { "payments", "unsettled", "employees" })
+            Assert.DoesNotContain("/api/Finance/" + removed, document.Paths.Keys);
+        foreach (var path in paths.Select(x => x.Key).Concat(new[] { "/api/Finance/payments/explorer",
+            "/api/Finance/settlements/explorer", "/api/Finance/balances", "/api/User/{id}/financial-profile" }))
+        {
+            var op = document.Paths[path].Operations[OperationType.Get];
+            var schema = op.Responses["200"].Content["application/json"].Schema;
+            foreach (var response in schema.AnyOf.Count == 0 ? new[] { schema }.AsEnumerable() : schema.AnyOf)
+            {
+                var data = document.Components.Schemas[response.Reference.Id].Properties["data"];
+                Assert.True(data.Reference != null || data.Items?.Reference != null, path);
+            }
+            Assert.Contains("application/problem+json", op.Responses["400"].Content.Keys);
+        }
+        Assert.Equal("string", document.Components.Schemas["OperationRow"].Properties["commandId"].Type);
+        Assert.True(document.Components.Schemas["DrillDown"].Properties["filters"].AnyOf.Count >= 5);
     }
 
     [SqlFact]
@@ -360,6 +394,11 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(2, Total(await ReadDashboard(admin, "tickets?view=ConfirmedEntries&missingIssuance=true")));
         var finance = await ReadDashboard(admin, "finance/summary");
         Assert.Equal(1, Data(finance).GetProperty("excludedUndatedAllDates").GetInt32());
+        Assert.Equal(20, Data(finance).GetProperty("excludedUndatedAmount").GetDecimal());
+        var missing = await Follow(admin, finance.GetProperty("navigation").GetProperty("excludedUndatedAllDates"));
+        Assert.Equal(20, missing.GetProperty("totalAmount").GetDecimal());
+        var balance = Assert.Single(Data(await ReadDashboard(admin, "/api/Finance/balances")).EnumerateArray());
+        Assert.Equal(20, (await Follow(admin, balance.GetProperty("drillDown"))).GetProperty("totalAmount").GetDecimal());
         var evidence = await ReadDashboard(admin, "/api/Finance/payments/explorer?undated=true&ambiguous=true&unattributed=true");
         Assert.Equal(1, Total(evidence));
         Assert.Equal(20, evidence.GetProperty("totalAmount").GetDecimal());

@@ -187,7 +187,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await exit.GetAsync(BalancePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await login.GetAsync(BalancePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await cashier.GetAsync(BalancePath + "?gateId=" + second.Gate)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await cashier.GetAsync("/api/Finance/unsettled")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashier.GetAsync("/api/Finance/payments/explorer?settlementStatus=Unsettled")).StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await cashier.GetAsync(BalancePath + "?pageSize=101")).StatusCode);
         await using var db = fixture.OpenDb();
         var archived = Ticket.Create(seed.StartDate, 12.75m, seed.EntryGate, second.Cashier, fixture.Clock.BusinessDate, PriceType.Enter);
@@ -328,6 +328,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
             fixture.Clock.UtcNow, VisitorPacket(1, "AABBCCDD"));
         db.Add(hardware);
         db.Entry(hardware).Property(x => x.StorageAckSentAtUtc).CurrentValue = fixture.Clock.UtcNow;
+        // This test drives the handler directly. Keep the recovery worker from claiming its event first.
+        db.Entry(hardware).Property(x => x.RetryAfterUtc).CurrentValue = fixture.Clock.UtcNow.AddHours(1);
         db.Add(new LprCapture(seed.EntryGate, EntranceController, EntranceCamera, "A ب ١٢", fixture.Clock.UtcNow));
         await db.SaveChangesAsync();
         var visitor = new AddTicketCommand { ClientRequestId = Guid.NewGuid(), VehicleNumber = "test123" };

@@ -25,9 +25,9 @@ internal sealed partial class DashboardReader
         public string Key => $"{Kind}:{Category}:{EventSourceId ?? Id:N}";
         public DrillDown LinkToRecord() => Resource switch
         {
-            "Payments" => Link("Payments", new { sourceRecordId = Id, paymentCategory = Category }),
-            "Settlements" => Link("Settlements", new { settlementId = Id }),
-            "Overview" or "Gates" or "ParkingConfiguration" => Link(Resource, new { }),
+            "Payments" => Link("Payments", new MoneyFilters(SourceRecordId: Id, PaymentCategory: Category)),
+            "Settlements" => Link("Settlements", new MoneyFilters(SettlementId: Id)),
+            "Overview" or "Gates" or "ParkingConfiguration" => Link(Resource, new NavigationFilters()),
             _ => Detail(Resource, Id)
         };
     }
@@ -284,20 +284,20 @@ internal sealed partial class DashboardReader
         var rows = await sorted.ThenBy(x => x.Kind).ThenBy(x => x.Category).ThenBy(x => x.Id).ThenBy(x => x.EventSourceId)
             .Skip(f.Offset()).Take(f.PageSize).ToListAsync(ct);
         warnings.Add("OnlyTimestampedEventsIncluded");
-        return Reply(rows.Select(x => new
-        {
-            eventId = x.Key + ":" + x.At!.Value.Ticks,
-            eventType = x.Kind,
-            occurredAtUtc = x.At,
-            entityType = x.Resource,
-            entityId = x.Id,
+        return Reply(rows.Select(x => new DashboardEvent(
+            x.Key + ":" + x.At!.Value.Ticks,
+            x.Kind,
+            x.At,
+            x.Resource,
+            x.Id,
             x.GateId,
             x.UserId,
             x.Status,
             x.Evidence,
             x.Amount,
-            currency = x.Amount.HasValue ? "EGP" : null,
-            drillDown = x.LinkToRecord()
-        }), await events.CountAsync(ct));
+            x.Amount.HasValue ? "EGP" : null,
+            timeline && x.Resource == "Settlements"
+                ? Link("Settlements", new MoneyFilters(SettlementId: x.Id, TicketId: ticket))
+                : x.LinkToRecord())), await events.CountAsync(ct));
     }
 }

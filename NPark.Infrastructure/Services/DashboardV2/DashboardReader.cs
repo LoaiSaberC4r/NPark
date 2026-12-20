@@ -10,7 +10,7 @@ using NPark.Infrastructure.Services.Mqtt;
 
 namespace NPark.Infrastructure.Services.DashboardV2;
 
-internal sealed partial class DashboardReader(NParkDBContext db, FinancialSources sources, ParkingBusinessClock clock,
+internal sealed partial class DashboardReader(NParkDBContext db, FinancialSources sources, IAdmissionCapacity admission, ParkingBusinessClock clock,
     GateAckSubscriptionState broker, IOptions<DashboardOptions> thresholds, IOptions<GateOperationOptions> gateOptions,
     IOptions<ParkingBusinessOptions> business) : IDashboardReader
 {
@@ -18,6 +18,9 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
     private readonly Dictionary<string, DrillDown> nav = new();
     private readonly HashSet<string> warnings = [];
     private int legacy;
+    private Section section;
+    private FinancialQuality? quality;
+    private FinanceActor? financeActor;
     private DashboardFilter f = null!;
     private DateTime now, local, start, end;
     private DateOnly today;
@@ -27,18 +30,17 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
     private bool Asc => f.SortDirection == Direction.Asc;
     private IQueryable<T> Rows<T>() where T : class => db.Set<T>().AsNoTracking();
 
-    public async Task<DashboardResponse?> ReadAsync(DashboardQuery request, CancellationToken cancellationToken)
+    public async Task<DashboardResponse?> ReadAsync(DashboardQuery request, CancellationToken cancellationToken, FinanceActor? finance = null)
     {
         warnings.Clear();
         nav.Clear();
         legacy = 0;
         scope = "Period";
         ct = cancellationToken;
+        section = request.Section;
+        quality = null;
         f = request.Filter;
-        // Respect the installation's isolation options. Never change database-wide settings.
-        var snapshot = await db.Database.SqlQuery<int>($"SELECT CONVERT(int, snapshot_isolation_state) AS [Value] FROM sys.databases WHERE database_id=DB_ID()").SingleAsync(ct);
-        await using var transaction = await db.Database.BeginTransactionAsync(
-            snapshot == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable, ct);
+        financeActor = finance;
         now = clock.UtcNow;
         local = clock.ToBusinessTime(now);
         today = DateOnly.FromDateTime(local);
@@ -56,6 +58,17 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
             Section.EntryRequest or Section.Timeline or Section.Employee || !Dated && request.Section is Section.Tickets or Section.EntryRequests
             or Section.Operations or Section.Memberships or Section.Payments or Section.Settlements) scope = "Live";
 
+        if (!Dated && section is Section.Payments or Section.Settlements or Section.Balances or Section.Timeline
+            or Section.Operations or Section.EntryRequests) scope = "AllDates";
+        // Respect the installation's isolation options. Never change database-wide settings.
+        var snapshot = await db.Database.SqlQuery<int>($"SELECT CONVERT(int, snapshot_isolation_state) AS [Value] FROM sys.databases WHERE database_id=DB_ID()").SingleAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            snapshot == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable, ct);
+        if (section is Section.Payments or Section.Settlements or Section.Balances && finance == null)
+            throw new InvalidDashboardFilter("An authorized finance scope is required.");
+        if (!Dated && section == Section.Operations && (f.View is "ReservedEntries" or "Pending" or "PendingExit"
+            or "ExitAwaitingArchive" || f.ResourcesReserved == true)) scope = "Live";
+        if (!Dated && section == Section.EntryRequests && f.View is not (null or "All")) scope = "Live";
         var id = request.Id.GetValueOrDefault();
         DashboardResponse? response = request.Section switch
         {
@@ -69,6 +82,7 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
             Section.Operations or Section.Operation => await Operations(request.Id),
             Section.Memberships or Section.Membership => await Memberships(request.Id),
             Section.Payments or Section.Settlements => await MoneyPage(request.Section == Section.Settlements),
+            Section.Balances => await Balances(),
             Section.Employee => await Employee(id),
             Section.Timeline => await Activity(id),
             Section.TrafficTrends => await TrafficChart(false),
@@ -96,19 +110,35 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
         Enum.TryParse<T>(value, true, out var result) && Enum.IsDefined(result)
             ? result : throw new InvalidDashboardFilter($"Invalid {typeof(T).Name}.");
 
-    private DashboardResponse Reply(object data, int? count = null, decimal? total = null, string? status = null) =>
-        new(new(now, business.Value.TimeZoneId, scope, scope is "Live" or "AsOf" ? null : new(start, end),
+    private string DateBasis => section switch
+    {
+        Section.Finance or Section.FinanceTrends => "ConfirmedAtUtc/SettledAtUtc",
+        Section.Operations or Section.EntryRequests when scope == "Live" => "State",
+        Section.Operations => DrillDown.Basis(DashboardResource.GateOperations, f.View, f.DateBasis),
+        Section.Traffic or Section.TrafficTrends or Section.Heatmap or Section.Occupancy => "Lifecycle",
+        Section.MembershipSummary or Section.MembershipAnalytics or Section.Alerts => "Mixed",
+        Section.Activity => "OccurredAtUtc",
+        Section.Balances => "ConfirmedAtUtc",
+        Section.Employee => "Mixed",
+        _ => Enum.TryParse<DashboardResource>(section.ToString(), out var resource)
+            ? DrillDown.Basis(resource, f.View, f.DateBasis) : "State"
+    };
+
+    private DashboardResponse<T> Reply<T>(T data, int? count = null, decimal? total = null, string? status = null) =>
+        new(new(now, business.Value.TimeZoneId, scope, DateBasis,
+                financeActor is not { Global: false } ? "Global" : financeActor.GateId.HasValue ? "Gate" : "Office",
+                financeActor?.GateId, scope is "Live" or "AsOf" or "AllDates" ? null : new(start, end),
                 status ?? (warnings.Count == 0 && legacy == 0 ? "Complete" : "Partial"), warnings.ToArray(), legacy),
             data, f, new Dictionary<string, DrillDown>(nav),
-            count.HasValue ? new(f.PageNumber, f.PageSize, count.Value) : null, total);
+            count.HasValue ? new(f.PageNumber, f.PageSize, count.Value) : null, total, quality);
 
-    private static DrillDown Link(string resource, object filters, Guid? id = null) =>
+    private static DrillDown Link(string resource, NavigationFilters filters, Guid? id = null) =>
         new(Enum.Parse<DashboardResource>(resource), filters, id);
-    private static DrillDown Detail(string resource, Guid id) => Link(resource, new { }, id);
+    private static DrillDown Detail(string resource, Guid id) => Link(resource, new(), id);
     private static decimal? Rate(decimal numerator, decimal denominator) =>
         denominator == 0 ? null : Math.Round(numerator * 100 / denominator, 2);
-    private static object Compare(decimal current, decimal previous) =>
-        new { current, previous, change = current - previous, changePercentage = Rate(current - previous, previous) };
+    private static Comparison Compare(decimal current, decimal previous) =>
+        new(current, previous, current - previous, Rate(current - previous, previous));
 
     private DateTime PreviousStart()
     {

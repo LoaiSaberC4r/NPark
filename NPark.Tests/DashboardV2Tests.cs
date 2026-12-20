@@ -63,10 +63,14 @@ public sealed partial class ParkingWorkflowIntegrationTests
         foreach (var path in new[] { "tickets?pageSize=101", "tickets?view=Active&from=2026-01-01",
             "tickets?sortBy=bad", "entry-requests?status=No", "traffic/summary?from=2026-01-01&to=2028-01-01" })
             Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync(Dashboard + path)).StatusCode);
+        foreach (var filter in new[] { "missingCashier=true&cashierId=" + seed.EntryCashier,
+            "missingPaymentGate=true&paymentGateId=" + seed.EntryGate, "office=true&paymentCategory=Base",
+            "undated=true&from=2026-11-24", "badFilter=true", "pageSize=0", "cashierId=&cashierId=" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync("/api/Finance/payments/explorer?" + filter)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(Dashboard + "tickets/" + Guid.NewGuid())).StatusCode);
-        var legacy = await ReadDashboard(admin, "/api/Dashboard");
-        Assert.True(legacy.TryGetProperty("currentVehiclesInside", out _));
-        Assert.Equal(20, (await ReadDashboard(admin, "/api/Finance/employees")).GetProperty("data")[0].GetProperty("totalAmount").GetDecimal());
+        foreach (var path in new[] { "/api/Dashboard", "/api/Finance/employees", "/api/Finance/payments", "/api/Finance/unsettled" })
+            Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(path)).StatusCode);
+        Assert.Equal(20, (await ReadDashboard(admin, "/api/Finance/balances")).GetProperty("data")[0].GetProperty("totalAmount").GetDecimal());
     }
 
     private static int Total(JsonElement page) => page.GetProperty("pagination").GetProperty("totalItems").GetInt32();
@@ -80,6 +84,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             "EntryRequests" => "entry-requests",
             "GateOperations" => "gate-operations",
             "Memberships" => "memberships",
+            "EmployeeBalances" => "/api/Finance/balances",
             "Payments" => "/api/Finance/payments/explorer",
             "Settlements" => "/api/Finance/settlements/explorer",
             _ => throw new InvalidOperationException(link.ToString())
@@ -91,7 +96,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
     }
 
     [SqlFact]
-    public async Task DashboardV2LastSlotIsNotEnforcedAcrossEntrances()
+    public async Task DashboardV2LastSlotIsEnforcedAcrossEntrances()
     {
         var actor = Guid.NewGuid();
         await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1, recoveryIntervalSeconds: 120,
@@ -103,23 +108,25 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var config = await db.Set<ParkingSystemConfiguration>().SingleAsync();
         db.Entry(config).Property(x => x.AllowedParkingSlots).CurrentValue = 2;
         await db.SaveChangesAsync();
-        async Task Admit(Guid gateId, Guid cashier, string plate)
+        async Task<string> Admit(Guid gateId, Guid cashier, string plate)
         {
             var command = new AddTicketCommand { ClientRequestId = Guid.NewGuid(), VehicleNumber = plate };
             var result = await fixture.SendAsync(command, gateId, cashier, "EntranceCashier");
-            // A serializable deadlock is retryable with the same key. It is not capacity enforcement.
-            if (!result.IsSuccess && result.Errors.Single().Code == "Common.Conflict")
-                result = await fixture.SendAsync(command, gateId, cashier, "EntranceCashier");
-            result.ThrowIfFailed();
+            return result.IsSuccess ? "Admitted" : result.Errors.Single().Code;
         }
-        // Characterization of the release blocker. Replace this expectation when command-side enforcement is approved.
-        await Task.WhenAll(Admit(seed.EntryGate, seed.EntryCashier, "A 991"), Admit(other.Gate, other.Cashier, "B 992"));
-        Assert.Equal(2, await db.PendingEntryRequests.CountAsync(x => x.ResourcesReserved));
+        var results = await Task.WhenAll(Admit(seed.EntryGate, seed.EntryCashier, "A 991"),
+            Admit(other.Gate, other.Cashier, "B 992"));
+        Assert.Contains("Admitted", results);
+        Assert.Contains("ParkingFull", results);
+        Assert.Equal(1, await db.PendingEntryRequests.CountAsync(x => x.ResourcesReserved));
         using var admin = await DashboardAdmin(fixture);
-        var response = Data(await ReadDashboard(admin, "overview"));
-        Assert.Equal(1, response.GetProperty("capacity").GetProperty("availableSpaces").GetInt32());
-        Assert.Equal(JsonValueKind.Null, response.GetProperty("capacity").GetProperty("availableAdmissionSlots").ValueKind);
-        Assert.Equal(2, response.GetProperty("operations").GetProperty("entriesAwaitingHardware").GetInt32());
+        var overview = await ReadDashboard(admin, "overview");
+        var capacity = Data(overview).GetProperty("capacity");
+        Assert.Equal(1, capacity.GetProperty("availablePhysicalSpaces").GetInt32());
+        Assert.Equal(1, capacity.GetProperty("reservedEntrySlots").GetInt32());
+        Assert.Equal(2, capacity.GetProperty("occupiedAndReservedSlots").GetInt32());
+        Assert.Equal(0, capacity.GetProperty("availableAdmissionSlots").GetInt32());
+        Assert.Equal(1, Total(await Follow(admin, overview.GetProperty("navigation").GetProperty("reservedEntrySlots"))));
     }
 
     [SqlFact]
@@ -153,6 +160,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         async Task CheckState(int inside, int paid, int active)
         {
             var overview = Data(await ReadDashboard(client, "overview?from=2022-01-01"));
+            Assert.Equal(0, overview.GetProperty("capacity").GetProperty("reservedEntrySlots").GetInt32());
             Assert.Equal(inside, overview.GetProperty("capacity").GetProperty("vehiclesInside").GetInt32());
             Assert.Equal(inside, Total(await ReadDashboard(client, "tickets?view=Inside&pageSize=1")));
             Assert.Equal(active, Total(await ReadDashboard(client, "tickets?view=Active")));

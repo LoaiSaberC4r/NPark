@@ -11,7 +11,7 @@ public sealed record GetParkingReceipt(Guid Id, bool ByRequest) : IQuery<Parking
 public sealed record ParkingHistoryPage(int PageNumber, int PageSize, int TotalItems, decimal TotalAmount,
     int TransactionCount, List<ParkingReceipt> Data);
 
-internal sealed class ParkingHistory(IDbContextProvider provider, IUnitOfWork unit, FinanceAccess access)
+internal sealed class ParkingHistory(IDbContextProvider provider, IUnitOfWork unit, FinanceAccess access, Services.ParkingBusinessClock clock)
     : IQueryHandler<GetParkingHistory, ParkingHistoryPage>, IQueryHandler<GetParkingReceipt, ParkingReceipt>
 {
     internal static IQueryable<TicketCollectionTransaction> WithItems(DbContext db) =>
@@ -41,8 +41,16 @@ internal sealed class ParkingHistory(IDbContextProvider provider, IUnitOfWork un
 
         var q = Authorized(actor);
         if (f.EmployeeUserId.HasValue) q = q.Where(x => x.Lines.Any(l => l.ResponsibleUserId == f.EmployeeUserId));
-        if (f.From is DateOnly from) q = q.Where(x => x.CollectedAt >= from.ToDateTime(TimeOnly.MinValue));
-        if (f.To is DateOnly to) q = q.Where(x => x.CollectedAt < to.AddDays(1).ToDateTime(TimeOnly.MinValue));
+        if (f.From is DateOnly from)
+        {
+            var start = clock.StartOfDayUtc(from);
+            q = q.Where(x => x.SettledAtUtc >= start);
+        }
+        if (f.To is DateOnly to)
+        {
+            var end = clock.StartOfDayUtc(to.AddDays(1));
+            q = q.Where(x => x.SettledAtUtc < end);
+        }
         await using var read = await unit.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var totals = await q.GroupBy(x => 1).Select(g => new
             { Count = g.Count(), Amount = g.Sum(x => x.TotalAmountCollected), Items = g.Sum(x => x.TotalItemsCollected) })

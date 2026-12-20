@@ -1,3 +1,4 @@
+using NPark.Application.Services;
 using Microsoft.EntityFrameworkCore;
 using NPark.Application.Feature.Dashboard;
 using NPark.Application.Feature.Finance;
@@ -9,25 +10,15 @@ namespace NPark.Infrastructure.Services.DashboardV2;
 internal sealed partial class DashboardReader
 {
 
-    private sealed record Capacity(int? TotalCapacity, int VehiclesInside, int? ReservedEntrySlots,
-        int? AvailableSpaces, int? AvailableAdmissionSlots, decimal? OccupancyPercentage,
-        int? OverCapacityCount, bool IsCapacityConfigured, bool? IsOverCapacity, string CapacityStatus);
-
-    private async Task<Capacity> CapacityNow(int inside)
+    private async Task<Capacity> CapacityNow()
     {
-        var values = await Rows<ParkingSystemConfiguration>().Select(x => x.AllowedParkingSlots).Take(2).ToArrayAsync(ct);
-        int? size = values is [> 0] ? values[0] : null;
-        var status = values.Length > 1 ? "Unavailable" : size == null ? "NotConfigured" :
-            inside > size ? "OverCapacity" : inside == size ? "Full" : inside * 100m >= size * 80m ? "NearlyFull" : "Available";
-        if (size == null) warnings.Add("MissingOrAmbiguousCapacity");
-        warnings.Add("AdmissionCapacityNotEnforced");
-        return new(size, inside, null, size is int n ? Math.Max(0, n - inside) : null, null,
-            size.HasValue ? Rate(inside, size.Value) : null, size.HasValue ? Math.Max(0, inside - size.Value) : null,
-            size.HasValue, size.HasValue ? inside > size : null, status);
+        var value = await admission.ReadAsync(ct);
+        if (!value.IsCapacityConfigured) warnings.Add("MissingOrAmbiguousCapacity");
+        return value;
     }
 
     private static DrillDown TicketView(string view, CustomerKind? customerType = null) =>
-        Link("Tickets", new { view, customerType });
+        Link("Tickets", new TicketFilters(View: view, CustomerType: customerType));
 
     private async Task<DashboardResponse> Overview()
     {
@@ -36,11 +27,17 @@ internal sealed partial class DashboardReader
             .Select(g => new { g.Key, Count = g.Count(), Legacy = g.Count(x => x.LegacyEntry) }).ToListAsync(ct);
         int Count(CustomerKind kind) => customers.SingleOrDefault(x => x.Key == kind)?.Count ?? 0;
         legacy = customers.Sum(x => x.Legacy);
-        var capacity = await CapacityNow(customers.Sum(x => x.Count));
-        nav["totalCapacity"] = Link("ParkingConfiguration", new { });
+        var capacity = await CapacityNow();
+        nav["totalCapacity"] = Link("ParkingConfiguration", new NavigationFilters());
         nav["vehiclesInside"] = TicketView("Inside");
         if (capacity.IsCapacityConfigured)
-            nav["occupancyPercentage"] = nav["availableSpaces"] = nav["overCapacityCount"] = TicketView("Inside");
+            nav["occupancyPercentage"] = nav["availablePhysicalSpaces"] = TicketView("Inside");
+        nav["reservedEntrySlots"] = Link("GateOperations", new OperationFilters(View: "ReservedEntries"));
+        nav["occupiedAndReservedSlots.inside"] = nav["vehiclesInside"];
+        nav["occupiedAndReservedSlots.reserved"] = nav["reservedEntrySlots"];
+        nav["availableAdmissionSlots"] = nav["isFull"] = nav["isOverCapacity"] =
+            nav["overCapacityCount"] = Link("Overview", new NavigationFilters());
+        nav["capacityStatus"] = nav["isCapacityConfigured"] = nav["totalCapacity"];
         nav["visitors"] = TicketView("Inside", CustomerKind.Visitor);
         nav["subscribers"] = TicketView("Inside", CustomerKind.Subscriber);
         nav["unknown"] = TicketView("Inside", CustomerKind.Unknown);
@@ -51,54 +48,52 @@ internal sealed partial class DashboardReader
         }
         async Task<int> RequestsIn(string key, string view)
         {
-            nav[key] = Link("EntryRequests", new { view });
+            nav[key] = Link("EntryRequests", new RequestFilters(View: view));
             return await RequestView(view).CountAsync(ct);
         }
         async Task<int> ExitsIn(string key, string view)
         {
-            nav[key] = Link("GateOperations", new { view });
+            nav[key] = Link("GateOperations", new OperationFilters(View: view));
             nav[key + ".tickets"] = TicketView(view);
             return await OperationView(Rows<GateOperation>(), view).CountAsync(ct);
         }
-        var tickets = new
-        {
-            activeTickets = await TicketsIn("activeTickets", "Active"),
-            overnightVehicles = await TicketsIn("overnightVehicles", "Overnight"),
-            expiredExitValidity = await TicketsIn("expiredExitValidity", "ExpiredExitValidity"),
-            longStayVehicles = await TicketsIn("longStayVehicles", "LongStay"),
+        var tickets = new LiveTickets(
+            await TicketsIn("activeTickets", "Active"),
+            await TicketsIn("overnightVehicles", "Overnight"),
+            await TicketsIn("expiredExitValidity", "ExpiredExitValidity"),
+            await TicketsIn("longStayVehicles", "LongStay"),
             settings.LongStayMinutes,
-            duration = await Durations(inside, "Inside")
-        };
-        var operations = new
-        {
-            pendingEntries = await RequestsIn("pendingEntries", "Pending"),
-            entriesAwaitingHardware = await RequestsIn("entriesAwaitingHardware", "InProgress"),
-            entriesAwaitingCompletion = await RequestsIn("entriesAwaitingCompletion", "AcknowledgedAwaitingIssuance"),
-            paidUnissuedEntries = await RequestsIn("paidUnissuedEntries", "PaidUnissued"),
-            failedEntries = await RequestsIn("failedEntries", "AttemptFailed"),
-            pendingExits = await ExitsIn("pendingExits", "PendingExit"),
-            exitsAwaitingArchive = await ExitsIn("exitsAwaitingArchive", "ExitAwaitingArchive")
-        };
-        return Reply(new
-        {
+            await Durations(inside, "Inside"));
+        var operations = new LiveOperations(
+            await RequestsIn("pendingEntries", "Pending"),
+            await RequestsIn("entriesAwaitingHardware", "InProgress"),
+            await RequestsIn("entriesAwaitingCompletion", "AcknowledgedAwaitingIssuance"),
+            await RequestsIn("paidUnissuedEntries", "PaidUnissued"),
+            await RequestsIn("failedEntries", "AttemptFailed"),
+            await ExitsIn("pendingExits", "PendingExit"),
+            await ExitsIn("exitsAwaitingArchive", "ExitAwaitingArchive"));
+        return Reply(new OverviewData(
             capacity,
-            occupancy = new
-            {
-                visitors = Count(CustomerKind.Visitor),
-                subscribers = Count(CustomerKind.Subscriber),
-                unknown = Count(CustomerKind.Unknown),
-                capacity.VehiclesInside
-            },
+            new OccupancySplit(
+                Count(CustomerKind.Visitor),
+                Count(CustomerKind.Subscriber),
+                Count(CustomerKind.Unknown),
+                capacity.VehiclesInside),
             tickets,
-            operations
-        });
+            operations));
     }
 
     private DrillDown Movements(string view, DateTime fromUtc, DateTime toUtc, CustomerKind? customerType = null,
         DayOfWeek? weekday = null, int? hourOfDay = null) =>
-        Link("Tickets", new { view, fromUtc, toUtc, f.GateId, customerType = customerType ?? f.CustomerType, weekday, hourOfDay });
+        Link("Tickets", new TicketFilters(View: view,
+            FromUtc: fromUtc,
+            ToUtc: toUtc,
+            GateId: f.GateId,
+            CustomerType: customerType ?? f.CustomerType,
+            Weekday: weekday,
+            HourOfDay: hourOfDay));
 
-    private async Task<object> Durations(IQueryable<Session> q, string view)
+    private async Task<DurationSummary> Durations(IQueryable<TicketSession> q, string view)
     {
         var stats = await q.GroupBy(x => 1).Select(g => new
         {
@@ -118,34 +113,31 @@ internal sealed partial class DashboardReader
         var middle = samples == 0 ? [] : await sorted.Skip((samples - 1) / 2).Take(2 - samples % 2).ToListAsync(ct);
         var p90 = samples == 0 ? null : await sorted.Skip((int)Math.Ceiling(.9 * samples) - 1).FirstAsync(ct);
         var completed = view == "CompletedExits";
-        object Band(int minimumDurationMinutes, int? maximumDurationMinutes, int? n) => new
-        {
+        DurationBand Band(int minimumDurationMinutes, int? maximumDurationMinutes, int? n) => new DurationBand(
             minimumDurationMinutes,
             maximumDurationMinutes,
-            count = n ?? 0,
-            drillDown = Link("Tickets", new
-            {
-                view,
-                minimumDurationMinutes,
-                maximumDurationMinutes,
-                fromUtc = completed ? (DateTime?)start : null,
-                toUtc = completed ? (DateTime?)end : null,
-                f.GateId,
-                f.CustomerType
-            })
-        };
-        nav["duration"] = completed ? Movements(view, start, end) : TicketView(view);
-        return new
-        {
-            sampleCount = samples,
-            invalidCount = stats?.Invalid ?? 0,
-            legacyFallbackCount = stats?.Legacy ?? 0,
-            averageMinutes = stats?.Average,
-            medianMinutes = middle.Average(),
-            p90Minutes = p90,
-            maximumMinutes = stats?.Max,
-            distribution = new[] { Band(0, 60, stats?.Short), Band(60, 240, stats?.Medium), Band(240, 1440, stats?.Long), Band(1440, null, stats?.Day) }
-        };
+            n ?? 0,
+            Link("Tickets", new TicketFilters(View: view,
+                MinimumDurationMinutes: minimumDurationMinutes,
+                MaximumDurationMinutes: maximumDurationMinutes,
+                FromUtc: completed ? (DateTime?)start : null,
+                ToUtc: completed ? (DateTime?)end : null,
+                GateId: f.GateId,
+                CustomerType: f.CustomerType)));
+        var duration = new TicketFilters(View: view, FromUtc: completed ? start : null, ToUtc: completed ? end : null,
+            GateId: f.GateId, CustomerType: f.CustomerType);
+        nav["duration"] = nav["duration.sampleCount"] = Link("Tickets", duration with { InvalidDuration = false });
+        nav["duration.invalidCount"] = Link("Tickets", duration with { InvalidDuration = true });
+        nav["duration.legacyFallbackCount"] = Link("Tickets", duration with { LegacyDuration = true });
+        return new DurationSummary(
+            samples,
+            stats?.Invalid ?? 0,
+            stats?.Legacy ?? 0,
+            stats?.Average,
+            middle.Average(),
+            p90,
+            stats?.Max,
+            new[] { Band(0, 60, stats?.Short), Band(60, 240, stats?.Medium), Band(240, 1440, stats?.Long), Band(1440, null, stats?.Day) });
     }
 
     private async Task<DashboardResponse> Traffic()
@@ -156,7 +148,7 @@ internal sealed partial class DashboardReader
         var issued = await TrafficRows("Issued", start, end).CountAsync(ct);
         var unrecorded = await entries.CountAsync(x => x.RecordType != "PendingEntryRequest" && x.IssuedAtUtc == null, ct);
         if (unrecorded > 0) warnings.Add("IssuanceTimeMissing");
-        var groups = new List<object>();
+        var groups = new List<CustomerTraffic>();
         var a = await entries.GroupBy(x => x.CustomerType).Select(g => new
         {
             g.Key,
@@ -171,14 +163,12 @@ internal sealed partial class DashboardReader
         }).ToListAsync(ct);
         legacy = a.Sum(x => x.Legacy) + b.Sum(x => x.Legacy);
         foreach (var type in Enum.GetValues<CustomerKind>().Where(t => f.CustomerType == null || t == f.CustomerType))
-            groups.Add(new
-            {
-                customerType = type,
-                entries = a.SingleOrDefault(x => x.Key == type)?.N ?? 0,
-                exits = b.SingleOrDefault(x => x.Key == type)?.N ?? 0,
-                entryDrillDown = Movements("ConfirmedEntries", start, end, type),
-                exitDrillDown = Movements("CompletedExits", start, end, type)
-            });
+            groups.Add(new CustomerTraffic(
+                type,
+                a.SingleOrDefault(x => x.Key == type)?.N ?? 0,
+                b.SingleOrDefault(x => x.Key == type)?.N ?? 0,
+                Movements("ConfirmedEntries", start, end, type),
+                Movements("CompletedExits", start, end, type)));
         var entered = a.Sum(x => x.N);
         var exited = b.Sum(x => x.N);
         var priorEntries = await TrafficRows("ConfirmedEntries", previous, start).CountAsync(ct);
@@ -191,28 +181,26 @@ internal sealed partial class DashboardReader
         }
         nav["totalMovements.entries"] = nav["confirmedEntries"];
         nav["totalMovements.exits"] = nav["completedExits"];
-        nav["missingIssuanceTimes"] = Link("Tickets", new
-        {
-            view = "ConfirmedEntries", fromUtc = start, toUtc = end, f.GateId, f.CustomerType, missingIssuance = true
-        });
-        return Reply(new
-        {
-            issuedTickets = issued,
-            missingIssuanceTimes = unrecorded,
-            confirmedEntries = entered,
-            completedExits = exited,
-            totalMovements = entered + exited,
-            byCustomer = groups,
-            duration = await Durations(exits, "CompletedExits"),
-            comparison = new
-            {
-                fromUtc = previous,
-                toUtc = start,
-                issuedTickets = Compare(issued, priorIssues),
-                confirmedEntries = Compare(entered, priorEntries),
-                completedExits = Compare(exited, priorExits),
-                totalMovements = Compare(entered + exited, priorEntries + priorExits)
-            }
-        });
+        nav["missingIssuanceTimes"] = Link("Tickets", new TicketFilters(View: "ConfirmedEntries",
+            FromUtc: start,
+            ToUtc: end,
+            GateId: f.GateId,
+            CustomerType: f.CustomerType,
+            MissingIssuance: true));
+        return Reply(new TrafficSummary(
+            issued,
+            unrecorded,
+            entered,
+            exited,
+            entered + exited,
+            groups,
+            await Durations(exits, "CompletedExits"),
+            new TrafficComparison(
+                previous,
+                start,
+                Compare(issued, priorIssues),
+                Compare(entered, priorEntries),
+                Compare(exited, priorExits),
+                Compare(entered + exited, priorEntries + priorExits))));
     }
 }

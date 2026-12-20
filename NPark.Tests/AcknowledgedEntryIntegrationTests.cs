@@ -88,6 +88,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
 
         time.Advance(TimeSpan.FromSeconds(2));
         await fixture.WaitForStatusAsync(first.OperationId, GateOperationStatus.TimedOut);
+        using var admissionAdmin = await DashboardAdmin(fixture);
+        Assert.Equal(0, Total(await ReadDashboard(admissionAdmin, "gate-operations?view=ReservedEntries")));
         var failed = (await cashier.GetFromJsonAsync<AddTicketCommandResponse>(statusPath.PathAndQuery))!;
         Assert.Equal(("TimedOut", "AttemptFailed", true, 20m), (failed.Status, failed.EntryStatus, failed.RetryAllowed, failed.PaidAmount));
         Assert.Equal(failed, await cashier.GetFromJsonAsync<AddTicketCommandResponse>(recover));
@@ -365,6 +367,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
                             expected == "GateRejected" ? (byte)3 : (byte)1)), seed.EntryGate, seed.EntryCashier, "EntranceCashier")).ThrowIfFailed();
                 }
 
+                using var admissionAdmin = await DashboardAdmin(fixture);
+                Assert.Equal(0, Total(await ReadDashboard(admissionAdmin, "gate-operations?view=ReservedEntries")));
                 var status = await SendAsync();
                 Assert.Equal((operationId, expected, false), (status.OperationId, status.ReasonCode, status.TicketIssued));
                 Assert.True(File.Exists(mediaPath));
@@ -374,6 +378,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
                     seed.EntryCashier, "EntranceCashier");
                 next.ThrowIfFailed();
                 current = next.Value;
+                Assert.Equal(1, Total(await ReadDashboard(admissionAdmin, "gate-operations?view=ReservedEntries")));
             }
 
             var ticket = await AcknowledgeEntryInDatabaseAsync(fixture, seed, current);

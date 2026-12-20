@@ -8,8 +8,10 @@ using NPark.Domain.Entities;
 namespace NPark.Application.Services;
 
 internal sealed class EntryPreparationService(IUnitOfWork db, ParkingBusinessClock clock,
-    IDbContextProvider provider, IEntryLock locks)
+    IDbContextProvider provider, IEntryLock locks, IAdmissionCapacity capacity)
 {
+    public Task<bool> LockAdmissionAsync(Guid gateId, CancellationToken ct) => capacity.LockAsync(gateId, ct);
+
     // Take this before the serializable QR/idempotency range reads whenever the plate is known.
     public Task<bool> LockVehicleAsync(string? vehicle, CancellationToken ct) => locks.VehicleAsync(vehicle, ct);
 
@@ -69,6 +71,9 @@ internal sealed class EntryPreparationService(IUnitOfWork db, ParkingBusinessClo
             .And(x => x.ResourcesReserved && x.Id != entry.Id);
         if (await db.AnyWithSpecAsync(new Matching<PendingEntryRequest>(conflicts), ct))
             return Result<GateOperation>.Fail(TicketExitEligibilityService.AsError("EntryResourceReserved"));
+
+        if (await capacity.CheckAsync(gate.ParkingSystemConfigurationId, ct) is { } refusal)
+            return Result<GateOperation>.Fail(refusal);
 
         return await AuthorizeGateOperationHandler.AuthorizePendingEntryAsync(db, entry, gate, controller, clock.UtcNow, ct, attemptKey);
     }

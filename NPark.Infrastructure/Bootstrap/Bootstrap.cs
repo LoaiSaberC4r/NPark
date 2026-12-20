@@ -47,7 +47,7 @@ namespace NPark.Infrastructure.Bootstrap
             services.AddScoped<NPark.Application.Services.IEntryLock, EntryLock>();
             services.AddScoped<NPark.Application.Feature.Finance.IParkingFinanceLock, ParkingFinanceLock>();
             services.AddScoped<ILprReceiptLookup, LprReceiptLookup>();
-            services.AddScoped<IDashboardService, DashboardService>();
+            services.AddScoped<NPark.Application.Services.IAdmissionCapacity, AdmissionCapacity>();
             services.AddTransient<NPark.Application.Feature.Dashboard.IDashboardReader, DashboardReader>();
             services.AddSingleton<NPark.Application.Feature.Dashboard.DashboardChanges>();
             services.AddScoped<DashboardCommits>();

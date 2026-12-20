@@ -125,7 +125,7 @@ internal sealed partial class DashboardReader
             Evidence = "Persisted",
             Category = null
         }));
-        faults = faults.Concat(Payments().Where(x => x.Ambiguous || x.Unattributed || x.SettlementStatus == SettlementState.Unresolved).Select(x => new Fact
+        faults = faults.Concat(Payments().Where(x => x.ConfirmedAtUtc == null || x.Ambiguous || x.Unattributed || x.SettlementStatus == SettlementState.Unresolved).Select(x => new Fact
         {
             Kind = "AttributionReview",
             At = x.ConfirmedAtUtc,
@@ -140,10 +140,9 @@ internal sealed partial class DashboardReader
             Category = x.Category
         }));
         var system = new List<Fact>();
-        var capacity = await CapacityNow(await SessionView("Inside").CountAsync(ct));
+        var capacity = await CapacityNow();
         if (capacity.CapacityStatus != "Available")
             system.Add(new() { Kind = capacity.CapacityStatus, Resource = "ParkingConfiguration" });
-        system.Add(new() { Kind = "AdmissionCapacityUnavailable", Resource = "Overview" });
         if (!broker.Ready) system.Add(new() { Kind = "MqttAckDisconnected", Resource = "Gates" });
         var controllers = await Rows<ParkingGate>().Select(x => new { x.Id, x.ControlIp }).ToListAsync(ct);
         var acks = await Rows<GateOperation>().Where(x => x.CompletionMode == GateOperationCompletionMode.Hardware &&
@@ -163,19 +162,17 @@ internal sealed partial class DashboardReader
         if (page.Count < f.PageSize)
             page.AddRange(await sorted.ThenBy(x => x.Kind).ThenBy(x => x.Category).ThenBy(x => x.Id).ThenBy(x => x.EventSourceId)
                 .Skip(Math.Max(0, f.Offset() - system.Count)).Take(f.PageSize - page.Count).ToListAsync(ct));
-        return Reply(page.Select(x => new
-        {
-            alertId = x.Key,
-            alertType = x.Kind,
-            title = System.Text.RegularExpressions.Regex.Replace(x.Kind, "(?<!^)[A-Z]", " $0"),
-            severity = x.Kind is "Full" or "OverCapacity" or "MqttAckDisconnected" or "AttributionReview" ? "Critical" : "Warning",
-            reasonCode = x.Kind,
-            occurredAtUtc = x.At,
-            detectedAtUtc = now,
-            relatedEntityType = x.Resource,
-            relatedEntityId = x.Id == Guid.Empty ? (Guid?)null : x.Id,
-            classification = x.Kind is "GateFailed" or "GateTimedOut" or "GateUnknown" or "RepeatedFailures" ? "Historical" : "Current",
-            drillDown = x.Kind == "RepeatedFailures" ? Link("Gate", new { fromUtc = start, toUtc = end }, x.Id) : x.LinkToRecord()
-        }), count + system.Count);
+        return Reply(page.Select(x => new DashboardAlert(
+            x.Key,
+            x.Kind,
+            System.Text.RegularExpressions.Regex.Replace(x.Kind, "(?<!^)[A-Z]", " $0"),
+            x.Kind is "Full" or "OverCapacity" or "MqttAckDisconnected" or "AttributionReview" ? "Critical" : "Warning",
+            x.Kind,
+            x.At,
+            now,
+            x.Resource,
+            x.Id == Guid.Empty ? (Guid?)null : x.Id,
+            x.Kind is "GateFailed" or "GateTimedOut" or "GateUnknown" or "RepeatedFailures" ? "Historical" : "Current",
+            x.Kind == "RepeatedFailures" ? Link("Gate", new NavigationFilters(FromUtc: start, ToUtc: end), x.Id) : x.LinkToRecord())), count + system.Count);
     }
 }

@@ -9,53 +9,38 @@ namespace NPark.Infrastructure.Services.DashboardV2;
 internal sealed partial class DashboardReader
 {
 
-    private sealed class Money
-    {
-        public Guid SourceRecordId { get; init; }
-        public Guid ReferenceId { get; init; }
-        public PaymentCategory Category { get; init; }
-        public PaymentSource? Source { get; init; }
-        public Guid? CashierId { get; init; }
-        public Guid? PaymentGateId { get; init; }
-        public Guid? SupervisorId { get; init; }
-        public Guid? SettlementId { get; init; }
-        public SettlementState SettlementStatus { get; init; }
-        public DateTime? ConfirmedAtUtc { get; init; }
-        public DateTime? SettledAtUtc { get; init; }
-        public decimal Amount { get; init; }
-        public bool Ambiguous { get; init; }
-        public bool Unattributed { get; init; }
-        public bool Office { get; init; }
-        public CustomerKind CustomerType { get; init; }
-        public MembershipAction? Action { get; init; }
-        public Guid? PricingSchemeId { get; init; }
-        public Guid? EntryRequestId { get; init; }
-        public DrillDown Related => Category == PaymentCategory.Membership ? Detail("Membership", ReferenceId)
-            : Source == PaymentSource.PendingEntry && EntryRequestId is Guid id ? Detail("EntryRequest", id)
-            : Detail("Ticket", ReferenceId);
-        public DrillDown Payment => Link("Payments", new { paymentCategory = Category, SourceRecordId });
-        public DrillDown? Settlement => SettlementId == null ? null : Link("Settlements", new { SettlementId });
-        public DrillDown? Cashier => CashierId is Guid id ? Detail("Employee", id) : null;
-        public DrillDown? Supervisor => SupervisorId is Guid id ? Detail("Employee", id) : null;
-        public DrillDown? Gate => PaymentGateId is Guid id ? Detail("Gate", id) : null;
-    }
-
     private async Task<DashboardResponse?> Employee(Guid id)
     {
         var user = await Rows<User>().Where(x => x.Id == id)
             .Select(x => new { x.Id, x.Name, x.RoleId, role = x.Role.NameEn }).SingleOrDefaultAsync(ct);
         if (user == null) return null;
-        nav["payments"] = Link("Payments", new { cashierId = id });
-        nav["outstanding"] = Link("Payments", new { cashierId = id, settlementStatus = "Unsettled" });
-        nav["balances"] = Link("EmployeeBalances", new { employeeUserId = id });
-        nav["supervised"] = Link("Settlements", new { supervisorId = id });
-        return Reply(user);
+        nav["payments"] = Link("Payments", new MoneyFilters(CashierId: id));
+        nav["outstanding"] = Link("Payments", new MoneyFilters(CashierId: id, SettlementStatus: SettlementState.Unsettled));
+        nav["balances"] = Link("EmployeeBalances", new MoneyFilters(CashierId: id));
+        nav["supervised"] = Link("Settlements", new MoneyFilters(SupervisorId: id));
+        var payments = Payments().Where(x => x.CashierId == id);
+        quality = await Quality(payments);
+        var groups = await payments.GroupBy(x => x.SettlementStatus)
+            .Select(g => new { g.Key, N = g.Count(), Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
+        var open = groups.SingleOrDefault(x => x.Key == SettlementState.Unsettled);
+        var receipts = await SettlementLines().Where(x => x.SupervisorId == id).SumAsync(x => x.Amount, ct);
+        nav["confirmedRevenue"] = nav["transactionCount"] = nav["payments"];
+        nav["outstandingCount"] = nav["outstandingAmount"] = nav["outstanding"];
+        nav["supervisorReceipts"] = nav["supervised"];
+        nav["settledAmount"] = nav["settled"] = Link("Payments", new MoneyFilters(CashierId: id, SettlementStatus: SettlementState.Settled));
+        nav["unresolvedAmount"] = nav["unresolved"] = Link("Payments", new MoneyFilters(CashierId: id, SettlementStatus: SettlementState.Unresolved));
+        scope = "AllDates";
+        return Reply(new FinancialProfile(user.Id, user.Name, user.RoleId, user.role, groups.Sum(x => x.N),
+            groups.Sum(x => x.Amount), open?.N ?? 0, open?.Amount ?? 0,
+            groups.Where(x => x.Key == SettlementState.Settled).Sum(x => x.Amount),
+            groups.Where(x => x.Key == SettlementState.Unresolved).Sum(x => x.Amount), receipts));
     }
 
     // Do not derive receipts from current ticket prices or classify a supervisor as the cashier.
     private IQueryable<Money> Payments()
     {
-        var canonical = sources.Query();
+        var canonical = sources.Query(parking: financeActor?.Parking ?? true, membership: financeActor?.Membership ?? true,
+            paymentGate: financeActor?.GateId ?? f.PaymentGateId);
         return from p in canonical
                join b in Rows<TicketCollectionTransaction>() on p.SettlementId equals b.Id into batches
                from batch in batches.DefaultIfEmpty()
@@ -115,6 +100,16 @@ internal sealed partial class DashboardReader
     private IQueryable<Money> MoneyRows(bool settlements, DateTime? a, DateTime? b)
     {
         var q = settlements ? SettlementLines() : Payments();
+        if (financeActor is { Global: false } actor)
+        {
+            // Apply scope before identifier filters, aggregation, receipt grouping and paging.
+            q = q.Where(x => x.PaymentGateId == actor.GateId &&
+                (x.Category == PaymentCategory.Membership ? actor.Membership : actor.Parking));
+            if (settlements) q = q.Where(x => x.Category == PaymentCategory.Membership || x.SupervisorId == actor.Id);
+        }
+        if (f.MissingCashier != null) q = q.Where(x => (x.CashierId == null) == f.MissingCashier);
+        if (f.MissingPaymentGate != null) q = q.Where(x => (x.PaymentGateId == null) == f.MissingPaymentGate);
+        if (f.MissingSupervisor != null) q = q.Where(x => (x.SupervisorId == null) == f.MissingSupervisor);
         if (a.HasValue) q = settlements ? q.Where(x => x.SettledAtUtc >= a && x.SettledAtUtc < b)
             : q.Where(x => x.ConfirmedAtUtc >= a && x.ConfirmedAtUtc < b);
         if (f.PaymentCategory != null) q = q.Where(x => x.Category == f.PaymentCategory);
@@ -144,6 +139,7 @@ internal sealed partial class DashboardReader
         Check(f.View is null or "Receipts" or "Lines", "Unknown settlement view.");
         var q = MoneyRows(settlements, Dated ? start : null, Dated ? end : null);
         var totals = await q.GroupBy(x => 1).Select(g => new { N = g.Count(), Total = g.Sum(x => x.Amount) }).SingleOrDefaultAsync(ct);
+        quality = await Quality(q, !settlements && Dated ? MoneyRows(false, null, null) : null);
         if (settlements && f.View == "Receipts")
         {
             var receipts = q.GroupBy(x => x.SettlementId).Select(g => new
@@ -158,11 +154,16 @@ internal sealed partial class DashboardReader
                 ? Asc ? receipts.OrderBy(x => x.Amount) : receipts.OrderByDescending(x => x.Amount)
                 : Asc ? receipts.OrderBy(x => x.SettledAtUtc) : receipts.OrderByDescending(x => x.SettledAtUtc);
             var batch = await order.ThenBy(x => x.SettlementId).Skip(f.Offset()).Take(f.PageSize).ToArrayAsync(ct);
-            return Reply(batch.Select(x => new
+            var match = Dimensions() with
             {
-                x.SettlementId, x.SettledAtUtc, x.SupervisorId, x.LineCount, x.Amount,
-                drillDown = Link("Settlements", new { x.SettlementId })
-            }), await receipts.CountAsync(ct), totals?.Total ?? 0);
+                FromUtc = Dated ? start : null, ToUtc = Dated ? end : null, TicketId = f.TicketId, MembershipId = f.MembershipId,
+                SourceRecordId = f.SourceRecordId, Unattributed = f.Unattributed, PricingSchemeId = f.PricingSchemeId, Action = f.Action
+            };
+            return Reply(batch.Select(x => new ReceiptRow(x.SettlementId, x.SettledAtUtc, x.SupervisorId, x.LineCount, x.Amount,
+                Link("Settlements", match with { SettlementId = x.SettlementId }),
+                financeActor?.Global == true && x.SupervisorId is Guid supervisor ? Detail("Employee", supervisor) : null,
+                Link("Payments", new MoneyFilters(SettlementId: x.SettlementId)),
+                Link("Settlements", new MoneyFilters(SettlementId: x.SettlementId)))).ToArray(), await receipts.CountAsync(ct), totals?.Total ?? 0);
         }
         var sorted = f.SortBy?.ToLowerInvariant() == "amount"
             ? Asc ? q.OrderBy(x => x.Amount) : q.OrderByDescending(x => x.Amount)
@@ -170,112 +171,143 @@ internal sealed partial class DashboardReader
                 : q.OrderByDescending(x => settlements ? x.SettledAtUtc : x.ConfirmedAtUtc);
         var lines = await sorted.ThenBy(x => x.Category).ThenBy(x => x.SourceRecordId)
             .Skip(f.Offset()).Take(f.PageSize).ToListAsync(ct);
-        if (lines.Any(x => x.Ambiguous || x.ConfirmedAtUtc == null)) warnings.Add("ReviewLegacyOrAmbiguousPayments");
+        if (financeActor is { Global: false } actor)
+            foreach (var line in lines)
+            {
+                line.ShowDetails = false;
+                line.ShowReceipt = line.Category == PaymentCategory.Membership || line.SupervisorId == actor.Id;
+            }
         return Reply(lines, totals?.N ?? 0, totals?.Total ?? 0);
     }
 
+    private MoneyFilters Dimensions() => new(PaymentCategory: f.PaymentCategory, PaymentGateId: f.PaymentGateId,
+        CashierId: f.CashierId, SupervisorId: f.SupervisorId, CustomerType: f.CustomerType, Office: f.Office,
+        ParkingOnly: f.ParkingOnly, MissingCashier: f.MissingCashier, MissingPaymentGate: f.MissingPaymentGate,
+        MissingSupervisor: f.MissingSupervisor);
+
     private DrillDown MoneyLink(bool settlements, DateTime fromUtc, DateTime toUtc, PaymentCategory? category = null,
-        Guid? cashier = null, Guid? supervisor = null, CustomerKind? customer = null, SettlementState? settlementStatus = null,
-        bool? ambiguous = null, bool? unattributed = null, bool? office = null, MembershipAction? action = null,
+        CustomerKind? customer = null, SettlementState? settlementStatus = null, bool? ambiguous = null,
+        bool? unattributed = null, bool? office = null, MembershipAction? action = null,
         bool? parkingOnly = null, string? view = null) =>
-        Link(settlements ? "Settlements" : "Payments", new
+        Link(settlements ? "Settlements" : "Payments", Dimensions() with
         {
-            fromUtc,
-            toUtc,
-            view,
-            paymentCategory = category ?? f.PaymentCategory,
-            f.PaymentGateId,
-            cashierId = cashier ?? f.CashierId,
-            supervisorId = supervisor ?? f.SupervisorId,
-            customerType = customer ?? f.CustomerType,
-            settlementStatus,
-            ambiguous,
-            unattributed,
-            office,
-            action,
-            parkingOnly
+            FromUtc = fromUtc, ToUtc = toUtc, View = view, PaymentCategory = category ?? f.PaymentCategory,
+            CustomerType = customer ?? f.CustomerType, SettlementStatus = settlementStatus, Ambiguous = ambiguous,
+            Unattributed = unattributed, Office = office, Action = action, ParkingOnly = parkingOnly
         });
+
+    private async Task<FinancialQuality> Quality(IQueryable<Money> selected, IQueryable<Money>? allDates = null)
+    {
+        var missing = await (allDates ?? selected).Where(x => x.ConfirmedAtUtc == null).GroupBy(x => 1)
+            .Select(g => new { Count = g.Count(), Amount = g.Sum(x => x.Amount) }).SingleOrDefaultAsync(ct);
+        var ambiguous = await selected.Where(x => x.Ambiguous).GroupBy(x => 1)
+            .Select(g => new { Count = g.Count(), Amount = g.Sum(x => x.Amount) }).SingleOrDefaultAsync(ct);
+        if (missing != null) warnings.Add(allDates == null ? "UndatedPaymentsIncluded" : "UndatedPaymentsExcluded");
+        if (ambiguous != null) warnings.Add("AmbiguousPayments");
+        return new(missing?.Count ?? 0, missing?.Amount ?? 0, ambiguous?.Count ?? 0, ambiguous?.Amount ?? 0);
+    }
+
+    private async Task<DashboardResponse> Balances()
+    {
+        Sort("amount");
+        var open = MoneyRows(false, null, null).Where(x => x.SettlementStatus == SettlementState.Unsettled);
+        quality = await Quality(open);
+        var groups = open.GroupBy(x => new { x.CashierId, x.PaymentGateId }).Select(g => new
+        {
+            g.Key.CashierId, g.Key.PaymentGateId, Amount = g.Sum(x => x.Amount),
+            Bases = g.Count(x => x.Category == PaymentCategory.Base),
+            BaseAmount = g.Sum(x => x.Category == PaymentCategory.Base ? x.Amount : 0),
+            Fines = g.Count(x => x.Category == PaymentCategory.Sanction),
+            SanctionAmount = g.Sum(x => x.Category == PaymentCategory.Sanction ? x.Amount : 0),
+            Fees = g.Count(x => x.Category == PaymentCategory.Membership),
+            MembershipAmount = g.Sum(x => x.Category == PaymentCategory.Membership ? x.Amount : 0)
+        });
+        var rows = await (Asc ? groups.OrderBy(x => x.Amount) : groups.OrderByDescending(x => x.Amount))
+            .ThenBy(x => x.CashierId).ThenBy(x => x.PaymentGateId).Skip(f.Offset()).Take(f.PageSize).ToListAsync(ct);
+        var filter = Dimensions() with { SettlementStatus = SettlementState.Unsettled };
+        nav["payments"] = Link("Payments", filter);
+        return Reply(rows.Select(x => new BalanceRow(x.CashierId, x.PaymentGateId, x.Bases, x.BaseAmount,
+            x.Fines, x.SanctionAmount, x.Fees, x.MembershipAmount, Link("Payments", filter with
+            {
+                CashierId = x.CashierId, PaymentGateId = x.PaymentGateId,
+                MissingCashier = x.CashierId == null ? true : null, MissingPaymentGate = x.PaymentGateId == null ? true : null
+            }))).ToArray(), await groups.CountAsync(ct), await open.SumAsync(x => x.Amount, ct));
+    }
+
+    private sealed record Aggregate(PaymentCategory Category, CustomerKind Customer, Guid? Cashier, Guid? Gate,
+        Guid? Supervisor, SettlementState State, bool Office, MembershipAction? Action, bool Unattributed, int Count, decimal Amount);
+
+    private async Task<List<Aggregate>> AggregateAsync(IQueryable<Money> lines) =>
+        await lines.GroupBy(x => new { x.Category, x.CustomerType, x.CashierId, x.PaymentGateId, x.SupervisorId,
+            x.SettlementStatus, x.Office, x.Action, x.Unattributed })
+            .Select(g => new Aggregate(g.Key.Category, g.Key.CustomerType, g.Key.CashierId, g.Key.PaymentGateId,
+                g.Key.SupervisorId, g.Key.SettlementStatus, g.Key.Office, g.Key.Action, g.Key.Unattributed,
+                g.Count(), g.Sum(x => x.Amount))).ToListAsync(ct);
+
+    private FinanceBreakdown Breakdown(List<Aggregate> rows, bool receipts)
+    {
+        var filter = Dimensions() with { FromUtc = start, ToUtc = end };
+        FinanceGroup<T>[] Group<T>(Func<Aggregate, T> key, Func<T, MoneyFilters> select) =>
+            rows.GroupBy(key).OrderBy(g => g.Key).Select(g => new FinanceGroup<T>(g.Key, g.Sum(x => x.Count),
+                g.Sum(x => x.Amount), Link(receipts ? "Settlements" : "Payments", select(g.Key)))).ToArray();
+        return new(
+            Group(x => x.Category, key => filter with { PaymentCategory = key }),
+            Group(x => x.Customer, key => filter with { CustomerType = key }),
+            Group(x => x.Cashier, key => filter with { CashierId = key, MissingCashier = key == null ? true : null }),
+            Group(x => x.Gate, key => filter with { PaymentGateId = key, MissingPaymentGate = key == null ? true : null }),
+            Group(x => x.Office, key => filter with { Office = key }),
+            Group(x => x.Supervisor, key => filter with { SupervisorId = key, MissingSupervisor = key == null ? true : null }),
+            Group(x => x.State, key => filter with { SettlementStatus = key }));
+    }
 
     private async Task<DashboardResponse> Finance()
     {
+        scope = "Mixed";
         var q = MoneyRows(false, start, end);
         var s = MoneyRows(true, start, end);
-        var groups = await q.GroupBy(x => new { x.Category, x.SettlementStatus, x.CustomerType, x.Office, x.Action, x.Unattributed })
-            .Select(g => new { g.Key, N = g.Count(), Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
-        var ambiguous = await q.CountAsync(x => x.Ambiguous, ct);
-        var undated = await MoneyRows(false, null, null).CountAsync(x => x.ConfirmedAtUtc == null, ct);
-        if (undated > 0) warnings.Add("UndatedPaymentsExcluded");
-        if (ambiguous > 0) warnings.Add("AmbiguousPayments");
-        var payments = groups.Sum(x => x.Amount);
-        decimal Category(PaymentCategory c) => groups.Where(x => x.Key.Category == c).Sum(x => x.Amount);
-        var cohort = Enum.GetValues<SettlementState>().Select(state => new
-        {
-            state,
-            amount = groups.Where(x => x.Key.SettlementStatus == state).Sum(x => x.Amount),
-            transactionCount = groups.Where(x => x.Key.SettlementStatus == state).Sum(x => x.N),
-            drillDown = MoneyLink(false, start, end, settlementStatus: state)
-        }).ToArray();
-        if (cohort.Any(x => x.state == SettlementState.Unresolved && x.transactionCount > 0)) warnings.Add("UnresolvedSettlement");
-        var activity = await s.GroupBy(x => new { x.SupervisorId, x.CashierId, x.Category })
-            .Select(g => new { g.Key, N = g.Count(), Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
+        var groups = await AggregateAsync(q);
+        var activity = await AggregateAsync(s);
+        var allDates = MoneyRows(false, null, null);
+        quality = await Quality(q, allDates);
+        var open = await allDates.Where(x => x.SettlementStatus == SettlementState.Unsettled).GroupBy(x => 1)
+            .Select(g => new { Count = g.Count(), Amount = g.Sum(x => x.Amount) }).SingleOrDefaultAsync(ct);
+        decimal Sum(Func<Aggregate, bool> predicate) => groups.Where(predicate).Sum(x => x.Amount);
+        var cohort = Enum.GetValues<SettlementState>().Select(state => new PaymentCohort(state,
+            Sum(x => x.State == state), groups.Where(x => x.State == state).Sum(x => x.Count),
+            MoneyLink(false, start, end, settlementStatus: state))).ToArray();
+        if (groups.Any(x => x.State == SettlementState.Unresolved)) warnings.Add("UnresolvedSettlement");
         var count = await s.Select(x => x.SettlementId).Distinct().CountAsync(ct);
         nav["totalConfirmedRevenue"] = nav["transactionCount"] = MoneyLink(false, start, end);
-        nav["settlementActivity"] = MoneyLink(true, start, end);
-        nav["settlementCount"] = MoneyLink(true, start, end, view: "Receipts");
-        nav["excludedUndatedAllDates"] = Link("Payments", new
-        {
-            f.PaymentGateId, f.PaymentCategory, f.CashierId, f.SupervisorId, f.CustomerType, undated = true
-        });
-        nav["currentCashierBalances"] = Link("EmployeeBalances", new { });
-        foreach (var c in Enum.GetValues<PaymentCategory>().Where(c => f.PaymentCategory == null || f.PaymentCategory == c))
+        nav["settlementActivity.amount"] = nav["settlementActivity.lineCount"] = nav["settlementActivity"] = MoneyLink(true, start, end);
+        nav["settlementActivity.settlementCount"] = nav["settlementCount"] = MoneyLink(true, start, end, view: "Receipts");
+        nav["excludedUndatedAllDates"] = nav["excludedUndatedAmount"] = Link("Payments", Dimensions() with { Undated = true });
+        nav["outstandingCount"] = nav["outstandingAmount"] = Link("Payments", Dimensions() with { SettlementStatus = SettlementState.Unsettled });
+        nav["currentCashierBalances"] = Link("EmployeeBalances", Dimensions());
+        foreach (var c in Enum.GetValues<PaymentCategory>().Where(Supports))
             nav[c.ToString().ToLowerInvariant() + "Revenue"] = MoneyLink(false, start, end, c);
         nav["ambiguousCount"] = MoneyLink(false, start, end, ambiguous: true);
         nav["unattributedRevenue"] = MoneyLink(false, start, end, unattributed: true);
-        if (f.PaymentGateId == null) nav["officePayments"] = MoneyLink(false, start, end, office: true);
-        nav["newMembershipPayments"] = MoneyLink(false, start, end, action: MembershipAction.Creation);
-        nav["renewalPayments"] = MoneyLink(false, start, end, action: MembershipAction.Renewal);
-        if (f.CustomerType is null or CustomerKind.Visitor) nav["visitorRevenue"] = MoneyLink(false, start, end, customer: CustomerKind.Visitor);
-        if (f.CustomerType is null or CustomerKind.Subscriber) nav["subscriberParkingRevenue"] = MoneyLink(false, start, end, customer: CustomerKind.Subscriber, parkingOnly: true);
-        return Reply(new
+        if (Supports(PaymentCategory.Membership))
         {
-            baseRevenue = Category(PaymentCategory.Base),
-            sanctionRevenue = Category(PaymentCategory.Sanction),
-            membershipRevenue = Category(PaymentCategory.Membership),
-            totalConfirmedRevenue = payments,
-            transactionCount = groups.Sum(x => x.N),
-            ambiguousCount = ambiguous,
-            excludedUndatedAllDates = undated,
-            visitorRevenue = groups.Where(x => x.Key.CustomerType == CustomerKind.Visitor).Sum(x => x.Amount),
-            subscriberParkingRevenue = groups.Where(x => x.Key.CustomerType == CustomerKind.Subscriber &&
-                x.Key.Category != PaymentCategory.Membership).Sum(x => x.Amount),
-            officePayments = groups.Where(x => x.Key.Office).Sum(x => x.Amount),
-            newMembershipPayments = groups.Where(x => x.Key.Action == MembershipAction.Creation).Sum(x => x.Amount),
-            renewalPayments = groups.Where(x => x.Key.Action == MembershipAction.Renewal).Sum(x => x.Amount),
-            unattributedRevenue = groups.Where(x => x.Key.Unattributed).Sum(x => x.Amount),
-            paymentCohort = cohort,
-            settlementActivity = new
-            {
-                amount = activity.Sum(x => x.Amount),
-                settlementCount = count,
-                bySupervisor = activity.GroupBy(x => x.Key.SupervisorId).Select(g => new
-                {
-                    supervisorId = g.Key,
-                    amount = g.Sum(x => x.Amount),
-                    drillDown = MoneyLink(true, start, end, supervisor: g.Key)
-                }),
-                byCashier = activity.GroupBy(x => x.Key.CashierId).Select(g => new
-                {
-                    cashierId = g.Key,
-                    amount = g.Sum(x => x.Amount),
-                    drillDown = MoneyLink(true, start, end, cashier: g.Key, unattributed: g.Key == null ? true : null)
-                }),
-                byCategory = activity.GroupBy(x => x.Key.Category).Select(g => new
-                {
-                    category = g.Key,
-                    amount = g.Sum(x => x.Amount),
-                    drillDown = MoneyLink(true, start, end, g.Key)
-                })
-            }
-        });
+            if (f.PaymentGateId == null && f.MissingPaymentGate != false) nav["officePayments"] = MoneyLink(false, start, end, office: true);
+            nav["newMembershipPayments"] = MoneyLink(false, start, end, action: MembershipAction.Creation);
+            nav["renewalPayments"] = MoneyLink(false, start, end, action: MembershipAction.Renewal);
+        }
+        if (f.CustomerType is null or CustomerKind.Visitor && f.PaymentCategory != PaymentCategory.Membership)
+            nav["visitorRevenue"] = MoneyLink(false, start, end, customer: CustomerKind.Visitor);
+        if (f.CustomerType is null or CustomerKind.Subscriber && f.PaymentCategory != PaymentCategory.Membership)
+            nav["subscriberParkingRevenue"] = MoneyLink(false, start, end, customer: CustomerKind.Subscriber, parkingOnly: true);
+
+        return Reply(new FinanceSummary(Sum(x => x.Category == PaymentCategory.Base), Sum(x => x.Category == PaymentCategory.Sanction),
+            Sum(x => x.Category == PaymentCategory.Membership), groups.Sum(x => x.Amount), groups.Sum(x => x.Count),
+            quality.AmbiguousCount, quality.UndatedCount, quality.UndatedAmount, Sum(x => x.Customer == CustomerKind.Visitor),
+            Sum(x => x.Customer == CustomerKind.Subscriber && x.Category != PaymentCategory.Membership),
+            Sum(x => x.Office), Sum(x => x.Action == MembershipAction.Creation), Sum(x => x.Action == MembershipAction.Renewal),
+            Sum(x => x.Unattributed), cohort, Breakdown(groups, false),
+            new(activity.Sum(x => x.Amount), count, activity.Sum(x => x.Count), Breakdown(activity, true)),
+            open?.Count ?? 0, open?.Amount ?? 0));
     }
+
+    private bool Supports(PaymentCategory category) => (f.PaymentCategory == null || f.PaymentCategory == category) &&
+        (category != PaymentCategory.Membership || f.CustomerType != CustomerKind.Visitor);
 }

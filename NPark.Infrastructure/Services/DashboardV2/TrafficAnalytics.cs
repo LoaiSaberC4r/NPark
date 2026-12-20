@@ -57,7 +57,7 @@ internal sealed partial class DashboardReader
         if (observedUntil <= start)
         {
             warnings.Add("FutureInterval");
-            return Reply(new { cells = Array.Empty<object>() }, status: "Unavailable");
+            return Reply(new HeatmapData([], [], []), status: "Unavailable");
         }
         var hours = Hours(start, observedUntil);
         var entries = await TrafficRows("ConfirmedEntries", start, observedUntil)
@@ -83,18 +83,16 @@ internal sealed partial class DashboardReader
                 var b = bucket[^1].End;
                 var entered = bucket.Sum(h => series[h.Index].In);
                 var exited = bucket.Sum(h => series[h.Index].Out);
-                return new
-                {
-                    fromUtc = a,
-                    toUtc = b,
-                    confirmedEntries = entered,
-                    completedExits = exited,
-                    totalMovements = entered + exited,
-                    entryDrillDown = Movements("ConfirmedEntries", a, b),
-                    exitDrillDown = Movements("CompletedExits", a, b)
-                };
+                return new TrafficPoint(
+                    a,
+                    b,
+                    entered,
+                    exited,
+                    entered + exited,
+                    Movements("ConfirmedEntries", a, b),
+                    Movements("CompletedExits", a, b));
             }).ToArray();
-            return Reply(new { granularity = Granularity(), points });
+            return Reply(new TrafficSeries(Granularity(), points));
         }
         HeatCell Cell(DayOfWeek? day, int? hour)
         {
@@ -117,26 +115,20 @@ internal sealed partial class DashboardReader
             fromUtc = g.First().Hour.Start,
             toUtc = g.Last().Hour.End
         }).MaxBy(x => x.total);
-        return Reply(new
-        {
+        return Reply(new HeatmapData(
             hourly,
-            weekdays = weekdays.Select(d => Cell(d, null)),
-            cells = weekdays.SelectMany(d => Enumerable.Range(0, 24).Select(h => Cell(d, h))),
-            peakEntryHour = hourly.Where(x => x.Entries > 0).MaxBy(x => x.Entries),
-            peakExitHour = hourly.Where(x => x.Exits > 0).MaxBy(x => x.Exits),
-            peakTotalHour = hourly.Where(x => x.Total > 0).MaxBy(x => x.Total),
-            peakTrafficDay = byDay?.total > 0 ? new
-            {
+            weekdays.Select(d => Cell(d, null)),
+            weekdays.SelectMany(d => Enumerable.Range(0, 24).Select(h => Cell(d, h))),
+            hourly.Where(x => x.Entries > 0).MaxBy(x => x.Entries),
+            hourly.Where(x => x.Exits > 0).MaxBy(x => x.Exits),
+            hourly.Where(x => x.Total > 0).MaxBy(x => x.Total),
+            byDay?.total > 0 ? new PeakDay(
                 byDay.date,
                 byDay.total,
-                entries = f.MovementType == Movement.Exit ? null : Movements("ConfirmedEntries", byDay.fromUtc, byDay.toUtc),
-                exits = f.MovementType == Movement.Entry ? null : Movements("CompletedExits", byDay.fromUtc, byDay.toUtc)
-            } : null
-        });
+                f.MovementType == Movement.Exit ? null : Movements("ConfirmedEntries", byDay.fromUtc, byDay.toUtc),
+                f.MovementType == Movement.Entry ? null : Movements("CompletedExits", byDay.fromUtc, byDay.toUtc)) : null));
     }
 
-    private sealed record HeatCell(DayOfWeek? Weekday, int? HourOfDay, int ObservationCount, int Entries, int Exits,
-        int Total, double? Average, int? MaximumSpecificHour, DrillDown? EntryDrillDown, DrillDown? ExitDrillDown);
 
     private sealed class Flow
     {
@@ -151,7 +143,7 @@ internal sealed partial class DashboardReader
     // Sum(delta * elapsed) lets each bucket integrate the exact step function.
     private const string FlowSql = """
         WITH sessions AS (
-        """ + SessionSql + """
+        """ + ParkingSessions.SessionSql + """
         ), changes AS (
           SELECT eventTime, SUM(delta) delta
           FROM sessions s CROSS APPLY (VALUES(s.EntryConfirmedAtUtc,1),(s.ExitConfirmedAtUtc,-1)) v(eventTime,delta)
@@ -180,13 +172,15 @@ internal sealed partial class DashboardReader
         if (stop <= start)
         {
             warnings.Add("FutureInterval");
-            return Reply(new { points = Array.Empty<object>() }, status: "Unavailable");
+            return Reply(new OccupancyHistory(Granularity(), null, null, null, [], null), status: "Unavailable");
         }
         if (stop < end) warnings.Add("ObservedThroughGeneratedAtOnly");
         var valid = Sessions().Where(x => x.EntryConfirmedAtUtc != null && x.EntryConfirmedAtUtc < stop &&
             (x.ExitConfirmedAtUtc == null || x.ExitConfirmedAtUtc >= start));
         legacy = await valid.CountAsync(x => x.LegacyEntry || x.LegacyExit, ct);
         if (await valid.AnyAsync(x => x.ExitConfirmedAtUtc < x.EntryConfirmedAtUtc, ct)) warnings.Add("InvalidSessionsExcluded");
+        if (await Sessions().AnyAsync(x => x.EntryConfirmedAtUtc == null && x.ExitConfirmedAtUtc >= start &&
+            x.ExitConfirmedAtUtc < stop, ct)) warnings.Add("MissingEntryEvidenceExcluded");
         var opening = await valid.CountAsync(x => x.EntryConfirmedAtUtc < start);
         var flows = await db.Database.SqlQueryRaw<Flow>(FlowSql,
             new Microsoft.Data.SqlClient.SqlParameter("@reference", System.Data.SqlDbType.DateTime2) { Value = now },
@@ -198,8 +192,8 @@ internal sealed partial class DashboardReader
         var peak = n;
         var peakTime = start.AddTicks(-1);
         double integral = 0;
-        var points = new List<object>();
-        static DrillDown At(DateTime asOfUtc) => Link("Tickets", new { view = "Inside", asOfUtc });
+        var points = new List<OccupancyPoint>();
+        static DrillDown At(DateTime asOfUtc) => Link("Tickets", new TicketFilters(View: "Inside", AsOfUtc: asOfUtc));
         foreach (var bucket in Buckets(Hours(start, stop)))
         {
             var a = bucket[0].Start;
@@ -222,34 +216,30 @@ internal sealed partial class DashboardReader
             }
             integral += area;
             if (high > peak) { peak = high; peakTime = highAt; }
-            points.Add(new
-            {
-                fromUtc = a,
-                toUtc = b,
-                opening = first,
-                closing = n,
-                peak = high,
-                average = area / (b - a).TotalMilliseconds,
-                openingDrillDown = At(a.AddTicks(-1)),
-                closingDrillDown = At(b.AddTicks(-1)),
-                peakDrillDown = At(highAt)
-            });
+            points.Add(new OccupancyPoint(
+                a,
+                b,
+                first,
+                n,
+                high,
+                area / (b - a).TotalMilliseconds,
+                At(a.AddTicks(-1)),
+                At(b.AddTicks(-1)),
+                At(highAt)));
         }
         nav["opening"] = At(start.AddTicks(-1));
         nav["closing"] = At(stop.AddTicks(-1));
         nav["peak"] = At(peakTime);
-        return Reply(new
-        {
-            granularity = Granularity(),
+        return Reply(new OccupancyHistory(
+            Granularity(),
             opening,
-            closing = n,
+            n,
             peak,
             points,
-            average = integral / (stop - start).TotalMilliseconds,
-            historicalCapacity = (int?)null,
-            peakPercentage = (decimal?)null,
-            minutesFull = (double?)null,
-            minutesAboveWarning = (double?)null
-        });
+            integral / (stop - start).TotalMilliseconds,
+            (int?)null,
+            (decimal?)null,
+            (double?)null,
+            (double?)null));
     }
 }
