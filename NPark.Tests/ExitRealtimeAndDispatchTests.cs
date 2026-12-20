@@ -217,7 +217,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var fixture = await Fixture.StartAsync(time, publisher: publisher, sqlProbe: probe);
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
         await fixture.Logs.WaitForAsync(s => s.Contains("Gate ACK subscription confirmed"));
         await using var db = fixture.OpenDb();
 

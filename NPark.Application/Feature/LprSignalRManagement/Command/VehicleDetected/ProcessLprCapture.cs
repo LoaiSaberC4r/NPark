@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using BuildingBlock.Application.Abstraction;
@@ -5,6 +6,7 @@ using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NPark.Application.Abstraction;
 using NPark.Application.Feature.Finance;
 using NPark.Application.Options;
 using NPark.Application.Services;
@@ -15,9 +17,20 @@ using NPark.Domain.Shared;
 
 namespace NPark.Application.Feature.LprSignalRManagement.Command.VehicleDetected;
 
-internal sealed record ProcessLprCapture(string Device, Guid GateId, int Parking, LprVehicleDetectedCommand Input,
+internal sealed record ProcessLprCapture(Guid GateId, int Parking, GateType Direction, LprVehicleDetectedCommand Input,
     Guid? Candidate = null) : ITransactionalCommand<CaptureOutcome>
 {
+    internal static readonly Error MappingDenied = Error.Security("Lpr.Forbidden", "Device mapping denied.");
+
+    internal static async Task<ParkingGate?> ResolveGateAsync(DbContext db, string ip, CancellationToken ct)
+    {
+        if (!IPAddress.TryParse(ip, out _)) return null;
+        var gates = await db.Set<ParkingGate>().AsNoTracking().Where(g => g.LprIp == ip).Take(2).ToListAsync(ct);
+        return gates is [var gate] && gate.LprIp == ip && gate.Id != Guid.Empty &&
+            gate.ParkingSystemConfigurationId > 0 && gate.GateType is GateType.Entrance or GateType.Exit
+            ? gate : null;
+    }
+
     internal IQueryable<Guid> MatchingTickets(DbContext db) => db.Set<Ticket>().AsNoTracking()
         .Where(VehicleNumberComparison.Exact<Ticket>(t => t.VehicleNumber, Input.VehicleNumber))
         .Where(t => t.EndDate == null && t.ParkingGate.ParkingSystemConfigurationId == Parking)
@@ -28,7 +41,7 @@ internal sealed record CaptureOutcome(LprCaptureReceipt Receipt, LprCapture? Cap
 
 internal sealed class ProcessLprCaptureHandler(IDbContextProvider provider, IUnitOfWork unit,
     IOptions<LprExitOptions> options, IOptions<LprCaptureOptions> captures, ParkingBusinessClock clock,
-    IParkingFinanceLock finance, IEntryLock locks, AuthorizeGateOperationHandler authorization)
+    IParkingFinanceLock finance, IEntryLock locks, ILprReceiptLookup receipts, AuthorizeGateOperationHandler authorization)
     : ICommandHandler<ProcessLprCapture, CaptureOutcome>
 {
     private DbContext Db => provider.Context;
@@ -40,24 +53,23 @@ internal sealed class ProcessLprCaptureHandler(IDbContextProvider provider, IUni
         var key = VehicleNumberNormalizer.NormalizeForComparison(input.VehicleNumber);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(key)));
         var ip = input.LprIp.Trim();
-        var gates = await Db.Set<ParkingGate>().AsNoTracking().Where(g => g.LprIp == ip).Take(2).ToListAsync(ct);
-        if (gates is not [var gate] || gate.Id != command.GateId || gate.LprIp != ip ||
-            gate.ParkingSystemConfigurationId != command.Parking || gate.GateType is not (GateType.Entrance or GateType.Exit))
-            return Result<CaptureOutcome>.Fail(Error.Security("Lpr.Forbidden", "Device mapping denied."));
+        var gate = await ProcessLprCapture.ResolveGateAsync(Db, ip, ct);
+        if (gate is null || gate.Id != command.GateId || gate.ParkingSystemConfigurationId != command.Parking ||
+            gate.GateType != command.Direction)
+            return Result<CaptureOutcome>.Fail(ProcessLprCapture.MappingDenied);
 
         var entrance = gate.GateType == GateType.Entrance;
-        // Take the episode lock before any serializable receipt lookup. An external-ID
-        // range lock held while waiting for the vehicle could otherwise block the winner's insert.
+        var receiptIdentity = $"gate:{gate.Id:N}";
+        // Keep the vehicle, external request and ticket locks in that order.
         if (!entrance && !await locks.VehicleAsync(input.VehicleNumber, ct))
             return Result<CaptureOutcome>.Fail(Error.Conflict("Lpr.Busy", "Vehicle processing is busy."));
         if (input.ExternalCaptureId is Guid externalId)
         {
-            await finance.RequestAsync(externalId, ct);
-            var prior = await Db.Set<LprCaptureReceipt>().SingleOrDefaultAsync(x =>
-                x.DeviceId == command.Device && x.ExternalId == externalId, ct);
-            if (prior != null)
+            var matches = await receipts.LockAndFindAsync(externalId, gate.Id, receiptIdentity, ct);
+            if (matches.Count > 0)
             {
-                if (prior.GateId != gate.Id || prior.ParkingId != command.Parking || prior.PlateHash != hash)
+                if (matches is not [var prior] || prior.GateId != gate.Id ||
+                    prior.ParkingId != command.Parking || prior.PlateHash != hash)
                     return Result<CaptureOutcome>.Fail(Error.Conflict("Lpr.CaptureConflict", "Capture identity already used."));
                 prior.Replay(now);
                 return Result<CaptureOutcome>.Ok(new(prior, null, entrance, true));
@@ -67,7 +79,7 @@ internal sealed class ProcessLprCaptureHandler(IDbContextProvider provider, IUni
         var controller = AuthorizeGateOperationHandler.ParseController(gate.ControlIp);
         var capture = new LprCapture(gate.Id, controller, ip, input.VehicleNumber, now);
         var mode = entrance ? "Frontend" : options.Value.AutomationMode;
-        var receipt = new LprCaptureReceipt(capture, command.Device, input.ExternalCaptureId, hash, command.Parking, mode);
+        var receipt = new LprCaptureReceipt(capture, receiptIdentity, input.ExternalCaptureId, hash, command.Parking, mode);
         var persist = captures.Value.Enabled || !entrance && options.Value.Backend;
         if (persist) Db.Add(capture);
         Db.Add(receipt);

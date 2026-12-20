@@ -45,6 +45,7 @@ namespace NPark.Infrastructure.Bootstrap
             services.AddScoped<NPark.Application.Feature.ParkingMembershipsManagement.IMembershipLock, MembershipLock>();
             services.AddScoped<NPark.Application.Services.IEntryLock, EntryLock>();
             services.AddScoped<NPark.Application.Feature.Finance.IParkingFinanceLock, ParkingFinanceLock>();
+            services.AddScoped<ILprReceiptLookup, LprReceiptLookup>();
             services.AddScoped<IDashboardService, DashboardService>();
             services.AddSecurity();
             services.AddEfInfrastructure();

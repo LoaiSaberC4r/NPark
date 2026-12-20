@@ -16,6 +16,24 @@ namespace NPark.Tests;
 
 public sealed partial class ParkingWorkflowIntegrationTests
 {
+    [SqlFact]
+    public async Task AnonymousLprIndependentPlatesAndIdsRemainDistinctUnderConcurrency()
+    {
+        await using var fixture = await Fixture.StartAsync(EntranceTime(), brokerPort: 1,
+            entranceSettings: new() { ["LprExit:AutomationMode"] = "Frontend" });
+        var seed = await fixture.SeedAsync(true);
+        await SetExitCameraAsync(fixture, seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
+        var readings = Enumerable.Range(0, 6).Select(i => Reading($"PLATE{i}", Guid.NewGuid())).ToArray();
+        var results = await Task.WhenAll(readings.Select(input => CaptureAsync(camera, input)));
+        Assert.All(results, result => Assert.Equal("FrontendAccepted", result.Disposition));
+        Assert.Equal(readings.Length, results.Select(result => result.CaptureId).Distinct().Count());
+        await using var db = fixture.OpenDb();
+        Assert.Equal(readings.Length, await db.Set<LprCaptureReceipt>().CountAsync());
+        Assert.Equal(readings.Length, fixture.Notifications.Lpr.Count);
+        Assert.Empty(db.Set<GateOperation>());
+    }
+
     // Hold the first real SQL transaction immediately after its ticket lock is granted.
     // Start the contender while it is held, then let both production handlers finish.
     private sealed class TicketLockBarrier : DbCommandInterceptor
@@ -90,7 +108,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await SetExitCameraAsync(fixture, seed.ExitGate);
         await using var db = fixture.OpenDb();
         var ticket = overnight ? await db.Set<Ticket>().AsNoTracking().SingleAsync() : await QuotedVisitorAsync(fixture, seed);
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
         using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
         var body = new VerifyBasePayment(ticket.Id, 25);
         var fine = Payment(seed, seed.OrdinaryId, 25, "race");
@@ -165,7 +183,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
         var ticket = await QuotedVisitorAsync(fixture, seed);
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
         using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
         using var simulator = new MqttFactory().CreateMqttClient();
         var frames = Channel.CreateUnbounded<MqttApplicationMessage>();
@@ -225,7 +243,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         time.Advance(TimeSpan.FromDays(4));
         await fixture.RestartAsync();
         await WaitForAsync(fixture, context => context.LprCapturesArchive.CountAsync(), count => count == 3);
-        using var restarted = await fixture.DeviceAsync(seed.ExitGate);
+        using var restarted = fixture.AnonymousClient();
         await AssertReplayAsync(restarted, reading, initial, "TimedOut");
         await AssertReplayAsync(restarted, freshReading, fresh, "Completed");
         Assert.Equal(2, await db.Set<GateOperation>().CountAsync());
@@ -242,7 +260,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var seed = await fixture.SeedAsync(true);
         await SetExitCameraAsync(fixture, seed.ExitGate);
         var ticket = await QuotedVisitorAsync(fixture, seed);
-        using var camera = await fixture.DeviceAsync(seed.ExitGate);
+        using var camera = fixture.AnonymousClient();
         using var cashier = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.ExitCashier);
         using var supervisor = await fixture.CreateHttpClientAsync(seed.ExitGate, seed.Supervisor);
         using var simulator = new MqttFactory().CreateMqttClient();

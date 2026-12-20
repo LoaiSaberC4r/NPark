@@ -1,5 +1,31 @@
 # NPARK-EXIT-BACKEND-V2 implementation report
 
+## Anonymous LPR vehicle detection
+
+17 December 2026 · `codex/anonymous-lpr-vehicle-detection` · base `f3f1020`
+
+**Production release is blocked until trusted ingress is verified.** This section supersedes the earlier device credential requirements for both entrance and exit submissions. The prior reports below retain the history of the original implementation.
+
+| Change | Effect |
+|---|---|
+| `LprSignalRController.VehicleDetected` | The action previously challenged unauthenticated senders under `LprDevice` with HTTP 401. Only this POST now has `AllowAnonymous`. The registered authentication schemes, user routes and both SignalR hubs are unchanged. |
+| `LprVehicleDetectedCommandHandler.Handle` | The independent claims check returned 403 `Gate.Forbidden` even when the action was accessible. The handler now discovers the gate and parking system from the database. No principal is created. JWTs and device headers have no role in selecting the gate. |
+| `ProcessLprCapture.ResolveGateAsync` and `ProcessLprCaptureHandler.Handle` | Require a valid IP and one exact entrance or exit mapping across all parking systems. The serializable transaction repeats the lookup and checks the same gate, direction and parking system before writing. Unknown, ambiguous or changed mappings return 403 `Lpr.Forbidden`. The initial ticket candidate supplies only a lock key. |
+| `ILprReceiptLookup`, `LprReceiptLookup.LockAndFindAsync` and `Bootstrap.InfrastructureInjection` | A scoped SQL lookup uses the existing transaction-owned external UUID lock and checks current and historical receipts. This preserves replay protection without a schema change or a backfill. |
+
+New receipts use `gate:` plus the gate GUID in 32-digit hexadecimal form in the existing `DeviceId` column. This key identifies a gate across sender, controller and address changes. It provides no proof of who sent a request. A keyed request searches by external UUID and gate, including rows under retired device IDs, and checks for a collision with the new key. Exactly one matching gate, parking system and normalized plate hash replays the original result. Conflicts and multiple possible originals return 409 `Lpr.CaptureConflict` without issuing an operation. Replays retain the original identity and update only the usual replay timestamp. Unkeyed observations remain independent.
+
+The transaction retains vehicle → external request → ticket lock ordering. The exclusive request lock covers the receipt lookup and write through commit. Only the lookup uses SQL Server [READCOMMITTEDLOCK](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table#readcommittedlock) to avoid holding range locks across unrelated receipt inserts while searching old device IDs. The existing unique index remains in place. Measure lookup latency against representative receipt volumes before rollout because the index starts with device ID.
+
+Entrance captures still use the configured retention and subscriber button lock rules and issue no tickets. Frontend mode still notifies the gate for assisted exit. Backend mode still uses the same parking-scoped ticket checks, payment and sanction rules, reservations and GateOperation authorization without a connected client. The MQTT frames, ACK requirements, recovery and archival paths are unchanged. See the [API contract](API_CONTRACT_CHANGES.md#device-capture-and-operation-identity) and [test results](TEST_RESULTS.md#anonymous-lpr-vehicle-detection).
+
+### Trusted LPR ingress
+
+1. Restrict HTTPS access to `POST /api/lpr-signalr/vehicle-detected` to approved cameras or a trusted relay. Use [IIS IP restrictions](https://learn.microsoft.com/en-us/iis/configuration/system.webserver/security/ipsecurity/) with a default deny rule or an isolated LPR network with equivalent firewall rules. Exclude public routes, ordinary client networks and direct access to the upstream application. Apply the restriction to every binding and route variant that reaches the action.
+2. At a proxy, enforce the allowlist against the verified connection source and only allow that proxy to reach the upstream listener. Never trust caller-supplied forwarding headers or the JSON `lprIp` as identity. Any admitted sender can submit another configured gate's address. Limit relay mappings to approved cameras and remove compromised senders at ingress. Old device keys and disabling a registration no longer control this action.
+3. Before enabling traffic, demonstrate a valid two-field submission from an approved source and denial before the API from an untrusted source, including spoofed forwarding headers and direct upstream requests. Verify that denied traffic leaves no receipt, notification or command. Check each configured address, direction, parking system and controller against site records. Record evidence for both directions. Missing, invalid or untested restrictions block release.
+4. Drain old writers before cutover and keep receipt history intact. Do not mix old and new writers. An old binary looks up only its registered device ID and can miss receipts written under the gate key. Before rollback, isolate traffic and verify compatibility with both sets of receipts. No live ingress, IIS, database or controller configuration was changed for this work.
+
 ## PR 15 correction report
 
 17 December 2026 · NPARK-EXIT-BACKEND-V2-CORRECTION · EXIT-PR15-FINAL-REVIEW · FIND-001 through FIND-005
@@ -89,7 +115,7 @@ The diff leaves Finance V2, eligibility rules, receipt storage, device and human
 |---|---|
 | Fresh unattended attempts | Resolved by the approved change. A new authenticated eligible capture is sufficient. No mandatory operator approval, reconciliation, cooldown or departure event. |
 | Independent MQTT QR | Still available with shared reservation checks. LPR-only execution remains undecided. |
-| Sender integration | Verify actual credentials and stable external IDs, including rotation and redelivery behavior. Keep authentication mandatory. |
+| Sender integration | Verify [trusted LPR ingress](#trusted-lpr-ingress), stable external IDs and redelivery behavior. |
 | Hardware | Verify physical movement, safe lane clearance, timeout and late ACK behavior on approved test hardware. |
 | Hosting | Check effective IIS settings, TLS, broker identities and ACLs, mapping, non-overlapping workers, scale-out delivery, failover and production-volume SQL performance. |
 | Coordinated frontend | Release a client that understands both modes, original operation identity, Supervisor read scope and visitor cards. Angular was not changed or exercised. |
@@ -110,7 +136,7 @@ The following record covers the original Exit V2 work. Its retry and authorizati
 
 The branch implements the approved backend changes for exit sessions, parking boundaries, authenticated notifications, Finance V2 balance and handover, active tickets, hardware dispatch and camera-originated exits. A new capture receipt links trusted device identity to the existing operation and survives raw capture archival. The change uses the existing .NET 8, MediatR, SQL Server, SignalR and MQTTnet infrastructure.
 
-**Unattended rollout is blocked.** The external sender has not demonstrated credential transport. Direct MQTT QR execution remains enabled. Site policy for that source is unresolved. New authenticated camera observations can trigger fresh eligible attempts under the approved PR #15 correction. The coordinated Angular release, real controllers and production deployment topology remain unverified. A hardware timeout may follow actual movement.
+**Unattended rollout is blocked.** Verify restricted camera ingress before deployment. Direct MQTT QR execution remains enabled. Site policy for that source is unresolved. New camera observations can trigger fresh eligible attempts under the approved PR #15 correction. The coordinated Angular release, real controllers and production deployment topology remain unverified. A hardware timeout may follow actual movement.
 
 ## B. Repository information
 
@@ -135,7 +161,7 @@ Status applies to the backend. Test labels point to the actual suites in E and L
 | EXIT-BE-009 | Implemented | Hardware and ACK enabled by default. Keep explicit software mode. | Modes, Hardware | Verify installed overrides and firmware |
 | EXIT-BE-010 | Implemented | Validate effective Frontend/Backend options and expose them to authorized clients. | Modes, Camera | Coordinated client rollout |
 | EXIT-BE-011 | Implemented | Eligible authenticated Backend capture authorizes without a logged-in cashier. | Camera, Hardware | Sender, QR decision and physical acceptance |
-| EXIT-BE-012 | Partially implemented | Separate device scheme, revocation, hashed keys, gate/parking/IP binding and fail-closed capture. | Camera | Verify and provision real sender credentials for both directions |
+| EXIT-BE-012 | Superseded | [Anonymous capture with trusted ingress](#trusted-lpr-ingress) and database gate mapping. | Camera | Verify network restrictions for both directions |
 | EXIT-BE-013 | Implemented | Durable external IDs, fresh eligibility checks and reservation protection. | Camera, Hardware | Verify stable sender IDs and lane behavior |
 | EXIT-BE-014 | Implemented | Persist operation source and device receipt. Preserve null exit actor on hardware events. | Camera | Monitor receipt growth and retention |
 | EXIT-BE-015 | Implemented | Revalidate all four command types under the controller mapping lock. | Dispatch, Hardware | Exercise configuration cutover on staging |
@@ -192,7 +218,7 @@ Tests use the existing shared workflow fixture. **Sessions**, **Active** and **B
 Use the [endpoint matrix and JSON examples](API_CONTRACT_CHANGES.md#operational-authorization) as part of this report. The [balance](API_CONTRACT_CHANGES.md#outstanding-balance-for-both-gate-types), [active page](API_CONTRACT_CHANGES.md#active-tickets-v2) and [capture and operation examples](API_CONTRACT_CHANGES.md#device-capture-and-operation-identity) include types, optional fields and identity rules.
 
 - GET `/api/Gate/{gateId}/connection-info` adds gateType, lprAutomationMode and enableExitGateMqtt. GET `/api/Finance/gate-outstanding-balance` adds category totals and a transaction category. GET `/api/Ticket/TicketsInsideParkV2?searchText=ABC&pageNumber=1&pageSize=25` returns a paginated logical inventory. Existing entry and V1 routes remain.
-- POST `/api/lpr-signalr/vehicle-detected` now requires a separate device credential, accepts optional externalCaptureId and returns a capture disposition. POST `/api/Ticket/ExitTicket` retains ticketId and optional requestId. Operations add source and captureId. GET `/api/Gate/operations/{operationId}` is the recovery read.
+- POST `/api/lpr-signalr/vehicle-detected` is anonymous behind restricted ingress, accepts optional externalCaptureId and returns a capture disposition. POST `/api/Ticket/ExitTicket` retains ticketId and optional requestId. Operations add source and captureId. GET `/api/Gate/operations/{operationId}` is the recovery read.
 - A 202 means Pending, Published or Acknowledged. A 200 may represent a business denial or terminal hardware failure. Require a matching Completed and archived exit. A 401 can be an empty challenge, 403 denies scope, 404 can hide a foreign resource, 409 identifies conflict or contention and 422 identifies invalid inputs. The [Finance V2 handover](FINANCE_V2_HANDOVER.md) covers original payment verification, settlement payloads and exact request replay.
 
 ## G. SignalR integration
@@ -207,7 +233,7 @@ The [event table and connection example](FRONTEND_INTEGRATION.md#authentication-
 
 | LprCaptureReceipts columns | Storage and purpose |
 |---|---|
-| CaptureId, DeviceId, ExternalId | GUID primary key matching capture identity, case-sensitive nvarchar(64) authenticated sender, optional external GUID |
+| CaptureId, DeviceId, ExternalId | GUID primary key matching capture identity, case-sensitive nvarchar(64) gate key or historical device ID, optional external GUID |
 | GateId, ParkingId, ControllerId | Gate GUID and integer parking and nullable controller snapshots |
 | PlateHash, ReceivedAtUtc, Mode | SHA-256 of the normalized UTF-16LE plate, 64 hex characters, UTC datetime2 receipt time and nvarchar(16) automation mode |
 | Disposition, ReasonCode | nvarchar(32) outcome and nullable nvarchar(100) reason |
@@ -220,8 +246,8 @@ A filtered unique index covers (DeviceId, ExternalId) for non-null IDs. An index
 1. A cashier grant requires current role and permission in both JWT and SQL, correct gate type, assignment, owner, OccupancyId and SessionId matching OccupancySessionId. Transactional writes take the existing cashier then gate locks. A replacement grant invalidates the old one. Supervisor handover uses CollectTickets without cashier occupancy. A background ACK or archive completion needs no new login.
 2. Gate routes compare the request to the selected gate. Validation constrains the ticket's entry parking configuration before detecting ambiguity. Exit authorization independently checks live or archived ownership. A reservation at another gate cannot expose its operation ID through validation. Camera URL user information, query and fragment are removed. Review any site that embeds secrets in URL paths.
 3. Hub names come from the server. SQL resolves current gate, role, permission and grant on delivery. Dashboard access requires Admin and ViewMembershipFinance. Operational subscribers need GetTickets. Reconnect and client cleanup remain necessary.
-4. A user token or IP alone cannot impersonate LprDevice. Keys are checked with a fixed-time digest comparison. Disabled, duplicate, missing and misbound identities fail closed. The gate, parking configuration, unique reported IP, controller mapping and exact plate are validated before automatic operation creation. MQTT QR retains its own internal path and depends on broker security. Public DTOs cannot select a hardware actor.
-5. No device key, JWT or raw plate is needed in the new structured operation logs. Redact access_token in proxy, IIS, application diagnostics and tracing. Use TLS from the first request. Device keys are bearer credentials. A compromised sender can submit other readings for its assigned gate. Revoke immediately and audit receipts.
+4. The [network boundary](#trusted-lpr-ingress) controls camera access. The gate, parking configuration, unique reported IP, controller mapping and exact plate are validated before automatic exit operation creation. MQTT QR retains its own internal path and depends on broker security. Public DTOs cannot select a hardware actor.
+5. No device key, JWT or raw plate is needed in the structured operation logs. Redact access_token in proxy, IIS, application diagnostics and tracing. Use TLS from the first request. Audit ingress and receipts together.
 
 **Additional findings.** High priority outside this scope, the existing [membership report authorization finding](API_CONTRACT_CHANGES.md#route-matrix) warrants separate access review. The prior contract notes missing authorization on three membership reports. Restrict exposure and add role tests separately. It does not block review of the exit code. Existing dependency advisories and the package fallback in [verification](TEST_RESULTS.md) need separate dependency triage before production. Independent search and details permissions received no changes or sign-off.
 
@@ -250,8 +276,8 @@ Finance V2 remains the sole new-client parking handover path. Preview reserves n
 | Decision or dependency | Current behavior | Required before activation |
 |---|---|---|
 | Direct MQTT QR | Existing legitimate QR execution remains possible alongside Backend LPR. Both compete for one ticket reservation. | Product and operations must specify whether to retain, restrict or disable direct QR. LPR exclusivity is **blocked**. |
-| External sender | Device scheme and configuration implemented. Empty registration denies captures including entrance. | Confirm sender support for HTTPS, headers, key rotation, replay IDs and gate mapping, or provide a trusted authenticated adapter. Test both directions before cutover. |
-| Fresh authenticated observations · resolved | A new eligible observation may start a separate operation after terminal failure. No retransmission or timer. | Verify the risk of repeat physical movement after uncertain delivery. |
+| External sender | Anonymous detection on restricted ingress. | Verify approved and blocked sources, HTTPS, replay IDs and gate mapping in both directions. |
+| Fresh observations · resolved | A new eligible observation may start a separate operation after terminal failure. No retransmission or timer. | Verify the risk of repeat physical movement after uncertain delivery. |
 | Site topology and records | Local SignalR groups and durable SQL receipts. | Validate the supported worker topology, protected broker and receipt storage capacity. Agree on retention before any future deletion. No additional pricing or settlement rule is proposed. |
 
 ## N. Frontend handover
@@ -264,20 +290,9 @@ Use [EXIT-FE-001 through EXIT-FE-014](FRONTEND_INTEGRATION.md#angular-implementa
 2. **Quiesce all ingress and workers.** Record unclaimed, claimed, Published and Acknowledged operations and their deadlines. Let acknowledged work finish where possible. Reconcile uncertain movement physically. Disable overlapping IIS recycling and stop all processes sharing the database before the mode or version change.
 3. **Migrate once.** Take a verified backup and check EF history. For an EntryPageIntegrity database review and apply the attached SQL with one designated migrator. Apply earlier upgrades in order if needed. Verify one history row, Source, the receipt table, foreign key and indexes. Base `Database:ApplyMigrationsOnStartup` remains false. Development and Testing explicitly set true. Respect the environment's effective setting. Avoid concurrent migration and worker startup.
 4. **Set the mode pair on every instance.** Source defaults are `LprExit__AutomationMode=Backend`, `LprExit__DuplicateCaptureWindowSeconds=5` (1–3600), `GateOperation__EnableExitGateMqtt=true`, `GateOperation__RequireAcknowledgment=true`, `DispatchWaitTimeoutSeconds=10`, `AckTimeoutSeconds=3` and `RecoveryIntervalSeconds=2` under GateOperation. Development and Testing inherit the mode pair unless overridden. Frontend permits Hardware or explicit Software. Backend requires Hardware. Invalid combinations fail startup. Switching to Frontend alone does not turn off direct MQTT QR execution.
-5. **Provision both entrance and exit senders.** Supply the following configuration shape from a protected provider. The identifiers are examples. No device is provisioned in source. A device ID must be unique, stable and case-sensitive. Use a separate high-entropy secret per sender. Distribute the actual key out of band. Keep only SHA-256 hex digests of the exact UTF-8 header text in API configuration.
-
-```text
-LprAuthentication__Devices__0__Id=example-exit-camera
-LprAuthentication__Devices__0__GateId=10000000-0000-0000-0000-000000000002
-LprAuthentication__Devices__0__ParkingSystemConfigurationId=1
-LprAuthentication__Devices__0__Enabled=true
-LprAuthentication__Devices__0__KeyHashes__0=<64 hex digits from protected provider>
-```
-
-The sender transmits X-Lpr-Device (1–64 characters) and X-Lpr-Key (32–256 characters). For example, encode 32 random bytes as hex and hash the resulting text. Add KeyHashes__1 for planned rotation, switch the sender, then remove the old digest. For compromise disable the registration and refresh every instance immediately. Recycle for environment overrides. Verify rejection of the old credential. Never copy device secrets into Angular, source, request logs or this report.
-
+5. **Enforce [trusted LPR ingress](#trusted-lpr-ingress).** Keep the camera route closed until the restrictions have been tested on every instance.
 6. **Configure transport and hosting.** Require HTTPS at ingress, trusted forwarding, approved origins, IIS WebSockets and a continuously running worker. Redact query tokens and sensitive headers. Configure Mqtt__Host, Port, ClientId, Username, Password and UseTls through deployment settings. The base MQTT transport settings alone do not provide a production security boundary. Require broker identity checks, TLS, restricted topic ACLs and stable distinct client sessions. See [protocol and dispatch](MQTT_GATE_PROTOCOL.md#exit-v2-dispatch-and-automation). Enable the proper ACK subscriptions before accepting requests. Ensure workers agree on configuration. Use one notification host or validate a SignalR backplane and transport affinity. This branch adds no cross-host event bus.
-7. **Coordinate startup.** Deploy the compatible client and sender together with the API. Before opening ingress verify fresh check-in, revoked grant denial, device denial, both gate types, ACK readiness, scoped hub delivery, accounting and original-ID recovery. Monitor capture reasons, lock conflicts, stale mappings, archive backlog, command timeouts and credential failures. Keep physical acceptance separate from simulator evidence.
+7. **Coordinate startup.** Deploy the compatible client and sender together with the API. Before opening ingress verify fresh check-in, revoked grant denial, untrusted network denial, both gate types, ACK readiness, scoped hub delivery, accounting and original-ID recovery. Monitor capture reasons, lock conflicts, stale mappings, archive backlog, command timeouts and ingress denials. Keep physical acceptance separate from simulator evidence.
 
 **Rollback** requires quiescence again. Preserve the additive schema, receipts, operation history and financial records. Keep a compatible secured API if reverting to assisted Frontend mode. Software confirmation requires explicit approval and a matched Frontend setting. Switching mode does not undo completed exits. A previous binary can bypass sender authentication, grant checks and duplicate protections. Do not expose it to live traffic without compensating controls. EF Down removes audit data. Avoid a schema downgrade after use. Prefer a forward fix or a coordinated restore with financial and physical reconciliation.
 
