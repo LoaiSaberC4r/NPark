@@ -43,6 +43,8 @@ internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, EntryPr
             return Finish(ParkingEventProcessingStatus.Rejected, "EntranceControllerNotMapped");
 
         var gate = mapping.Value.Gate;
+        if (!await preparation.LockAdmissionAsync(gate.Id, ct))
+            return Result<AutomaticVisitorTicketResult>.Fail(IAdmissionCapacity.Busy);
         hardware.ResolveGate(gate.Id);
         if (gate.HasScanner == true)
             return Finish(ParkingEventProcessingStatus.Rejected, "ScannerPhotoRequired");

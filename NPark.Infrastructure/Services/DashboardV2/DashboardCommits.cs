@@ -38,7 +38,11 @@ internal sealed class DashboardCommits(DashboardChanges changes) : DbTransaction
                     case TicketCollectionTransaction or TicketCollectionTransactionTicket:
                         current.UnionWith(["Finance", "CashierBalances", "Activity", "Alerts"]);
                         break;
-                    case ParkingSystemConfiguration or ParkingGate:
+                    case ParkingGate:
+                        // A mapping change can also change historical attribution warnings.
+                        current.UnionWith(["Overview", "Gates", "Alerts", "Finance", "CashierBalances"]);
+                        break;
+                    case ParkingSystemConfiguration:
                         current.UnionWith(["Overview", "Gates", "Alerts"]);
                         break;
                     case PricingScheme:

@@ -15,7 +15,7 @@ public enum Section
 {
     Overview, Traffic, Finance, MembershipSummary, Gates, TrafficTrends, Heatmap, Occupancy,
     FinanceTrends, MembershipAnalytics, Tickets, EntryRequests, Operations, Memberships, Alerts,
-    Activity, Ticket, Timeline, EntryRequest, Operation, Gate, Membership, Payments, Settlements, Employee
+    Activity, Ticket, Timeline, EntryRequest, Operation, Gate, Membership, Payments, Settlements, Balances, Employee
 }
 
 public enum CustomerKind { Visitor, Subscriber, Unknown }
@@ -47,8 +47,13 @@ public sealed record DashboardFilter
     public SettlementState? SettlementStatus { get; init; }
     public Guid? SettlementId { get; init; }
     public Guid? SourceRecordId { get; init; }
+    public bool? MissingSupervisor { get; init; }
+    public bool? MissingCashier { get; init; }
+    public bool? MissingPaymentGate { get; init; }
     public bool? Ambiguous { get; init; }
     public bool? Undated { get; init; }
+    public bool? InvalidDuration { get; init; }
+    public bool? LegacyDuration { get; init; }
     public bool? MissingIssuance { get; init; }
     public bool? Unattributed { get; init; }
     public bool? Office { get; init; }
@@ -82,7 +87,7 @@ public sealed record DashboardFilter
     {
         const string dates = "From To FromUtc ToUtc ";
         const string page = "PageNumber PageSize SortBy SortDirection ";
-        const string finance = dates + "PaymentGateId CashierId SupervisorId PaymentCategory CustomerType ";
+        const string finance = dates + "PaymentGateId CashierId SupervisorId PaymentCategory CustomerType MissingCashier MissingPaymentGate MissingSupervisor ";
         return section switch
         {
             Section.Overview => "From To",
@@ -91,12 +96,13 @@ public sealed record DashboardFilter
             Section.TrafficTrends => dates + "GateId CustomerType Granularity",
             Section.Heatmap => dates + "GateId CustomerType MovementType",
             Section.MembershipAnalytics or Section.Occupancy => dates + "Granularity",
+            Section.Balances => page + "CashierId PaymentGateId MissingCashier MissingPaymentGate PaymentCategory CustomerType Office ParkingOnly SupervisorId MissingSupervisor",
             Section.Finance => finance,
             Section.FinanceTrends => finance + "Granularity",
             Section.Payments or Section.Settlements => finance + page +
                 "TicketId MembershipId SettlementStatus SettlementId SourceRecordId Unattributed Office ParkingOnly Action PricingSchemeId " +
                 (section == Section.Payments ? "Ambiguous Undated" : "View"),
-            Section.Tickets => dates + page + "View AsOfUtc GateId GateRole CustomerType CashierId BasePaymentStatus SettlementStatus Weekday HourOfDay MinimumDurationMinutes MaximumDurationMinutes Search MembershipId TicketId MissingIssuance",
+            Section.Tickets => dates + page + "View AsOfUtc GateId GateRole CustomerType CashierId BasePaymentStatus SettlementStatus Weekday HourOfDay MinimumDurationMinutes MaximumDurationMinutes Search MembershipId TicketId MissingIssuance InvalidDuration LegacyDuration",
             Section.EntryRequests => dates + page + "View Status GateId CashierId CustomerType PaymentConfirmed ResourcesReserved Search TicketId MembershipId",
             Section.Operations => dates + page + "View Status OperationType CompletionMode GateId ControllerId TicketId EntryRequestId UserId ErrorCode DateBasis ResourcesReserved",
             Section.Memberships => dates + page + "View PricingSchemeId Search MembershipId",
@@ -121,7 +127,17 @@ public sealed record DashboardFilter
               MinimumDurationMinutes >= MaximumDurationMinutes || ControllerId is < 1 or > 65535 ||
               Search?.Length > 128 || ErrorCode?.Length > 100 || FromUtc.HasValue != ToUtc.HasValue ||
               FromUtc.HasValue && (From.HasValue || To.HasValue) || FromUtc >= ToUtc ||
-              PaymentGateId.HasValue && Office == true || MembershipId.HasValue && TicketId.HasValue);
+              PaymentGateId.HasValue && (Office == true || MissingPaymentGate == true) ||
+              SupervisorId.HasValue && MissingSupervisor == true ||
+              CashierId.HasValue && MissingCashier == true || Office == true && MissingPaymentGate == false ||
+              MembershipId.HasValue && TicketId.HasValue ||
+              section is Section.Payments or Section.Finance or Section.FinanceTrends or Section.Settlements or Section.Balances &&
+              (PaymentCategory == Finance.PaymentCategory.Membership || MembershipId.HasValue || Action.HasValue ||
+               PricingSchemeId.HasValue || Office == true) &&
+                  (ParkingOnly == true || TicketId.HasValue || CustomerType == CustomerKind.Visitor ||
+                   PaymentCategory is Finance.PaymentCategory.Base or Finance.PaymentCategory.Sanction) ||
+              section == Section.Settlements && SettlementStatus is SettlementState.Unresolved or SettlementState.Unsettled ||
+              SettlementStatus == SettlementState.Unsettled && SettlementId.HasValue);
     }
     private static readonly DashboardFilter Defaults = new();
 }
@@ -135,7 +151,7 @@ public sealed record DashboardOptions
 }
 
 public sealed record DashboardRange(DateTime FromUtc, DateTime ToUtc);
-public sealed record DashboardMetadata(DateTime GeneratedAtUtc, string BusinessTimeZone, string Scope,
+public sealed record DashboardMetadata(DateTime GeneratedAtUtc, string BusinessTimeZone, string Scope, string DateBasis, string AccessScope, Guid? ScopeGateId,
     DashboardRange? Range, string DataStatus, IReadOnlyCollection<string> Warnings, int LegacyFallbackCount);
 public sealed record Pagination(int PageNumber, int PageSize, int TotalItems)
 {
@@ -146,36 +162,56 @@ public enum DashboardResource
     Overview, ParkingConfiguration, Tickets, Ticket, Timeline, Gate, GateOperations, GateOperation, EntryRequests,
     EntryRequest, Memberships, Membership, Payments, Settlements, Employee, EmployeeBalances, Gates
 }
-public sealed record DrillDown(DashboardResource Resource, object Filters, Guid? Id = null);
-public sealed record DashboardResponse(DashboardMetadata Metadata, object Data, DashboardFilter AppliedFilters,
-    IReadOnlyDictionary<string, DrillDown> Navigation, Pagination? Pagination = null, decimal? TotalAmount = null);
+public abstract record DashboardResponse(DashboardMetadata Metadata, DashboardFilter AppliedFilters,
+    IReadOnlyDictionary<string, DrillDown> Navigation, Pagination? Pagination, decimal? TotalAmount,
+    FinancialQuality? Quality);
+public sealed record DashboardResponse<T>(DashboardMetadata Metadata, T Data, DashboardFilter AppliedFilters,
+    IReadOnlyDictionary<string, DrillDown> Navigation, Pagination? Pagination, decimal? TotalAmount,
+    FinancialQuality? Quality) : DashboardResponse(Metadata, AppliedFilters, Navigation, Pagination, TotalAmount, Quality);
+public sealed record FinancialQuality(int UndatedCount, decimal UndatedAmount, int AmbiguousCount, decimal AmbiguousAmount);
 public sealed record DashboardQuery(Section Section, DashboardFilter Filter, Guid? Id = null) : IQuery<DashboardResponse>;
 public interface IDashboardReader
 {
-    Task<DashboardResponse?> ReadAsync(DashboardQuery request, CancellationToken ct);
+    Task<DashboardResponse?> ReadAsync(DashboardQuery request, CancellationToken ct, FinanceActor? finance = null);
 }
 public sealed class InvalidDashboardFilter(string message) : Exception(message);
 
 internal sealed class DashboardQueryHandler(IDashboardReader reader, OperationalGateAccess access,
-    IHttpContextAccessor http, IDbContextProvider provider) : IQueryHandler<DashboardQuery, DashboardResponse>
+    IHttpContextAccessor http, IDbContextProvider provider, FinanceAccess financeAccess) : IQueryHandler<DashboardQuery, DashboardResponse>
 {
     public async Task<Result<DashboardResponse>> Handle(DashboardQuery query, CancellationToken ct)
     {
         var actor = http.HttpContext?.User;
-        if (!await access.DashboardAsync(actor, ct) ||
+        FinanceActor? finance = null;
+        if (query.Section is Section.Payments or Section.Settlements or Section.Balances)
+        {
+            finance = await financeAccess.ReadAsync(ct);
+            var f = query.Filter;
+            if (finance == null || !finance.Global && (
+                f.PaymentGateId.HasValue && f.PaymentGateId != finance.GateId ||
+                finance.GateId.HasValue && (f.MissingPaymentGate == true || f.Office == true) ||
+                !finance.Parking && (f.PaymentCategory is PaymentCategory.Base or PaymentCategory.Sanction ||
+                    f.ParkingOnly == true || f.TicketId.HasValue) ||
+                !finance.Membership && (f.PaymentCategory == PaymentCategory.Membership || f.MembershipId.HasValue ||
+                    f.Office == true || f.Action.HasValue || f.PricingSchemeId.HasValue)))
+                return Result<DashboardResponse>.Fail(FinanceAccess.Denied);
+        }
+        // Detailed administrative settlement evidence retains the dashboard grant checks.
+        if ((finance == null || finance.Global && query.Section == Section.Settlements) &&
+            (actor == null || !await access.DashboardAsync(actor, ct) ||
             !actor!.GetPermissions().Contains("GetTickets", StringComparer.OrdinalIgnoreCase) ||
             !actor!.GetPermissions().Contains("ReadMembershipHistory", StringComparer.OrdinalIgnoreCase) ||
             query.Section == Section.Employee && !actor.GetPermissions().Contains("Read", StringComparer.OrdinalIgnoreCase) ||
             !await provider.Context.Set<Role>().AsNoTracking().AnyAsync(r => r.Id == Domain.FileNames.SystemRoles.AdminRoleId &&
                 r.GetPermissions.Any(p => p.Permission.NameEn == "GetTickets") &&
                 (query.Section != Section.Employee || r.GetPermissions.Any(p => p.Permission.NameEn == "Read")) &&
-                r.GetPermissions.Any(p => p.Permission.NameEn == "ReadMembershipHistory"), ct))
+                r.GetPermissions.Any(p => p.Permission.NameEn == "ReadMembershipHistory"), ct)))
             return Result<DashboardResponse>.Fail(OperationalGateAccess.Denied);
         try
         {
             if (query.Id == Guid.Empty || !query.Filter.Valid(query.Section))
                 throw new InvalidDashboardFilter("Check query fields, IDs, dates, page size and filter combinations.");
-            var response = await reader.ReadAsync(query, ct);
+            var response = await reader.ReadAsync(query, ct, finance);
             return response == null
                 ? Result<DashboardResponse>.Fail(Error.NotFound("Dashboard.NotFound", "Record not found."))
                 : Result<DashboardResponse>.Ok(response);

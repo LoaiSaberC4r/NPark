@@ -1,8 +1,50 @@
 # Angular integration
 
-## Administrative dashboard V2
+## Dashboard V2 and operational finance cutover
 
-Use the [section and navigation contract](DASHBOARD_V2.md) for new dashboard work. Keep the current OverviewServices consumer on the original response until the Angular migration. Do not send the historical selector to live balances or treat free spaces as permission to admit. The [SignalR mapping](DASHBOARD_V2.md#synchronization-and-angular-handover) describes targeted refresh and reconnect. The backend branch contains no Angular changes.
+NPARK-BE-DASHBOARD-03 is a coordinated replacement. This handover covers `NileTronixRepositories/NParkAngular` main at `c8c8104219ca6839fbd96a30f52a5ea3dce02857`. Paths below are relative to `src/app`. Angular implementation, generated clients and browser acceptance are separate work. Use the [complete path and KPI matrix](DASHBOARD_V2.md) with the final OpenAPI document. No fallback call to an old endpoint will succeed.
+
+### Consumer migration
+
+| Old GET and consumer | Request change | Response and behavior |
+|---|---|---|
+| `/api/Dashboard` in `Services/OverView/overview-services.ts`, `Feature/overview-component/overview-component.ts` | Retire getDashboard and normalizeDashboard. Load `/api/Dashboard/v2/overview` on entry and refresh. Load traffic, finance, memberships and gates summaries for the period. Fetch trends, heatmap, occupancy history, analytics, alerts and activity independently as visible | Replace DashboardDto and DashboardApiResponse in `Domain/OverView/overview.model.ts` with section types. Keep existing non-dashboard operations separate. Display physical and reserved spaces independently. A section error affects that section only |
+| Same GET in `Feature/Finance/financial-overview-reconciliation/financial-overview-reconciliation.ts` | Replace the comparison with `/api/Dashboard/v2/finance/summary?from=2026-11-25&to=2026-11-25` and identical payment dimensions | Reconcile totalConfirmedRevenue and transactionCount with Payments. Show paymentCohort separately from settlementActivity and current outstandingAmount. Require all dashboard privileges for this panel |
+| `/api/Finance/payments` in `Services/Finance/finance.service.ts` and financial overview | Use `/api/Finance/payments/explorer`. Change employeeUserId → cashierId, gateId → paymentGateId and category → paymentCategory on queries | `Domain/finance/finance.models.ts` needs Money, quality and the new envelope. Remove flat FinancePage and page-sum assumptions for these reads |
+| `/api/Finance/unsettled` in the same service, financial overview and `Feature/Finance/parking-settlement-panel/parking-settlement-panel.ts` | Set `settlementStatus=Unsettled` on Payments. For parking handover add `parkingOnly=true`. Omit all dates to include prior shifts | Use full result amount. Keep selection by category and sourceRecordId across pages. Disable ambiguous, unattributed or already settled items. Keep the server preview as the final authority |
+| `/api/Finance/employees` in the same service and both panels | Use `/api/Finance/balances`. Keep paging and permitted dimensions, remove dates. Use dated Payments or Admin breakdowns for period questions | Rows group cashierId and paymentGateId, including nulls. Use row.drillDown to load matching open items, totalAmount for all groups and pagination.totalItems for group count |
+| `Feature/Finance/supervisor-finance-v2-modal/supervisor-finance-v2-modal.ts` and the entry/exit hosts | Keep the isolated temporary supervisor token on every panel request, including paging, filters, drill-down and receipt recovery. Close and clear that scope when dismissed | Retain `HttpBackend` isolation. Never replace the cashier token, reuse an Admin snapshot or request dashboard data for the supervisor |
+
+The cashier gate widget continues `GET /api/Finance/gate-outstanding-balance`. Keep `Services/Finance/finance-recovery.service.ts`, `Services/Membership/membership-finance.service.ts` and membership collection on their dedicated APIs. Keep the current POST bodies for supervisor preview and confirmation, including `employeeUserId`, payment keys, previewed expectedTotalAmount and requestId. Keep GET history, receipt by ID and by-request recovery. The explorer cannot establish whether a lost command response succeeded. See the [receipt workflow](FINANCE_V2_HANDOVER.md).
+
+### Client data and access rules
+
+- Use separate view models for payment lines, receipt groups, balance rows and preview items. Explorer response fields are `cashierId`, `paymentGateId`, `confirmedAtUtc`, `settledAtUtc` and `settlementStatus` (Settled, Unsettled or Unresolved). Rows keep `category`, `sourceRecordId`, `referenceId` and `amount`. Do not depend on old `legacyDate`, `businessDate`, `pricingMode` or `settled` fields on explorer lines. Format UTC evidence in Africa/Cairo. Keep CommandId as a string and EGP amounts decimal-safe.
+- Preserve `metadata`, `appliedFilters`, `navigation`, `data`, `quality`, `pagination` and `totalAmount`. Page numbers are one-based. Default size is 25, maximum 100. Use `pagination.totalItems` for the server count, including on empty later pages. Never present a page sum as an account total. Omit null query values and preserve intentional false values.
+- Keep live cards independent of the date picker. Inclusive Cairo dates use `from` and `to`. One date selects one day. For chart buckets reuse the exact UTC pair, inclusive fromUtc and exclusive toUtc. Daily boundaries move with daylight saving. Do not attach dates to a live link, balances or undated review. Dated revenue excludes missing confirmations. Surface quality counts and amounts, including excluded records. Settlement activity never adds revenue.
+- Guard Dashboard with current Admin, ViewMembershipFinance, GetTickets and ReadMembershipHistory. Add Read for profiles. Admin payments and balances require ViewMembershipFinance. Scope supervisors by current CollectTickets parking grant and/or SettleMemberships grant. A gate-less authorized supervisor can see office fees only. Do not offer a client-selected scope override. Clear caches and selections on actor, gate or permission changes.
+
+### Drill-down routing
+
+Resolve each descriptor by `resource` and optional `id` using the [resource map](DASHBOARD_V2.md#response-and-routing). Serialize only non-null `filters`, reset paging and store a return breadcrumb with parent filters, page and generation. Do not inherit parent dates when a descriptor drops them. Bind links to the authenticated client for that actor. Null or absent links stay disabled.
+
+| Origin | Target example |
+|---|---|
+| Inside count, reservations and expired validity | `tickets?view=Inside`, `gate-operations?view=ReservedEntries`, `tickets?view=ExpiredExitValidity` under the dashboard prefix |
+| Visitor entry or exit bucket | `tickets?view=ConfirmedEntries&customerType=Visitor&fromUtc=2026-11-24T22:00:00Z&toUtc=2026-11-25T22:00:00Z` or CompletedExits with its own interval |
+| Missing payment gate or office | `/api/Finance/payments/explorer?missingPaymentGate=true&parkingOnly=true` for missing parking attribution, `?office=true&paymentCategory=Membership` for office fees |
+| Settlement activity and balance | Use Settlements with `view=Receipts` for receipt count, Lines for transaction count. Use Payments with `settlementStatus=Unsettled&missingCashier=true` for open items without a cashier |
+| Ticket, membership or pending session | Follow the actual Ticket or EntryRequest link. Preserve TicketId across archival. Open associated requests, operations, timeline, payments, membership or history only when supplied |
+| Payment and receipt | Follow related, cashier, gate, supervisor or settlement. On a receipt use drillDown for matched lines, fullReceipt for authorized receipt lines, includedPayments for matching sources. Employee leads back to payments, balances and supervised lines |
+| Gate or alert | Open the supplied gate or evidence detail. Use controllerId for operation evidence. Missing or stale ACK evidence is insufficient to show online/offline |
+
+### Refresh, failures and acceptance
+
+In `Services/OverView/dashboard-hub.service.ts` keep existing handlers and listen for `DashboardInvalidated` on `/hubs/notifications`. Coalesce affected sections, cancel stale reads and refresh authorized REST data on reconnect, resume and date rollover. A changed generatedAtUtc or total can reflect intervening writes. Offer a fresh parent snapshot. Never dispatch MQTT or replay a business command from a read or signal.
+
+Render null as unavailable, show Partial warnings and legacy evidence, and distinguish a valid zero, no results, loading, expired session and an error. Correct invalid filters on 400, reauthenticate on 401, clear restricted data on 403 and refresh missing detail on 404. On entry 409 inspect `errors[].code`. Show no slots for ParkingFull, configuration intervention for EntryCapacityUnavailable and a busy state for EntryCapacityBusy. Refresh state before any explicit new attempt. Preserve paid request IDs. TimedOut or Unknown warrants investigation without an automatic gate retry.
+
+Replace old HTTP mocks and model fixtures, including `finance-v2-api.spec.ts`, `finance-reconciliation-auth.spec.ts` and `parking-settlement-v2.spec.ts`. Exercise Admin, temporary gate supervisor, membership-only office, cashier denial, grant revocation, null groups, cross-page selection, replay recovery, period switching, reconnect and archive navigation before joint release. Drain stale browser builds and invalidate cached bundles at cutover.
 
 ## Exit page V2 · coordinated handover
 
@@ -191,7 +233,7 @@ Use the [complete Finance V2 handover](FINANCE_V2_HANDOVER.md) for the new route
 
 1. Ship the [base payment recovery flow](FINANCE_V2_HANDOVER.md#base-payment-recovery) with the updated API. Save the exact ticket and original amount under the current cashier and gate before sending payment. Treat a lost response as unknown. After refresh or exit, use `POST /api/Ticket/VerifyBasePayment`. A matching 200 resolves the attempt once. All other states keep automatic recharging disabled.
 2. Keep `AddTicket` and `CollectCashier` for existing clients during the rollout. Enable `AddTicketV2` and `CollectCashierV2` when the UI can preserve the initial quote, handle a changed tariff, distinguish free tickets and recover without another charge. For an unissued ticket use entry-request status and the original client request identity. Use the original idempotency key and expected terms for sanction replay.
-3. Restrict global overview and ticket-report navigation to authorized admins. Display payment date and settlement date separately. Use `/api/Finance/unsettled` for funds, including previous days. Traffic overviews cannot establish cash outstanding. Flag `ambiguous` payments for reconciliation, even when positive. Keep them out of selections.
+3. Restrict global overview and ticket-report navigation to authorized admins. Display payment date and settlement date separately. Use `/api/Finance/payments/explorer?settlementStatus=Unsettled` for funds, including previous days. Traffic overviews cannot establish cash outstanding. Flag `ambiguous` payments for reconciliation, even when positive. Keep them out of selections.
 4. Switch each supervisor workflow to preview and confirmation as a unit. Test both directions of legacy/V2 contention, retain both old response IDs during cutover, and keep membership submission independent. Run the [frontend release tests](FINANCE_V2_HANDOVER.md#frontend-release-tests) before enabling the new screens.
 
 ## Membership payments and settlement
@@ -358,7 +400,7 @@ On success retain SettlementResult, clear the selection and reload unsettled row
 
 ### Dashboard and recovery
 
-`GET /api/Dashboard?from=2026-12-14&to=2026-12-14` requires `ViewMembershipFinance`. Omit both dates for today in Cairo, or send only `from` for one day. The existing object adds the nine FeeTotals fields at the top level. `totalRevenue` includes confirmed membership fees, `collectedRevenue` includes the settled subset and `pendingRevenue` includes the unsettled subset. Customers already paid both subsets. `membershipRelatedRevenue` retains subscriber parking and sanction revenue. Never add either subscriber category to the displayed grand total again.
+Use `/api/Dashboard/v2/finance/summary` for membershipRevenue, officePayments and the payment cohort. Use `/api/Dashboard/v2/memberships/summary` for live membership status and period activity. Subscriber parking is already represented in parking revenue.
 
 For command errors read `errors[].code` from ProblemDetails. For example, a 409 can include `{"errors":[{"code":"Membership.PriceMismatch","message":"Review the current price.","type":"Conflict","retryAfter":null}]}`. Authentication, binding and dashboard date errors may lack the array.
 

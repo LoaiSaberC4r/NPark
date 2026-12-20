@@ -34,17 +34,16 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var second = new PaymentKey("Base", active.Id);
         var request = new ConfirmParkingSettlement(Guid.NewGuid(), employee, [first, second], 32.50m);
         var prior = fixture.Clock.BusinessDate.AddDays(-1).ToString("yyyy-MM-dd");
-        var page = await supervisor.GetFromJsonAsync<FinancePage<PaymentLine>>(
-            api + $"unsettled?employeeUserId={employee}&category=Base&pageSize=1");
-        Assert.Equal(32.50m, page!.Totals.UnsettledRevenue);
-        Assert.Equal(2, page.TotalItems);
-        Assert.Single(page.Data);
-        var yesterday = await supervisor.GetFromJsonAsync<FinancePage<PaymentLine>>(api + $"unsettled?from={prior}&to={prior}");
-        Assert.Equal(first.SourceRecordId, Assert.Single(yesterday!.Data).SourceRecordId);
-        var balances = await supervisor.GetFromJsonAsync<FinancePage<EmployeeBalance>>(api + "employees");
-        Assert.Equal(32.50m, Assert.Single(balances!.Data).BaseAmount);
+        var page = await ReadDashboard(supervisor, api + $"payments/explorer?settlementStatus=Unsettled&cashierId={employee}&paymentCategory=Base&pageSize=1");
+        Assert.Equal(32.50m, page.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(2, Total(page));
+        Assert.Single(Data(page).EnumerateArray());
+        var yesterday = await ReadDashboard(supervisor, api + $"payments/explorer?settlementStatus=Unsettled&from={prior}&to={prior}");
+        Assert.Equal(first.SourceRecordId, Assert.Single(Data(yesterday).EnumerateArray()).GetProperty("sourceRecordId").GetGuid());
+        var balances = await ReadDashboard(supervisor, api + "balances");
+        Assert.Equal(32.50m, Assert.Single(Data(balances).EnumerateArray()).GetProperty("baseAmount").GetDecimal());
         Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PostAsJsonAsync(path, request)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await otherGate.GetAsync(api + $"unsettled?gateId={data.EntryGate}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await otherGate.GetAsync(api + $"payments/explorer?settlementStatus=Unsettled&paymentGateId={data.EntryGate}")).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await otherGate.PostAsJsonAsync(path, request)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await supervisor.PostAsJsonAsync(path, request with { EmployeeUserId = data.ExitCashier })).StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await supervisor.PostAsJsonAsync(path, request with { Items = [] })).StatusCode);
@@ -73,10 +72,11 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(HttpStatusCode.NotFound, (await denied.GetAsync(path + "/" + receipt.SettlementId)).StatusCode);
         var history = await recovered.GetFromJsonAsync<ParkingHistoryPage>(path + $"?employeeUserId={employee}");
         Assert.Equal(receipt.SettlementId, Assert.Single(history!.Data).SettlementId);
-        var report = await recovered.GetFromJsonAsync<FinancePage<PaymentLine>>(api + "payments");
-        Assert.Equal(39.50m, report!.Totals.ConfirmedRevenue);
-        Assert.Equal(32.50m, report.Totals.SettledRevenue);
-        Assert.Equal(7, report.Totals.UnsettledRevenue);
+        foreach (var (filter, amount) in new[] { ("", 39.50m), ("?settlementStatus=Settled", 32.50m), ("?settlementStatus=Unsettled", 7m) })
+            Assert.Equal(amount, (await ReadDashboard(recovered, api + "payments/explorer" + filter)).GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(0, Total(await ReadDashboard(denied, api + $"settlements/explorer?settlementId={receipt.SettlementId}")));
+        Assert.Equal(0, Total(await ReadDashboard(denied, api + $"payments/explorer?sourceRecordId={first.SourceRecordId}")));
+        Assert.Equal(2, Total(await ReadDashboard(recovered, api + $"settlements/explorer?settlementId={receipt.SettlementId}")));
     }
 
     [SqlFact]
@@ -105,7 +105,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var payment = new { id.ticketId, expectedBasePrice = 50 };
         using var anonymous = new HttpClient { BaseAddress = cashier.BaseAddress };
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(quote, id)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/Finance/payments")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/Finance/payments/explorer")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PostAsJsonAsync("/api/Sanction/Add", new { name = "denied", amount = 1 })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await wrong.PostAsJsonAsync(quote, id)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await wrong.PostAsJsonAsync(confirm, payment)).StatusCode);
@@ -130,8 +130,8 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var zero = await db.Set<Ticket>().SingleAsync(x => x.Id == free.Id);
         Assert.Equal(BasePaymentStatus.NoCharge, zero.BasePaymentStatus);
         Assert.Null(zero.BasePaymentConfirmedAtUtc);
-        var outstanding = await fixture.SendAsync(new GetFinancePayments(new(), true), data.ExitGate, data.Supervisor, "Supervisor");
-        Assert.Equal(50, Assert.Single(outstanding.Value.Data).Amount);
+        var outstanding = await ReadDashboard(wrong, "/api/Finance/payments/explorer?settlementStatus=Unsettled");
+        Assert.Equal(50, Assert.Single(Data(outstanding).EnumerateArray()).GetProperty("amount").GetDecimal());
     }
 
     [SqlFact]
@@ -175,9 +175,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(EntryRequestStatus.Issued, (await db.PendingEntryRequests.SingleAsync()).Status);
         Assert.Equal(data.Supervisor, (await db.Set<Ticket>().SingleAsync(x => x.Id == pending.TicketId)).CollectedBy);
         Assert.Equal(pending.TicketId, (await db.Set<TicketCollectionTransactionTicket>().SingleAsync()).SourceRecordId);
-        var all = await fixture.SendAsync(new GetFinancePayments(new(), false), data.EntryGate, data.Supervisor, "Supervisor");
-        Assert.Equal(40, all.Value.Totals.ConfirmedRevenue);
-        Assert.Equal(20, all.Value.Totals.SettledRevenue);
+        using var reader = await fixture.CreateHttpClientAsync(data.EntryGate, data.Supervisor);
+        Assert.Equal(40, (await ReadDashboard(reader, "/api/Finance/payments/explorer")).GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(20, (await ReadDashboard(reader, "/api/Finance/payments/explorer?settlementStatus=Settled")).GetProperty("totalAmount").GetDecimal());
     }
 
     [SqlFact]
@@ -223,12 +223,11 @@ public sealed partial class ParkingWorkflowIntegrationTests
             { SupervisorId = data.Supervisor, FromDate = today, ToDate = today }, data.ExitGate, data.Supervisor, "Supervisor");
         Assert.Equal(30, report.Value.TotalExitTicketsAmount);
         Assert.Equal(25, report.Value.TotalExceedAmount);
-        var payments = await fixture.SendAsync(new GetFinancePayments(new() { From = paymentDate, To = paymentDate }, false),
-            data.ExitGate, data.Supervisor, "Supervisor");
-        Assert.Equal(55, payments.Value.Totals.SettledRevenue);
-        Assert.All(payments.Value.Data, x => Assert.Equal(receipt.Value.SettlementId, x.SettlementId));
-        Assert.Empty((await fixture.SendAsync(new GetFinancePayments(new() { From = fixture.Clock.BusinessDate }, false),
-            data.ExitGate, data.Supervisor, "Supervisor")).Value.Data);
+        using var reader = await fixture.CreateHttpClientAsync(data.ExitGate, data.Supervisor);
+        var payments = await ReadDashboard(reader, $"/api/Finance/payments/explorer?settlementStatus=Settled&from={paymentDate:yyyy-MM-dd}");
+        Assert.Equal(55, payments.GetProperty("totalAmount").GetDecimal());
+        Assert.All(Data(payments).EnumerateArray(), x => Assert.Equal(receipt.Value.SettlementId, x.GetProperty("settlementId").GetGuid()));
+        Assert.Equal(0, Total(await ReadDashboard(reader, "/api/Finance/payments/explorer?from=" + fixture.Clock.BusinessDate.ToString("yyyy-MM-dd"))));
     }
 
     [SqlFact]
@@ -289,14 +288,15 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var legacy = await fixture.CreateTicketAsync(data, 10, true);
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Tickets SET BasePaymentStatus=0, BasePaymentCashierId=NULL, BasePaymentConfirmedAtUtc=NULL, BasePaymentGateId=NULL WHERE Id={legacy.Id}");
         var admin = await db.Set<User>().SingleAsync(x => x.RoleId == SystemRoles.AdminRoleId);
-        var all = await fixture.SendAsync(new GetFinancePayments(new() { From = fixture.Clock.BusinessDate }, true),
-            data.EntryGate, admin.Id, "Admin", "ViewMembershipFinance");
-        var unknown = Assert.Single(all.Value.Data);
-        Assert.True(unknown.LegacyDate);
-        Assert.Null(unknown.EmployeeUserId);
-        Assert.Null(unknown.PaymentConfirmedAtUtc);
-        Assert.Null(unknown.GateId);
-        var scoped = await fixture.SendAsync(new GetFinancePayments(new(), true), data.EntryGate, data.Supervisor, "Supervisor");
-        Assert.Empty(scoped.Value.Data);
+        using var reader = await fixture.CreateHttpClientAsync(data.EntryGate, admin.Id);
+        const string path = "/api/Finance/payments/explorer?settlementStatus=Unsettled";
+        var all = await ReadDashboard(reader, path + "&missingCashier=true&missingPaymentGate=true&office=false");
+        var unknown = Assert.Single(Data(all).EnumerateArray());
+        Assert.Equal("null", unknown.GetProperty("cashierId").GetRawText());
+        Assert.Equal("null", unknown.GetProperty("confirmedAtUtc").GetRawText());
+        Assert.Equal("null", unknown.GetProperty("paymentGateId").GetRawText());
+        Assert.Equal(0, Total(await ReadDashboard(reader, path + "&missingCashier=true&from=" + fixture.Clock.BusinessDate.ToString("yyyy-MM-dd"))));
+        using var scoped = await fixture.CreateHttpClientAsync(data.EntryGate, data.Supervisor);
+        Assert.Equal(0, Total(await ReadDashboard(scoped, path)));
     }
 }

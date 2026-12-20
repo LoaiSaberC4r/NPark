@@ -252,13 +252,16 @@ internal sealed record GateAuthorization(Guid OperationId, bool Created = false,
 internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitEligibilityService eligibility,
     SubscriberEligibilityService subscribers, ITicketArchiveService archives, IOptions<GateOperationOptions> options,
     IOptions<SubscriberButtonLockOptions> lockOptions, IOptions<AutomaticVisitorEntryOptions> visitorOptions,
-    OperationalGateAccess access, IParkingFinanceLock locks,
+    OperationalGateAccess access, IParkingFinanceLock locks, IAdmissionCapacity capacity,
     ParkingBusinessClock clock, ILogger<AuthorizeGateOperationHandler> logger) : ICommandHandler<AuthorizeGateOperation, GateAuthorization>
 {
     public async Task<Result<GateAuthorization>> Handle(AuthorizeGateOperation command, CancellationToken ct)
     {
         if (!await command.AllowedAsync(access, ct))
             return Result<GateAuthorization>.Fail(OperationalGateAccess.Denied);
+        if (command.Type == GateOperationType.Entry && command.GateId is Guid entrance &&
+            !await capacity.LockAsync(entrance, ct))
+            return Result<GateAuthorization>.Fail(IAdmissionCapacity.Busy);
         if (command.Type == GateOperationType.Exit && command.TicketId is Guid exitTicket)
         {
             await locks.TicketAsync(exitTicket, ct);
@@ -342,6 +345,10 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
         if (!softwareExit && await FindControllerReservationAsync(db, numeric, ct) is { } reserved)
             return command.Type == GateOperationType.Manual
                 ? CheckPrior(reserved, gate.Id, numeric, command.Type, command.HasRequestId, logger) : Fail("GateOperationPending");
+
+        if (command.Type == GateOperationType.Entry &&
+            await capacity.CheckAsync(gate.ParkingSystemConfigurationId, ct) is { } refusal)
+            return Result<GateAuthorization>.Fail(refusal);
 
         var operation = new GateOperation(command.OperationId,
             command.TicketId, gate.Id, command.UserId, numeric, command.Type, clock.UtcNow,

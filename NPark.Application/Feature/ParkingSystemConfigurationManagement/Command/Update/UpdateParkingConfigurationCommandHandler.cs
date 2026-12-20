@@ -1,4 +1,4 @@
-﻿using BuildingBlock.Application.Abstraction;
+using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using Microsoft.Extensions.Logging;
@@ -68,6 +68,9 @@ namespace NPark.Application.Feature.ParkingSystemConfigurationManagement.Command
             {
                 if (!await _locks.MappingAsync(cancellationToken))
                     return Result.Fail(Error.Conflict("Gate.MappingBusy", "Gate dispatch in progress."));
+                // Same singleton key as GetParkingSystemConfigurationForUpdateSpecification.
+                if (!await _locks.AdmissionAsync(1, cancellationToken))
+                    return Result.Fail(NPark.Application.Services.IAdmissionCapacity.Busy);
                 var spec = new GetParkingSystemConfigurationForUpdateSpecification();
 
                 var configuration = await _parkingSystemConfigurationRepository

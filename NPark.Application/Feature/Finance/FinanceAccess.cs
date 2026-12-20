@@ -9,9 +9,9 @@ using NPark.Domain.FileNames;
 
 namespace NPark.Application.Feature.Finance;
 
-internal sealed record FinanceActor(Guid Id, Guid? GateId, bool Global, bool Parking, bool Membership);
+public sealed record FinanceActor(Guid Id, Guid? GateId, bool Global, bool Parking, bool Membership);
 
-internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAccessor http)
+internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAccessor http, OperationalGateAccess access)
 {
     internal static readonly Error Denied = Error.Security("Finance.Forbidden", "Financial access denied.");
 
@@ -34,15 +34,14 @@ internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAcc
 
         bool Has(string permission) => principal.GetPermissions().Contains(permission, StringComparer.OrdinalIgnoreCase);
         var role = await db.Set<User>().Where(u => u.Id == userId).Select(u => u.RoleId).SingleOrDefaultAsync(ct);
-        if (!settlement && role == SystemRoles.AdminRoleId && principal.IsInRole("Admin") && Has("ViewMembershipFinance"))
+        if (!settlement && role == SystemRoles.AdminRoleId && await access.DashboardAsync(principal, ct))
             return new(userId, null, true, true, true);
 
         if (role != SystemRoles.SupervisorRoleId || !principal.IsInRole("Supervisor"))
             return null;
-        var parking = gate.HasValue && Has("CollectTickets") &&
-            await db.Set<User>().AnyAsync(u => u.Id == userId && u.Role.GetPermissions
-                .Any(p => p.Permission.NameEn == "CollectTickets"), ct);
-        var membership = Has("SettleMemberships");
+        var parking = gate.HasValue && await access.CurrentAsync(GatePurpose.Balance, ct, gate) is { Supervisor: true };
+        var membership = Has("SettleMemberships") && await db.Set<User>().AnyAsync(u => u.Id == userId &&
+            u.Role.GetPermissions.Any(p => p.Permission.NameEn == "SettleMemberships"), ct);
         return parking || (!settlement && membership) ? new(userId, gate, false, parking, membership) : null;
     }
 }

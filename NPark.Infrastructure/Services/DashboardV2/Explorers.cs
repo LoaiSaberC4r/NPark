@@ -61,12 +61,11 @@ internal sealed partial class DashboardReader
             "baseamount" => Asc ? q.OrderBy(x => x.BaseAmount) : q.OrderByDescending(x => x.BaseAmount),
             _ => Asc ? q.OrderBy(x => x.CreatedAtUtc) : q.OrderByDescending(x => x.CreatedAtUtc)
         };
-        var rows = await sorted.ThenBy(x => x.Id).Skip(f.Offset()).Take(f.PageSize).Select(x => new
-        {
+        var rows = await sorted.ThenBy(x => x.Id).Skip(f.Offset()).Take(f.PageSize).Select(x => new EntryRequestRow(
             x.Id,
             x.TicketId,
             x.VehicleNumber,
-            membershipId = x.SubscriberId,
+            x.SubscriberId,
             x.GateId,
             x.UserId,
             x.ControllerId,
@@ -76,26 +75,49 @@ internal sealed partial class DashboardReader
             x.BaseAmount,
             x.PaymentConfirmedAtUtc,
             x.SettledBy,
-            settlementId = db.Set<TicketCollectionTransactionTicket>().Where(d => d.SourceRecordId == x.TicketId &&
+            db.Set<TicketCollectionTransactionTicket>().Where(d => d.SourceRecordId == x.TicketId &&
                 d.FinancialItemType == FinancialItemType.BaseTicketPayment).Select(d => (Guid?)d.TicketCollectionTransactionId).FirstOrDefault(),
             x.ResourcesReserved,
             x.CurrentOperationId,
             x.CreatedAtUtc,
             x.CompletedAtUtc,
-            x.LprCaptureId
-        }).ToListAsync(ct);
+            x.LprCaptureId)).ToListAsync(ct);
         if (id == null) return Reply(rows, await q.CountAsync(ct));
         if (rows.Count == 0) return null;
         var row = rows.Single();
-        nav["attempts"] = Link("GateOperations", new { entryRequestId = id });
+        nav["attempts"] = Link("GateOperations", new OperationFilters(EntryRequestId: id));
         nav["gate"] = Detail("Gate", row.GateId);
         nav["user"] = Detail("Employee", row.UserId);
         if (row.CurrentOperationId is Guid operationId) nav["currentOperation"] = Detail("GateOperation", operationId);
-        if (row.settlementId is Guid settlementId) nav["settlement"] = Link("Settlements", new { settlementId });
-        nav["payments"] = Link("Payments", new { row.TicketId });
+        if (row.SettlementId is Guid settlementId) nav["settlement"] = Link("Settlements", new MoneyFilters(SettlementId: settlementId));
+        nav["payments"] = Link("Payments", new MoneyFilters(TicketId: row.TicketId));
         if (row.Status == EntryRequestStatus.Issued) nav["ticket"] = Detail("Ticket", row.TicketId);
-        if (row.membershipId is Guid member) nav["membership"] = Detail("Membership", member);
+        if (row.MembershipId is Guid member) nav["membership"] = Detail("Membership", member);
         return Reply(row);
+    }
+
+    // One grouped query per page, independent of sanction count. The session SQL never computes revenue.
+    private async Task AttachPayments(IReadOnlyList<TicketSession> rows)
+    {
+        if (rows.Count == 0) return;
+        var ids = rows.Select(x => x.TicketId).ToArray();
+        var totals = await Payments().Where(p => p.Category != PaymentCategory.Membership && ids.Contains(p.ReferenceId))
+            .GroupBy(p => p.ReferenceId).Select(g => new
+            {
+                Id = g.Key,
+                Base = g.Sum(p => p.Category == PaymentCategory.Base ? p.Amount : 0),
+                Sanction = g.Sum(p => p.Category == PaymentCategory.Sanction ? p.Amount : 0),
+                Status = g.Max(p => p.Category == PaymentCategory.Base ? (int?)p.SettlementStatus : null),
+                Receipt = g.Max(p => p.Category == PaymentCategory.Base ? p.SettlementId : null)
+            }).ToDictionaryAsync(x => x.Id, ct);
+        foreach (var row in rows)
+        {
+            if (!totals.TryGetValue(row.TicketId, out var total)) continue;
+            row.ConfirmedBaseAmount = total.Base;
+            row.ConfirmedSanctionAmount = total.Sanction;
+            row.SettlementStatus = (SettlementState?)total.Status;
+            row.BaseSettlementId = total.Receipt;
+        }
     }
 
     private async Task<DashboardResponse?> Tickets(Guid? id)
@@ -118,8 +140,7 @@ internal sealed partial class DashboardReader
             if (f.AsOfUtc != null)
             {
                 // The current ticket and settlement state may post-date a historical snapshot.
-                return Reply(rows.Select(x => new
-                {
+                return Reply(rows.Select(x => new HistoricalVehicle(
                     x.TicketId,
                     x.RecordType,
                     x.EntryRequestId,
@@ -131,20 +152,21 @@ internal sealed partial class DashboardReader
                     x.LegacyEntry,
                     x.DurationMinutes,
                     x.Inside,
-                    x.DrillDown
-                }), await q.CountAsync(ct));
+                    x.DrillDown)), await q.CountAsync(ct));
             }
+            await AttachPayments(rows);
             return Reply(rows, await q.CountAsync(ct));
         }
         var ticket = await SessionView("All").SingleOrDefaultAsync(x => x.TicketId == id, ct);
         if (ticket == null) return null;
+        await AttachPayments([ticket]);
         if (ticket.LegacyEntry || ticket.LegacyExit) legacy++;
         if (ticket.IssuedAtUtc == null) warnings.Add("IssuanceTimeMissing");
         var payments = await Payments().Where(x => x.Category != PaymentCategory.Membership && x.ReferenceId == id)
             .OrderBy(x => x.Category).ThenByDescending(x => x.ConfirmedAtUtc).ThenBy(x => x.SourceRecordId).Take(10).ToListAsync(ct);
         var operations = await Rows<GateOperation>().Where(x => x.TicketIdSnapshot == id)
             .OrderByDescending(x => x.CreatedAtUtc).ThenBy(x => x.Id).Take(10)
-            .Select(x => new { x.Id, x.Status, x.Type, x.CompletionMode, x.ErrorCode, x.CreatedAtUtc }).ToListAsync(ct);
+            .Select(x => new RelatedOperation(x.Id, x.Status, x.Type, x.CompletionMode, x.ErrorCode, x.CreatedAtUtc)).ToListAsync(ct);
         var attachments = await Rows<TicketAttachment>().Where(x => x.TicketId == id).Select(x => x.Id)
             .Concat(Rows<TicketArchiveAttachment>().Where(x => x.TicketArchiveId == id).Select(x => x.Id))
             .OrderBy(x => x).Take(10).ToListAsync(ct);
@@ -153,10 +175,10 @@ internal sealed partial class DashboardReader
             .Union(Rows<LprCaptureReceipt>().Where(x => x.TicketId == id).Select(x => x.CaptureId))
             .OrderBy(x => x).Take(10).ToListAsync(ct);
         nav["timeline"] = Detail("Timeline", ticket.TicketId);
-        nav["payments"] = Link("Payments", new { ticketId = id });
-        nav["sanctions"] = Link("Payments", new { ticketId = id, paymentCategory = "Sanction" });
-        nav["settlements"] = Link("Settlements", new { ticketId = id });
-        nav["operations"] = Link("GateOperations", new { ticketId = id });
+        nav["payments"] = Link("Payments", new MoneyFilters(TicketId: id));
+        nav["sanctions"] = Link("Payments", new MoneyFilters(TicketId: id, PaymentCategory: PaymentCategory.Sanction));
+        nav["settlements"] = Link("Settlements", new MoneyFilters(TicketId: id));
+        nav["operations"] = Link("GateOperations", new OperationFilters(TicketId: id));
         if (ticket.EntryRequestId is Guid request) nav["entryRequest"] = Detail("EntryRequest", request);
         if (ticket.MembershipId is Guid member) nav["membership"] = Detail("Membership", member);
         nav["entryEmployee"] = Detail("Employee", ticket.EntryEmployeeId);
@@ -165,14 +187,12 @@ internal sealed partial class DashboardReader
         if (ticket.ExitOperationId is Guid exitOperation) nav["exitOperation"] = Detail("GateOperation", exitOperation);
         nav["entryGate"] = Detail("Gate", ticket.EntryGateId);
         if (ticket.ExitGateId is Guid exit) nav["exitGate"] = Detail("Gate", exit);
-        return Reply(new
-        {
+        return Reply(new TicketDetail(
             ticket,
-            hasCard = !string.IsNullOrEmpty(ticket.CardNumber),
+            !string.IsNullOrEmpty(ticket.CardNumber),
             payments,
             operations,
-            attachmentIds = attachments,
-            captureIds = captures
-        });
+            attachments,
+            captures));
     }
 }

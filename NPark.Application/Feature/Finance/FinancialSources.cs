@@ -21,7 +21,6 @@ public sealed class FinancialSource
     public Guid? GateId { get; init; }
     internal Guid? EntryGateId { get; init; }
     public DateTime? ConfirmedUtc { get; init; }
-    public DateOnly? RecordedDate { get; init; }
     public PriceType? PricingMode { get; init; }
     public bool Settled { get; init; }
     public Guid? SettlementId { get; init; }
@@ -31,7 +30,7 @@ public sealed class FinancialSource
 
     internal PaymentLine Line(ParkingBusinessClock clock) => new(Category.ToString(), SourceRecordId, Source.ToString(),
         ReferenceId, Amount, EmployeeUserId, GateId, ConfirmedUtc is DateTime utc ? DateTime.SpecifyKind(utc, DateTimeKind.Utc) : null,
-        RecordedDate ?? (ConfirmedUtc is DateTime paid ? DateOnly.FromDateTime(clock.ToBusinessTime(paid)) : null),
+        ConfirmedUtc is DateTime paid ? DateOnly.FromDateTime(clock.ToBusinessTime(paid)) : null,
         ConfirmedUtc == null, PricingMode?.ToString(), Settled, SettlementId, Ambiguous);
 }
 
@@ -80,8 +79,8 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
             {
                 Category = PaymentCategory.Base, Source = PaymentSource.PendingEntry, SourceRecordId = t.TicketId,
                 ReferenceId = t.TicketId, Amount = t.BaseAmount, EmployeeUserId = t.UserId, GateId = t.GateId, EntryGateId = t.GateId,
-                ConfirmedUtc = t.PaymentConfirmedAtUtc, RecordedDate = null, PricingMode = t.PricingMode,
-                Settled = t.SettledBy != null, SettlementId = null, SupervisorId = t.SettledBy, Subscriber = false,
+                ConfirmedUtc = t.PaymentConfirmedAtUtc, PricingMode = t.PricingMode,
+                Settled = t.SettledBy != null, SettlementId = null, SupervisorId = t.SettledBy, Subscriber = t.SubscriberId != null,
                 Ambiguous = t.Status == EntryRequestStatus.Issued || t.PricingMode != PriceType.Enter ||
                     db.Set<Ticket>().Any(x => x.Id == t.TicketId) || db.Set<TicketArchive>().Any(x => x.Id == t.TicketId)
             });
@@ -90,7 +89,6 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
             Category = PaymentCategory.Base, Source = PaymentSource.Ticket, SourceRecordId = t.Id,
             ReferenceId = t.Id, Amount = t.Price, EmployeeUserId = t.BasePaymentCashierId, GateId = t.BasePaymentGateId, EntryGateId = t.GateId,
             ConfirmedUtc = t.BasePaymentConfirmedAtUtc,
-            RecordedDate = t.BasePaymentConfirmedAtUtc == null ? DateOnly.FromDateTime(t.StartDate) : null,
             PricingMode = t.PricingModeSnapshot, Settled = t.IsCollected || t.CollectedBy != null, SettlementId = null,
             SupervisorId = t.CollectedBy, Subscriber = t.IsSubscriber,
             Ambiguous = !t.IsCashierCollected || t.BasePaymentGateId == null || t.BasePaymentCashierId == null ||
@@ -104,8 +102,6 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
             Category = PaymentCategory.Base, Source = PaymentSource.Archive, SourceRecordId = t.Id,
             ReferenceId = t.Id, Amount = t.Price, EmployeeUserId = t.BasePaymentCashierId, GateId = t.BasePaymentGateId, EntryGateId = t.GateId,
             ConfirmedUtc = t.BasePaymentConfirmedAtUtc,
-            RecordedDate = t.BasePaymentConfirmedAtUtc == null
-                ? DateOnly.FromDateTime(t.PricingModeSnapshot == PriceType.Exit ? t.EndDate : t.StartDate) : null,
             PricingMode = t.PricingModeSnapshot, Settled = t.IsCollected || t.CollectedBy != null, SettlementId = null,
             SupervisorId = t.CollectedBy, Subscriber = t.IsSubscriber,
             Ambiguous = !t.IsCashierCollected || t.BasePaymentGateId == null || t.BasePaymentCashierId == null ||
@@ -120,7 +116,6 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
                 Category = PaymentCategory.Sanction, Source = PaymentSource.Sanction, SourceRecordId = t.Id,
                 ReferenceId = t.TicketIdSnapshot, Amount = t.ExceedAmount, EmployeeUserId = t.PaymentCashierId ?? t.UserCollectId,
                 GateId = t.PaymentGateId ?? t.GateId, EntryGateId = t.TicketGateId, ConfirmedUtc = t.PaymentConfirmedAtUtc,
-                RecordedDate = t.PaymentConfirmedAtUtc == null ? DateOnly.FromDateTime(t.CreatedAt) : null,
                 PricingMode = null, Settled = t.SuperVisorCollectorId != null, SettlementId = null,
                 SupervisorId = t.SuperVisorCollectorId, Subscriber = t.IsSubscriber,
                 Ambiguous = (t.SuperVisorCollectorId != null) != (t.SuperVisorCollectedAt != null) ||
@@ -132,7 +127,7 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
             {
                 Category = PaymentCategory.Membership, Source = PaymentSource.Membership, SourceRecordId = t.Id,
                 ReferenceId = t.MembershipId, Amount = t.Amount, EmployeeUserId = t.ReceivedByUserId,
-                GateId = t.GateId, EntryGateId = null, ConfirmedUtc = t.PaymentConfirmedAtUtc, RecordedDate = t.BusinessDate,
+                GateId = t.GateId, EntryGateId = null, ConfirmedUtc = t.PaymentConfirmedAtUtc,
                 PricingMode = null, Settled = t.SettlementId != null, SettlementId = t.SettlementId,
                 SupervisorId = null, Subscriber = true, Ambiguous = false
             });
@@ -158,7 +153,7 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
                {
                    Category = p.Category, Source = p.Source, SourceRecordId = p.SourceRecordId,
                    ReferenceId = p.ReferenceId, Amount = p.Amount, EmployeeUserId = p.EmployeeUserId,
-                   GateId = p.GateId, ConfirmedUtc = p.ConfirmedUtc, RecordedDate = p.RecordedDate,
+                   GateId = p.GateId, ConfirmedUtc = p.ConfirmedUtc,
                    PricingMode = p.PricingMode, Settled = p.Settled || detail != null,
                    SettlementId = detail == null ? p.SettlementId : detail.TicketCollectionTransactionId,
                    SupervisorId = p.SupervisorId, Subscriber = p.Subscriber,
@@ -185,12 +180,12 @@ public sealed class FinancialSources(IDbContextProvider provider, ParkingBusines
         if (from is DateOnly first)
         {
             var start = clock.StartOfDayUtc(first);
-            q = q.Where(x => x.RecordedDate >= first || x.RecordedDate == null && x.ConfirmedUtc >= start);
+            q = q.Where(x => x.ConfirmedUtc >= start);
         }
         if (to is DateOnly last)
         {
             var end = clock.StartOfDayUtc(last.AddDays(1));
-            q = q.Where(x => x.RecordedDate <= last || x.RecordedDate == null && x.ConfirmedUtc < end);
+            q = q.Where(x => x.ConfirmedUtc < end);
         }
         return q;
     }

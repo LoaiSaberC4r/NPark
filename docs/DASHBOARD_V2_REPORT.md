@@ -1,81 +1,153 @@
-# NPARK-BE-DASHBOARD-V2 implementation and verification
+# NPARK-BE-DASHBOARD-03 implementation report
 
-20 December 2026 · Local branch `codex/npark-be-dashboard-v2` · **Release blocked by admission enforcement**
+20 December 2026 · `codex/npark-be-dashboard-03` · Backend
 
-The solution builds and the [isolated runs](TEST_RESULTS.md#npark-be-dashboard-v2) cover all 234 discovered cases, including 11 dashboard cases. All passed. The admission test confirms the existing race. With one warm local HTTP client, P95 was 47.7 ms for overview, 12.6 ms for Inside, 46.6 ms for finance summary and 206.4 ms for three business dates of occupancy history. No EF model change was required.
+## Recommendation
 
-## Baseline and compatibility
+**Ready for coordinated integration testing. Hold production release.** Admin Dashboard V2 is now the only NPark dashboard. Admission uses one facility lock and a persistent count of authorized entries. Customer payments, settlement evidence and all-date open balances have distinct, navigable populations. The full SQL Server and simulated MQTT run passed 238 of 238 cases against the same build.
 
-The [specified backend](https://github.com/LoaiSaberC4r/NPark) and the [checkout origin](https://github.com/NileTronixRepositories/NPark) both resolved master to `d044c0621d0878b8674e0cc3fb29d6411b7d1210`, identical to the reviewed commit. GitHub returned 16 merged PRs and no open PR. Relevant changes included [software exit #8](https://github.com/LoaiSaberC4r/NPark/pull/8), [ticket issuance #10](https://github.com/LoaiSaberC4r/NPark/pull/10), [membership #11](https://github.com/LoaiSaberC4r/NPark/pull/11), [finance #12](https://github.com/LoaiSaberC4r/NPark/pull/12), [pricing hierarchy #13](https://github.com/LoaiSaberC4r/NPark/pull/13), [entry #14](https://github.com/LoaiSaberC4r/NPark/pull/14), [exit #15](https://github.com/LoaiSaberC4r/NPark/pull/15) and [anonymous LPR #16](https://github.com/LoaiSaberC4r/NPark/pull/16).
+Before rollout, migrate Angular, obtain an explicit decision on unavailable capacity and validate peak contention on representative infrastructure. Parallel overview latency exceeded the earlier proposed target. The branch is local and uncommitted. No merge, deployment, firmware work, Angular changes or production data changes were performed.
 
-The [Angular main branch](https://github.com/NileTronixRepositories/NParkAngular) was inspected at `c8c8104219ca6839fbd96a30f52a5ea3dce02857`. Compared with `abe73c693053ba5097fa93bad57b57c5a5963135`, the overview component, translations and tour changed. The overview service still calls GET /dashboard with from/to, normalizes the flat fields, and fetches legacy ticket and membership lists. The V1 controller, DashboardService and DashboardDto remain unchanged. No frontend edit, remote push, merge, migration deployment or physical gate command was made.
+[API and KPI reference](DASHBOARD_V2.md) · [Breaking changes](API_CONTRACT_CHANGES.md) · [Angular migration](FRONTEND_INTEGRATION.md) · [Tests, build identity and timings](TEST_RESULTS.md)
 
-## Findings and dispositions
+## Baseline and findings
 
-| ID | Severity | Root cause and actual behavior | Expected behavior and change |
-|---|---|---|---|
-| DB-01 | Blocker | EntryPreparationService.StartAttemptAsync checks resource conflicts but never compares admissions with AllowedParkingSlots. Distinct gates can reserve the last slot twice | Serialize admissions by facility. No workflow change in this branch. CapacityNow returns null admission figures |
-| DB-02 | High | DashboardService.GetDashboardAsync starts Inside from Tickets, omitting the successful request ACK before EntryCompletionService.IssueAsync | SessionRows includes one correlated ACK, suppresses it on issuance, removes confirmed exits before archival and excludes manual commands |
-| DB-03 | High | GetDashboardAsync substitutes zero for missing capacity and combines live and period metrics | Overview separates nullable physical capacity, free estimate, actual admission uncertainty and live operational counts |
-| DB-04 | High | GetDashboardAsync counts issuance by StartDate and computes duration from StartDate to EndDate | Traffic uses request completion for issuance, the confirmed entry and the correlated exit outcome. Legacy use is flagged |
-| DB-05 | High | Legacy financial labels describe collection without a separate settlement-date cohort and cannot navigate to matching ledger lines | Finance uses FinancialSources.Query for payments and receipt details for settlement activity. Separate cashier, supervisor, gate and office dimensions |
-| DB-06 | Medium | Legacy gate summaries omit ACK state, hardware latency, uncertain outcomes and broker evidence | Gates includes configured idle gates, distinguishes software exits and measures hardware outcomes. No authoritative controller liveness signal exists |
-| DB-07 | Medium | Current subscription counts and payment history alone cannot count free renewals or recover overwritten expiration events | MembershipSummary and MembershipChart use stored MembershipHistory and fee snapshots. Expiration events remain unavailable |
-| DB-08 | High | The V1 service executes separate mutable-table counts outside its finance read transaction. An issuance or archive can cross statements | DashboardReader.ReadAsync uses one transaction and one reference clock per response, including grouped projections and page totals |
-| DB-09 | Medium | The existing explorer and report APIs do not all accept a shared time basis, historical as-of or combined active/archive identity | SessionView, RequestView, MemberView, OperationView and MoneyRows bind KPI populations to paged lookups, history and related records |
-| DB-10 | High | RealtimeNotifier and NotificationAudience support scoped business messages but provide no comprehensive dashboard refresh signal | DashboardCommits, DashboardChanges and DashboardBroadcast send coalesced hints only after successful persistence, with separate subscription readiness alerts |
-| DB-11 | High | The dashboard permission alone does not express ticket and membership history read requirements. Supervisor settlement history is deliberately restricted | V2 verifies current administrator and grants in SQL and claims. The new admin receipt explorer preserves supervisor routes. No bypass of V1 was demonstrated |
-| DB-12 | Medium | Historical traffic charts, opening occupancy, percentiles, alerts and event navigation were absent from V1 | Activity, Alerts, TrafficAnalytics and FinancialAnalytics use persisted sources and mark evidence limitations |
+The reviewed branch `origin/codex/npark-be-dashboard-v2` pointed at `f212755b8c44bd8a10645f124f364d430278a8c1`. [PR 17](https://github.com/LoaiSaberC4r/NPark/pull/17) was already merged. Fetched master `4aa9a6985cd9e80639db284b989324e1abfe3caa` had the same tree. No conflicting master changes were present at inspection. The new branch starts at the reviewed head.
 
-### Source references
+| Confirmed cause | Correction |
+|---|---|
+| Locks for a gate, cashier, vehicle or card allowed independent entrances to authorize the last space simultaneously. The dashboard could report physical free space while an operation was pending. | Serialize new authorizations across the configuration. Use the same occupancy and commitment projections in the command and overview. |
+| Historical fallback dates in financial queries could move undated evidence into a dated customer cohort. Independent ticket calculations and employee lists could disagree. | Use confirmed payment UTC only for dated payments. Derive ticket payment totals, open balances and reporting from the canonical sources. Read actual settlement lines on their own date axis. |
+| Missing group keys became omitted filters, which broadened a drill-down to the entire population. An administrative explorer alone would have excluded authorized supervisors. | Add explicit missing-key predicates and scope the finance queries before computing totals, groups, identifiers or pages. |
+| The untyped data and filter fields hid real response shapes. Multiple dashboard contracts exposed competing calculations. | Use named section records, typed navigation, route-specific query validation and OpenAPI schemas. Remove the old controller, DTOs, registration, service and former finance queries. |
 
-| Findings | Baseline evidence | Implementation |
-|---|---|---|
-| DB-01 | [StartAttemptAsync](../NPark.Application/Services/EntryPreparationService.cs), [manual preparation](../NPark.Application/Feature/TicketsManagement/Command/Add/PrepareManualEntry.cs), [automatic issuance](../NPark.Application/Feature/TicketsManagement/Command/Add/IssueAutomaticVisitorTicket.cs), [retry](../NPark.Application/Feature/TicketsManagement/Command/Add/EntryRequestActions.cs) | [CapacityNow and Overview](../NPark.Infrastructure/Services/DashboardV2/OverviewAndTraffic.cs) and [race fixture](../NPark.Tests/DashboardV2Tests.cs) |
-| DB-02–04 | [GetDashboardAsync](../NPark.Infrastructure/Services/DashboardService.cs) and [RecordOutcomeAsync, IssueAsync](../NPark.Application/Services/EntryCompletionService.cs) | [SessionView and TrafficRows](../NPark.Infrastructure/Services/DashboardV2/SessionRows.cs), [Traffic and Durations](../NPark.Infrastructure/Services/DashboardV2/OverviewAndTraffic.cs) |
-| DB-05 | [FinancialSources.Query](../NPark.Application/Feature/Finance/FinancialSources.cs) and [FinanceQueries.Handle](../NPark.Application/Feature/Finance/FinanceQueries.cs) | [Payments, SettlementLines, MoneyPage and Finance](../NPark.Infrastructure/Services/DashboardV2/Finance.cs) |
-| DB-06–07 | [GetDashboardAsync](../NPark.Infrastructure/Services/DashboardService.cs), [Acknowledge](../NPark.Domain/Entities/GateOperation.cs), [MembershipHistory.Record](../NPark.Domain/Entities/MembershipHistory.cs) | [Gates and OperationView](../NPark.Infrastructure/Services/DashboardV2/Gates.cs), [MemberView and Lifecycle](../NPark.Infrastructure/Services/DashboardV2/Memberships.cs) |
-| DB-08–09 | [GetDashboardAsync](../NPark.Infrastructure/Services/DashboardService.cs) and [V1 controller](../NPark.Api/Controllers/DashboardController.cs) | [ReadAsync](../NPark.Infrastructure/Services/DashboardV2/DashboardReader.cs), [Tickets and Entries](../NPark.Infrastructure/Services/DashboardV2/Explorers.cs), [V2 controller](../NPark.Api/Controllers/DashboardV2Controller.cs) |
-| DB-10–11 | [InvalidateAsync](../NPark.Api/RealTime/RealtimeNotifier.cs), [DashboardAsync](../NPark.Application/Services/OperationalGateAccess.cs) | [SavedChanges and TransactionCommitted](../NPark.Infrastructure/Services/DashboardV2/DashboardCommits.cs), [ExecuteAsync](../NPark.Api/RealTime/DashboardBroadcast.cs), [ConnectAsync and DashboardV2GroupsAsync](../NPark.Api/RealTime/NotificationAudience.cs), [DashboardQueryHandler.Handle](../NPark.Application/Feature/Dashboard/DashboardQuery.cs) |
-| DB-12 | [GetDashboardAsync](../NPark.Infrastructure/Services/DashboardService.cs) | [TrafficChart and History](../NPark.Infrastructure/Services/DashboardV2/TrafficAnalytics.cs), [FinanceChart and MembershipChart](../NPark.Infrastructure/Services/DashboardV2/FinancialAnalytics.cs), [Activity](../NPark.Infrastructure/Services/DashboardV2/Activity.cs) and [Alerts](../NPark.Infrastructure/Services/DashboardV2/Alerts.cs) |
+## Admission and lifecycle
 
-### Capacity blocker and command-side correction
+`AdmissionCapacity` reads persisted configuration, `ParkingSessions.Inside` and ticket-backed Pending or Published entry operations. The early transaction-owned exclusive SQL application lock uses `NPark:Entry:admission:{ParkingSystemConfigurationId}` with a ten-second timeout. It precedes new-attempt range checks. The authorization check reenters the lock before persisting a fresh operation, and commit or rollback releases it. The supported singleton configuration writer takes the same key for configuration 1. No client reading can reserve a slot.
 
-The manual visitor and subscriber paths in PrepareManualEntry, the hardware visitor path in IssueAutomaticVisitorTicket and the retry handler in EntryRequestActions all reach StartAttemptAsync. A serializable QR lookup and unique indexes on identity, card, subscriber, controller and ticket resources do not meter facility-wide slots. There is no authoritative unlimited flag.
+Manual, subscriber, hardware-triggered, retry and earlier ticket-based paths are covered. Replays preserve the original operation. A successful correlated ACK counts inside before issuance. Archived successors suppress live duplicates. A successful exit ACK or software completion releases occupancy. Failed, TimedOut and Unknown release commitments without erasing payment evidence. A fresh attempt needs another check. Existing terminal-state and late-ACK handling remains in force. No new outbound MQTT behavior was added.
 
-The isolated test `DashboardV2LastSlotIsNotEnforcedAcrossEntrances` used capacity 2, one confirmed vehicle, two different entrance controllers, cashiers, plates and request IDs. Both requests acquired resource reservations. SQL can return Common.Conflict on the first race. The test retries only that transient conflict with the same request ID. Two eligible reservations persist even though just one physical space remains. The test does not actuate hardware. This is a characterization test and must change when enforcement is introduced.
+The [capacity contract](DASHBOARD_V2.md#admission-decisions) lists field definitions and error codes. A reduction never cancels commitments or evicts occupants. Full and over-capacity use occupants plus commitments. Physical percentage uses occupants only. Missing, invalid or conflicting limits block new admissions pending approval. Multiple independent facilities in one database need a separate partitioning policy. TimedOut and Unknown provide operational warnings and cannot establish actual movement.
 
-A separately approved correction should take a shared facility admission lock before authorizing a new attempt, read capacity and a single count of confirmed occupants plus outstanding admission commitments, then reserve or reject atomically. Reuse the reservation across ACK and issuance. Release only on a definitive non-entry outcome or confirmed exit. Define recovery for unknown delivery, retries, legacy tickets, missing capacity and operator overrides. Cover all entry paths and the last-slot race with one winner, including interleaved exit and retry. Reuse that authoritative calculation for dashboard admission availability.
+## Financial integrity and access
 
-## Contract, navigation and real-time behavior
+The shared `FinancialSources.Query` suppresses superseded base payments before applying dimensions. Base is keyed by original TicketId through request, active and archive stages. Sanctions and membership fees each keep individual transaction IDs. The identity is category plus sourceRecordId. An assessed penalty alone contributes no payment. An immutable parking collection detail wins over a contradictory flag and disagreement is reviewable. Missing confirmation dates remain available to all-date reads. No business timestamp was backfilled.
 
-The [integration contract](DASHBOARD_V2.md) is the API inventory, KPI reference, navigation matrix, response field guide and Angular handover. The 22 new GET routes plus the additional finance and staff lookups share the MediatR DashboardQuery and response envelope. Swagger restricts the query fields to the selected operation. The data slot is polymorphic and the integration guide describes each payload and view. Existing balances, ledger, pricing, configuration and legacy endpoints retain their own authorization. V2 does not expose file locations, credentials, full card output or national IDs.
+`Payments` and `SettlementLines` feed the scoped `MoneyRows` queries. Summary, trends, ticket details, balances, employee profiles, gate revenue and membership analytics share the respective payment or receipt evidence. Customer revenue is base plus sanction plus membership. Settled, Unsettled and Unresolved partition the customer cohort at read time. Receipt sums use persisted detail amounts and actual settlement time, with legacy collection time converted from Cairo where necessary. Receipt activity and payment revenue must never be added. Current outstanding uses all-date open payments, including eligible undated payments. Group drill-downs preserve each selected dimension, including null keys. Office means membership without a gate.
 
-The command path only gained observational EF interceptors and ACK subscription state-change hints. The existing gate protocol, ACK deadline, completion modes, reservation semantics, payment rules and archival behavior remain unchanged. Configured software exits are supported in the reviewed branch. Site policy for enabling that mode was not supplied. Confirm the deployment setting with operations. There is no evidence that a published heartbeat proves the controller is online.
+FinanceAccess checks the database role and grants against authenticated claims. The operational balance gate check retains supervisor permissions and existing cashier session rules for the widget. Administrative profiles require Read. A supervisor cannot acquire admin details by following a payment ID. Own parking receipt history and request recovery remain separate from scoped line exploration. See the [access matrix](DASHBOARD_V2.md#access-and-protocol).
 
-## Financial and operational evidence
+## Final API and removal evidence
 
-- In the lifecycle fixture, a paid EGP 15 request survives rejection and retry. An ACK increases Inside from 1 to 2 before a second active ticket exists. Issuance keeps Inside at 2. Exit ACK lowers Inside to 1 and archival keeps it at 1. Concurrent HTTP reads during both transitions return the same payment and occupancy populations. A 60-second confirmed stay produces 1 minute despite an earlier StartDate.
-- A separate software exit confirms EGP 30 at the exit gate and pays distinct EGP 25 and EGP 50 sanctions. Replay retains the two transaction IDs. The three-line total remains EGP 105 after archival and during concurrent settlement. One receipt and one activity event both reconcile to EGP 105. The entrance gate has no attributed payments in that period. The software exit records no hardware ACK.
-- An EGP 20 payment from the prior day appears settled in its original cohort and in today's receipt activity. A replay does not create a second receipt. Two EGP 25 office payments plus a free renewal give EGP 50 in membership revenue, two renewal events and the original paid plan's attribution. The balance API is called without date bounds.
-- An EGP 20 legacy payment without a cashier, payment gate or confirmation time is explicitly discoverable as undated, ambiguous and unattributed. The duration fixture keeps a valid 75-minute fallback, excludes a negative sample and reports two fallbacks.
-- The SignalR fixture verifies rollback suppression, post-commit delivery on two successive authenticated admin connections and exclusion of a connected gate cashier. An injected delivery failure leaves an EGP 37 payment readable in a new HTTP request. The test publisher recorded no frames during polling. A separate midnight transition assigns a subscriber entry to the date of its ACK and issuance to the following date.
+| Disposition | Routes |
+|---|---|
+| Retain and type | All 22 GETs under `/api/Dashboard/v2`. [Full path, input and result inventory](DASHBOARD_V2.md#inventory) |
+| Retain and expand | GET `/api/User/{id}/financial-profile`, GET `/api/Finance/payments/explorer` and GET `/api/Finance/settlements/explorer`. The two explorers use the financial access boundary |
+| Introduce | GET `/api/Finance/balances` with paged cashier/gate groups and all-date totals |
+| Remove | GET `/api/Dashboard`, GET `/api/Finance/payments`, GET `/api/Finance/unsettled` and GET `/api/Finance/employees`. Use section reads, Payments, Payments with settlementStatus=Unsettled and balances respectively |
+| Preserve | GET `/api/Finance/gate-outstanding-balance`, GET `/api/Finance/settlements`, GET `/api/Finance/settlements/{id}` and GET `/api/Finance/settlements/by-request/{requestId}`. POST `/api/Finance/settlements/preview` and POST `/api/Finance/settlements`, existing membership operations and all recovery contracts continue |
+
+The solution-wide search covered tracked and new files. There are no NPark V1 services, aliases, DI registrations, compatibility DTOs or alternate payment-list handlers. A checked-in text export also contained the old controller, DTOs, registration and service. Those sections alone were removed from the export. CRM DashboardController and AdminDashboardDto are independent. Membership's own PaymentFilter still serves its ledger. References to retired paths in NPark tests are negative assertions. OpenAPI verifies absence and the HTTP tests verify the routes no longer resolve.
+
+```powershell
+rg -n '\b(IDashboardService|DashboardService|GetDashboardAsync|DashboardDto|GateTicketsSummaryDto|GetFinancePayments|GetEmployeeBalances|FinancePage)\b' --glob '!docs/**'
+rg -n 'DashboardController|PaymentFilter' NPark.Api NPark.Application NPark.Infrastructure NPark.Tests
+git diff --check
+```
+
+## Snapshots, navigation and refresh
+
+A typed response reports when it was generated, whether the data is current, historical or mixed, the actor's access scope, time basis and completeness. Optional data remains nullable. Payment quality identifies undated and ambiguous counts and amounts. Decimal amounts are JSON numbers and hardware command IDs are decimal strings. Counts use `pagination.totalItems`. Page size cannot exceed 100. At a stable state the published population links reproduce counts and whole-population amounts. Separate requests have separate snapshots. The [navigation matrix](DASHBOARD_V2.md#kpi-and-navigation-matrix) identifies links for both parts of compound KPIs.
+
+Historical occupancy uses lifecycle intervals. Legacy local timing is marked. Missing historical capacity, unsupported expiration events and definitive controller connectivity remain unavailable. SignalR invalidation is emitted for committed writes and scoped to authorized audiences. Subscription readiness is communication evidence only. The in-process queue can coalesce or lose hints. Reconnect, rollover and resume must refetch authorized REST state. Dashboard reads have no gate dispatch path.
 
 ## Database and performance
 
-EF Core 9.0.10 tooling reported no model changes. Last migration is `20261216192346_ExitCaptureReceipts`. The V2 projections use existing tables, keys and indexes. No new migration, index, database option, persistent view or startup change is required. Fixture databases use real migrations. The generated idempotent script stayed in the local temporary directory. Production schema and data were not inspected.
+There is no schema change, migration, migration script, data rewrite or isolation setting change. EF reported no pending model changes. Existing migrations, startup migration control, RowVersion, constraints, financial uniqueness, resource reservations and command sequencing remain intact.
 
-The reader uses SQL Server SNAPSHOT when already enabled, otherwise SERIALIZABLE. The latter can delay writes on large ranges. No database settings are changed. Independent REST calls are fresh snapshots. MQTT readiness is a point-in-time process observation outside SQL. SQL Server's Egypt Standard Time zone must agree with the application's Africa/Cairo rules. Keep the host and SQL time-zone data current.
+`DashboardReader.ReadAsync` validates basic inputs before opening a transaction, uses SNAPSHOT where enabled and otherwise SERIALIZABLE. LocalDB reported snapshot isolation OFF. Reads use projections, grouped SQL, bounded pages and capped previews. Ticket money is grouped for the page rather than loaded per ticket. Period breakdowns aggregate financial dimension combinations before constructing groups. No dirty reads are used.
 
-A composable UNION ALL gives archive precedence and removes superseded requests. Correlated operation lookups use ticket ID and type. EF composes WHERE, GROUP BY, page counts, OFFSET/FETCH and bounded previews. Historical occupancy combines a pre-period count with grouped event deltas, an ordered SQL window and elapsed-time integrals. Charts transfer hourly aggregates instead of session lists. Median and P90 read only the ranked middle samples and nearest rank. Receipt lines are grouped independently of the current source flags.
+The local review sampled cached SQL Server execution plans and query statistics while disposable test databases were alive. Plans used `IX_GateOperations_TicketIdSnapshot_Type`, `IX_GateOperations_Status_CreatedAtUtc`, `IX_PendingEntryRequests_TicketId` and ticket/archive primary keys. In the timing repeat, a sampled session count reached 672 logical reads and a historical session query reached 34,369. These are per-statement observations, not per-request totals or production estimates. No new index was justified by that fixture alone.
 
-The first warm local run measured overview P95 of 356.0 ms. Cached SQL Server plans and query statistics showed 16,418 logical reads on a representative live duration select, including archive work. Applying an explicit record-type restriction to live views allowed the optimizer to remove that branch. The comparable query then used 659 logical reads. No index was justified by this fixture.
+All 238 isolated cases passed, including the one-slot race, permission revocation, receipt ownership, lifecycle transitions, paging, typed schemas and post-commit delivery. Default solution testing separately passed 107 and skipped 131. EF and whitespace checks passed. Overview P95 was 153.2 ms alone and 1,925.5 ms with seven workers sharing the host. A concurrent read, exit and entry took 1,134.1 ms for the initial overlap. See [measurements and limits](TEST_RESULTS.md#performance-and-limits). SERIALIZABLE can block admissions or finance writers during large aggregates. Measure lock waits, deadlocks, admission rejection rates and write latency under same-database load before considering index or isolation changes. The suite is not a production load certification.
 
-The performance fixture uses one sequential loopback HTTP client, a warm-up per path and 20 measured requests, reporting sorted samples 10 and 19. Windows, SQL Server 2025 LocalDB 17.0.4025.3, .NET 8.0.34, SDK 11.0.101, Debug build. Seeded 105 live tickets including one unconfirmed, 1,900 archived sessions, 1,900 associated software exits, 2,005 positive base payments, two configured gates, two cashiers and one supervisor. See [test results](TEST_RESULTS.md) for timings and commands. This is a reproducible local baseline. It does not establish production P95 under write contention, long retention, high cardinality exceptions or concurrent dashboards.
+## Cutover and rollback
 
-## Outstanding decisions
+1. Approve the fail-closed policy, review alert thresholds and ensure the site's single configured limit is positive. Resolve package advisories according to the project's release process. Rehearse concurrent read/write load on a representative staging database.
+2. Migrate Angular main `c8c8104219ca6839fbd96a30f52a5ea3dce02857` using the [affected consumers and acceptance checks](FRONTEND_INTEGRATION.md#dashboard-v2-and-operational-finance-cutover). Verify Admin, temporary supervisor, office and cashier flows, including session changes and settlement recovery. No browser acceptance was performed here.
+3. Coordinate the API and client release. Drain older API writers so no admission can bypass the lock. Keep in-flight request IDs and gate operations, invalidate stale bundles and verify route discovery, current occupancy, outstanding groups and reconnect refresh. Monitor capacity errors, timeouts, SQL waits and settlement discrepancies.
+4. If rollback is necessary, pause new admissions, drain requests, preserve the database and audit state and restore the prior matched API and Angular versions together. The older backend lacks this admission guarantee. Keep admissions paused until a safe control is in place. Do not reverse migrations, reset command IDs, discard pending operations, recreate payments or resend terminal commands.
 
-1. Resolve DB-01 before release. Keep admission availability disabled until command-side guarantees exist.
-2. Review the proposed alert thresholds and software-exit policy. Historical capacity, independent expiration events and current controller online/offline require new authoritative evidence. Reservation history, some legacy timestamps, membership links and raw late ACKs cannot be recovered from current tables.
-3. Review production-scale plans, serializable lock waits and process-local SignalR behavior under the intended deployment topology. Reconnect recovery must refresh the visible snapshots. No browser client or physical device was tested.
-4. The [test ledger](TEST_RESULTS.md) records what ran and what remains unverified. Frontend rollout and a site hardware acceptance test are separate from this backend branch.
+No physical controller, production site or distributed delivery validation was performed. There is no unlimited-capacity assumption, inferred historical configuration series or guaranteed physical position after an uncertain hardware outcome.
+
+## File inventory
+
+Paths are relative to the solution root. The list includes noncompiled documentation and export changes.
+
+### Added
+
+- `NPark.Api/Controllers/DashboardReadController.cs`
+- `NPark.Api/Controllers/FinanceExplorerController.cs`
+- `NPark.Application/Feature/Dashboard/DashboardContracts.cs`
+- `NPark.Application/Feature/Dashboard/FinancialContracts.cs`
+- `NPark.Application/Feature/Dashboard/Navigation.cs`
+- `NPark.Application/Feature/Dashboard/TicketSession.cs`
+- `NPark.Application/Feature/Finance/FinanceFilter.cs`
+- `NPark.Application/Services/IAdmissionCapacity.cs`
+- `NPark.Infrastructure/Services/AdmissionCapacity.cs`
+- `NPark.Infrastructure/Services/ParkingSessions.cs`
+- `NPark.Tests/DashboardAdmissionTests.cs`
+- `NPark.Tests/Run-IsolatedRegression.ps1`
+
+### Deleted
+
+- `NPark.Api/Controllers/DashboardController.cs`
+- `NPark.Application/Feature/Finance/FinanceQueries.cs`
+- `NPark.Application/Shared/Dto/GateTicketsSummaryDto.cs`
+- `NPark.Infrastructure/Services/DashboardService.cs`
+
+### Updated
+
+- `NPark-Without-BuildingBlock.txt`
+- `NPark.Api/Attribute/DashboardOperationFilter.cs`
+- `NPark.Api/Controllers/DashboardV2Controller.cs`
+- `NPark.Api/Controllers/FinanceController.cs`
+- `NPark.Application/Feature/Dashboard/DashboardQuery.cs`
+- `NPark.Application/Feature/Finance/FinanceAccess.cs`
+- `NPark.Application/Feature/Finance/FinancialSources.cs`
+- `NPark.Application/Feature/Finance/ParkingHistory.cs`
+- `NPark.Application/Feature/ParkingMembershipsManagement/MembershipLedgerQueries.cs`
+- `NPark.Application/Feature/ParkingSystemConfigurationManagement/Command/Update/UpdateParkingConfigurationCommandHandler.cs`
+- `NPark.Application/Feature/TicketsManagement/Command/Add/EntryRequestActions.cs`
+- `NPark.Application/Feature/TicketsManagement/Command/Add/IssueAutomaticVisitorTicket.cs`
+- `NPark.Application/Feature/TicketsManagement/Command/Add/PrepareManualEntry.cs`
+- `NPark.Application/Services/EntryPreparationService.cs`
+- `NPark.Application/Services/GateOperationService.cs`
+- `NPark.Application/Services/IEntryLock.cs`
+- `NPark.Infrastructure/Bootstrap/Bootstrap.cs`
+- `NPark.Infrastructure/Services/DashboardV2/Activity.cs`
+- `NPark.Infrastructure/Services/DashboardV2/Alerts.cs`
+- `NPark.Infrastructure/Services/DashboardV2/DashboardCommits.cs`
+- `NPark.Infrastructure/Services/DashboardV2/DashboardReader.cs`
+- `NPark.Infrastructure/Services/DashboardV2/Explorers.cs`
+- `NPark.Infrastructure/Services/DashboardV2/Finance.cs`
+- `NPark.Infrastructure/Services/DashboardV2/FinancialAnalytics.cs`
+- `NPark.Infrastructure/Services/DashboardV2/Gates.cs`
+- `NPark.Infrastructure/Services/DashboardV2/Memberships.cs`
+- `NPark.Infrastructure/Services/DashboardV2/OverviewAndTraffic.cs`
+- `NPark.Infrastructure/Services/DashboardV2/SessionRows.cs`
+- `NPark.Infrastructure/Services/DashboardV2/TrafficAnalytics.cs`
+- `NPark.Infrastructure/Services/EntryLock.cs`
+- `NPark.Tests/AcknowledgedEntryIntegrationTests.cs`
+- `NPark.Tests/DashboardV2Tests.cs`
+- `NPark.Tests/DashboardV2Verification.cs`
+- `NPark.Tests/EntryPageIntegrationTests.cs`
+- `NPark.Tests/FinanceHardeningTests.cs`
+- `NPark.Tests/FinanceIntegrationTests.cs`
+- `NPark.Tests/MembershipFinanceIntegrationTests.cs`
+- `docs/API_CONTRACT_CHANGES.md`
+- `docs/DASHBOARD_V2.md`
+- `docs/DASHBOARD_V2_REPORT.md`
+- `docs/FINANCE_V2_HANDOVER.md`
+- `docs/FRONTEND_INTEGRATION.md`
+- `docs/TEST_RESULTS.md`

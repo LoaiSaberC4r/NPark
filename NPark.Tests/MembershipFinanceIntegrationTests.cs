@@ -12,7 +12,6 @@ using NPark.Domain.FileNames;
 using NPark.Infrastructure.Services;
 using Xunit;
 
-using FeatureFinance = NPark.Application.Feature.Finance;
 
 namespace NPark.Tests;
 
@@ -139,25 +138,33 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await db.SaveChangesAsync();
 
         const string period = "?from=2026-12-14&to=2026-12-14";
-        var before = (await client.GetFromJsonAsync<DashboardDto>("/api/Dashboard?from=2026-12-13&to=2026-12-14"))!;
-        Assert.Equal((20m, 25m, 25m), (before.TicketBaseRevenue, before.TotalExceedRevenue, before.MembershipRelatedRevenue));
-        Assert.Equal((500m, 500m, 1000m, 1045m), (before.NewMembershipRevenue, before.MembershipRenewalRevenue,
-            before.UnsettledMembershipRevenue, before.TotalRevenue));
-        Assert.Equal(before.TotalRevenue, before.PendingRevenue + before.CollectedRevenue);
+        var before = Data(await ReadDashboard(client, "finance/summary?from=2026-12-13&to=2026-12-14"));
+        Assert.Equal(20, before.GetProperty("baseRevenue").GetDecimal());
+        Assert.Equal(25, before.GetProperty("sanctionRevenue").GetDecimal());
+        Assert.Equal(25, before.GetProperty("subscriberParkingRevenue").GetDecimal());
+        Assert.Equal(500, before.GetProperty("newMembershipPayments").GetDecimal());
+        Assert.Equal(500, before.GetProperty("renewalPayments").GetDecimal());
+        Assert.Equal(1045, before.GetProperty("totalConfirmedRevenue").GetDecimal());
+        Assert.Equal(1045, before.GetProperty("paymentCohort").EnumerateArray().Sum(x => x.GetProperty("amount").GetDecimal()));
 
         time.SetUtc(time.GetUtcNow().AddSeconds(1));
         var settlement = new ConfirmMembershipSettlement(Guid.NewGuid(), admin.Id, [first.TransactionId!.Value], 500);
         var result = await supervisor.PostAsJsonAsync(Settlements, settlement);
         Assert.Equal(HttpStatusCode.OK, result.StatusCode);
-        var after = (await client.GetFromJsonAsync<DashboardDto>("/api/Dashboard" + period))!;
-        Assert.Equal((1025m, 500m, 525m), (after.TotalRevenue, after.CollectedRevenue, after.PendingRevenue));
-        var unified = await client.GetFromJsonAsync<FeatureFinance.FinancePage<FeatureFinance.PaymentLine>>("/api/Finance/payments" + period);
-        Assert.Equal((1025m, 500m, 525m), (unified!.Totals.ConfirmedRevenue, unified.Totals.SettledRevenue,
-            unified.Totals.UnsettledRevenue));
-        Assert.Equal((25m, 1000m), (unified.Totals.SanctionAmount, unified.Totals.MembershipAmount));
-        Assert.Equal((1, 1, 1, 1), (after.NewMembershipTransactionsCount, after.RenewalTransactionsCount,
-            after.SettledMembershipTransactionsCount, after.UnsettledMembershipTransactionsCount));
-        Assert.Equal(0m, (await client.GetFromJsonAsync<DashboardDto>("/api/Dashboard"))!.TotalMembershipRevenue);
+        var after = Data(await ReadDashboard(client, "finance/summary" + period));
+        Assert.Equal(1025, after.GetProperty("totalConfirmedRevenue").GetDecimal());
+        Assert.Equal(0, after.GetProperty("settlementActivity").GetProperty("amount").GetDecimal());
+        var cohort = after.GetProperty("paymentCohort").EnumerateArray()
+            .ToDictionary(x => x.GetProperty("state").GetString()!, x => x.GetProperty("amount").GetDecimal());
+        Assert.Equal(500, cohort["Settled"]);
+        Assert.Equal(525, cohort["Unsettled"]);
+        var unified = await ReadDashboard(client, "/api/Finance/payments/explorer" + period);
+        Assert.Equal(1025, unified.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(25, after.GetProperty("sanctionRevenue").GetDecimal());
+        Assert.Equal(1000, after.GetProperty("membershipRevenue").GetDecimal());
+        foreach (var filter in new[] { "action=Creation", "action=Renewal", "settlementStatus=Settled", "settlementStatus=Unsettled" })
+            Assert.Equal(1, Total(await ReadDashboard(client, "/api/Finance/payments/explorer" + period + "&paymentCategory=Membership&" + filter)));
+        Assert.Equal(0, Data(await ReadDashboard(client, "finance/summary")).GetProperty("membershipRevenue").GetDecimal());
         foreach (var path in new[] { "/api/Reports/membership-revenue", Members + "/transactions",
                      $"/api/Reports/membership-employees/{admin.Id}/collections" })
         {
@@ -290,7 +297,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(route, renewal.Request)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PostAsJsonAsync(route, renewal.Request)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await cashier.PutAsync(Members, Form(request, member.Id))).StatusCode);
-        foreach (var url in new[] { "/api/Reports/membership-revenue", "/api/Dashboard", Members + "/transactions",
+        foreach (var url in new[] { "/api/Reports/membership-revenue", "/api/Dashboard/v2/finance/summary", Members + "/transactions",
             $"{Members}/{member.Id}/History", Settlements, Settlements + "/unsettled" })
             Assert.Equal(HttpStatusCode.Forbidden, (await cashier.GetAsync(url)).StatusCode);
 
@@ -488,10 +495,12 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var transaction = await db.Set<MembershipTransaction>().SingleAsync();
         Assert.Null(transaction.GateId);
-        var officeBalances = await office.GetFromJsonAsync<FeatureFinance.FinancePage<FeatureFinance.EmployeeBalance>>("/api/Finance/employees");
-        Assert.Equal(500m, Assert.Single(officeBalances!.Data).MembershipAmount);
-        Assert.Null(officeBalances.Data.Single().GateId);
-        Assert.Equal(HttpStatusCode.Forbidden, (await office.GetAsync("/api/Finance/unsettled?category=Base")).StatusCode);
+        var officeBalances = await ReadDashboard(office, "/api/Finance/balances");
+        var balance = Assert.Single(Data(officeBalances).EnumerateArray());
+        Assert.Equal(500m, balance.GetProperty("membershipAmount").GetDecimal());
+        Assert.Equal("null", balance.GetProperty("paymentGateId").GetRawText());
+        Assert.Equal(500m, (await Follow(office, balance.GetProperty("drillDown"))).GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(HttpStatusCode.Forbidden, (await office.GetAsync("/api/Finance/payments/explorer?paymentCategory=Base")).StatusCode);
         Assert.Empty((await gate.GetFromJsonAsync<PaymentReport>(Settlements + "/unsettled"))!.Data);
         var batch = new ConfirmMembershipSettlement(Guid.NewGuid(), admin.Id, [transaction.Id], 500);
         Assert.Equal(HttpStatusCode.Conflict, (await gate.PostAsJsonAsync(Settlements, batch)).StatusCode);

@@ -8,9 +8,9 @@ Use bearer authentication. The API consumes camel-case JSON except where multipa
 |---|---|---|---|
 | GET `/api/ParkingConfiguration/Operational` | No parameters | 200 `{ gateId: UUID, priceType: 0 \| 1 }` | Gate-scoped EntranceCashier, ExitCashier or Supervisor with `GetTickets` |
 | POST `/api/Ticket/VerifyBasePayment` | BaseVerification | 200 BaseReceipt | Original cashier, role, payment gate and `GetTickets` |
-| GET `/api/Finance/unsettled` | PaymentFilter query | 200 Page<PaymentLine> | Payment read |
-| GET `/api/Finance/payments` | PaymentFilter query | 200 Page<PaymentLine> | Payment read |
-| GET `/api/Finance/employees` | PaymentFilter query | 200 Page<EmployeeBalance> | Payment read |
+| GET `/api/Finance/payments/explorer` | Payment dimensions and optional settlementStatus | 200 DashboardResponse of Money rows | Scoped payment read |
+| GET `/api/Finance/balances` | All-date dimensions and paging | 200 DashboardResponse of BalanceRow rows | Scoped payment read |
+| GET `/api/Finance/settlements/explorer` | Receipt dimensions and Lines or Receipts view | 200 DashboardResponse of Money or ReceiptRow rows | Scoped settlement read |
 | POST `/api/Finance/settlements/preview` | Selection | 200 Preview | Parking supervisor |
 | POST `/api/Finance/settlements` | Confirmation | 200 Receipt, including exact replay | Parking supervisor |
 | GET `/api/Finance/settlements` | Filter query | 200 History | Original parking supervisor and gate |
@@ -19,9 +19,9 @@ Use bearer authentication. The API consumes camel-case JSON except where multipa
 
 A parking supervisor has an authenticated Supervisor role, corresponding persisted role, `CollectTickets` and a valid gate. The gate and actor come from the JWT. A supervisor with `SettleMemberships` can read fees at the token's gate, including office fees when there is no gate claim. Office scope never includes parking. A supervisor with both permissions sees both categories in scope. An administrator can read across scopes and filter by gate when both the JWT and stored role are Admin and the token includes `ViewMembershipFinance`. Only supervisors can confirm parking. A gate filter cannot widen scope. A cashier cannot use these supervisor screens. Lookups outside ownership return 404. For system-wide reporting use the administrator payment view and the existing supervisor reports.
 
-`from` and `to` are independently optional and inclusive. Omitting both includes all dates. `to` must precede 9999-12-31. Require `from <= to` when both are present. Payment views use the confirmation business date. History uses settlement business dates. A filter never expires an older payment. Page numbers start at 1, page size defaults to 25 and must be 1–100. Their product must fit a signed 32-bit integer. Pages beyond the end have empty data. Totals cover every matching row. Payments are ordered by descending confirmation time, category and ID, with undated legacy rows last. Employees sort by employee and gate. History sorts by descending settlement UTC then ID. Each read is consistent within one request. Refresh between handovers.
+Use the [current dashboard contract](DASHBOARD_V2.md) for explorer fields, permissions, filters, dates, quality, totals and balance drill-downs. Verify the token and current database grants. Global settlement evidence also requires the administrative dashboard grants. Explorer payment dates are confirmation times only. A lone business date selects one day. Omit dates for all open funds. The balances endpoint rejects dates. A missing parking gate is unknown, an office fee is a membership with no gate. Exclude ambiguous, unresolved or unattributed parking sources from automatic handover.
 
-`payments` includes settled and unsettled receipts. `unsettled` and `employees` apply the outstanding filter first. An employee row is one employee and gate pair, with office memberships under a null gate. Null parking attribution means unknown. Do not enable confirmation for unknown employees, missing parking gates or ambiguous sources. A null settlement reference with `settled=true` can be historical. Never infer the status from ID presence alone.
+Supervisor batch history retains its own Filter and History schema, settlement dates, descending settlement time and ID order. Its employee and gate field names remain unchanged.
 
 ## Wire schemas
 
@@ -38,20 +38,7 @@ type Filter = {
   employeeUserId?: UUID, gateId?: UUID, from?: DateOnly, to?: DateOnly,
   pageNumber?: number, pageSize?: number
 }
-type PaymentFilter = Filter & { category?: Category }
-type Breakdown = {
-  baseCount: number, baseAmount: Money, sanctionCount: number, sanctionAmount: Money,
-  membershipCount: number, membershipAmount: Money, transactionCount: number
-}
-type Revenue = Breakdown & {
-  confirmedRevenue: Money, settledRevenue: Money, unsettledRevenue: Money
-}
-type Page<T> = {
-  pageNumber: number, pageSize: number, totalItems: number, totals: Revenue, data: T[]
-}
-type EmployeeBalance = Breakdown & {
-  employeeUserId: UUID | null, gateId: UUID | null, totalAmount: Money
-}
+// PaymentLine belongs to command preview. Explorer rows use the separate Money schema.
 type PaymentLine = {
   category: Category, sourceRecordId: UUID,
   source: "PendingEntry" | "Ticket" | "Archive" | "Sanction" | "Membership",
@@ -85,7 +72,7 @@ type History = {
 
 ## Handover and recovery
 
-1. Load `GET /api/Finance/employees` without a date cutoff. Choose one employee and authorized scope. Load `GET /api/Finance/unsettled?employeeUserId=11111111-1111-4111-8111-111111111111&pageSize=50`. Keep selected keys across pages. Separate membership payments into the [existing membership flow](FRONTEND_INTEGRATION.md#membership-payments-and-settlement).
+1. Load `GET /api/Finance/balances?parkingOnly=true` without a date cutoff. Choose one employee and authorized scope. Load `GET /api/Finance/payments/explorer?parkingOnly=true&settlementStatus=Unsettled&cashierId=11111111-1111-4111-8111-111111111111&pageSize=50`. Keep selected keys across pages. Separate membership payments into the [existing membership flow](FRONTEND_INTEGRATION.md#membership-payments-and-settlement).
 2. Preview one to 100 distinct parking keys. Preview returns the currently available subset and its total. Missing, invalid, out-of-scope, ambiguous and wrong-owner records appear together as `unavailable`. Already handed-over keys appear under `alreadySettled`. Only `eligible=true` permits confirmation. Preview reserves nothing.
 3. Show the supervisor the exact keys, count and amount. Persist the unchanged confirmation and generated UUID before submission, tied to the current account and gate. Double-clicks must reuse that identity. Disable confirmation while a request is pending.
 4. On 200 retain the receipt. Never add receipt amounts to customer revenue. Clear that selection and refresh balances. A new selection needs a new UUID and preview.

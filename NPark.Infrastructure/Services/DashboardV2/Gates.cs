@@ -17,6 +17,7 @@ internal sealed partial class DashboardReader
     private IQueryable<GateOperation> OperationView(IQueryable<GateOperation> q, string? view) => view switch
     {
         null or "All" => q,
+        "ReservedEntries" => AdmissionCapacity.Reservations(q),
         "Pending" => q.Where(o => o.Status == GateOperationStatus.Pending || o.Status == GateOperationStatus.Published),
         "PendingExit" or "ExitAwaitingArchive" => q.Join(SessionView(view), o => (Guid?)o.Id,
             session => session.ExitOperationId, (operation, _) => operation),
@@ -59,7 +60,7 @@ internal sealed partial class DashboardReader
                 Count = g.Count(),
                 Controller = g.Count(x => x.ReservedControllerId != null),
                 Current = g.OrderByDescending(x => x.CreatedAtUtc).ThenBy(x => x.Id)
-                    .Select(x => new { x.Id, x.Status, x.Type, x.CreatedAtUtc }).First()
+                    .Select(x => new CurrentOperation(x.Id, x.Status, x.Type, x.CreatedAtUtc)).First()
             }).ToDictionaryAsync(x => x.Key, ct);
         var outcomes = Outcomes(start, end).Where(x => id == null || x.GateId == id);
         var summary = await outcomes.GroupBy(x => new { x.GateId, x.Status }).Select(g => new
@@ -81,7 +82,7 @@ internal sealed partial class DashboardReader
             .GroupBy(x => x.ExitGateId!.Value).Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N, ct);
         var paid = await Payments().Where(x => x.ConfirmedAtUtc >= start && x.ConfirmedAtUtc < end &&
                 x.PaymentGateId != null && (id == null || x.PaymentGateId == id))
-            .GroupBy(x => new { x.PaymentGateId, x.Category }).Select(g => new { g.Key, Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
+            .GroupBy(x => new { x.PaymentGateId, x.Category }).Select(g => new { g.Key, Count = g.Count(), Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
         warnings.Add("ControllerLivenessUnavailable");
         if (await all.AnyAsync(x => x.Status >= GateOperationStatus.Failed && x.AcknowledgedAtUtc == null, ct))
             warnings.Add("TerminalTimeUsesUnreconciledAuditStampOrExcluded");
@@ -93,10 +94,13 @@ internal sealed partial class DashboardReader
             var hw = hardware.GetValueOrDefault(g.Id);
             var times = latency.GetValueOrDefault(g.Id);
             var gateId = g.Id;
-            DrillDown OperationsLink(string? status = null, string? view = null) => Link("GateOperations",
-                new { gateId, fromUtc = start, toUtc = end, dateBasis = "Outcome", status, view });
-            return new
-            {
+            DrillDown OperationsLink(string? status = null, string? view = null) => Link("GateOperations", new OperationFilters(GateId: gateId,
+                FromUtc: start,
+                ToUtc: end,
+                DateBasis: OperationDate.Outcome,
+                Status: status,
+                View: view));
+            return new GateData(
                 gateId,
                 g.GateNumber,
                 g.GateType,
@@ -104,68 +108,60 @@ internal sealed partial class DashboardReader
                 g.HasScanner,
                 g.IsAssigned,
                 g.IsOccupied,
-                controllerId = controller,
-                controllerStatus = Health(controller, ack?.Last),
-                lastEvidenceUtc = ack?.Last,
-                operations = Link("GateOperations", new { gateId }),
-                ackEvidence = ack == null ? null : Link("GateOperations", new
-                {
-                    gateId,
-                    controllerId = controller,
-                    completionMode = "Hardware",
-                    dateBasis = "Acknowledged",
-                    fromUtc = DateTime.SpecifyKind(ack.Last!.Value, DateTimeKind.Utc),
-                    toUtc = DateTime.SpecifyKind(ack.Last.Value.AddTicks(1), DateTimeKind.Utc)
-                }),
-                lastAckUtc = ack?.Last,
-                lastSuccessfulAckUtc = ack?.Success,
-                currentOperation = current?.Current,
-                reservations = current?.Count ?? 0,
-                controllerReserved = current?.Controller > 0,
-                reservedOperations = Link("GateOperations", new { gateId, resourcesReserved = true }),
-                confirmedEntries = entries.GetValueOrDefault(gateId),
-                completedExits = exits.GetValueOrDefault(gateId),
-                entryDrillDown = Link("Tickets", new { gateId, view = "ConfirmedEntries", fromUtc = start, toUtc = end }),
-                exitDrillDown = Link("Tickets", new { gateId, view = "CompletedExits", fromUtc = start, toUtc = end }),
-                outcomes = Enum.GetValues<GateOperationStatus>().Where(s => s >= GateOperationStatus.Acknowledged)
-                    .Select(s => new
-                    {
-                        status = s,
-                        count = summary.SingleOrDefault(x => x.Key.GateId == gateId && x.Key.Status == s)?.N ?? 0,
-                        drillDown = OperationsLink(s.ToString())
-                    }),
-                hardware = new
-                {
-                    successes = hw?.Success ?? 0,
-                    denominator = hw?.Total ?? 0,
-                    successRate = Rate(hw?.Success ?? 0, hw?.Total ?? 0),
-                    drillDown = OperationsLink(view: "HardwareOutcomes")
-                },
-                latency = new
-                {
-                    samples = times?.N ?? 0,
-                    averageMs = times?.Average,
-                    maximumMs = times?.Max,
-                    drillDown = OperationsLink(view: "Latency")
-                },
-                revenue = Enum.GetValues<PaymentCategory>().Select(paymentCategory => new
-                {
+                controller,
+                Health(controller, ack?.Last),
+                ack?.Last,
+                Link("GateOperations", new OperationFilters(GateId: gateId)),
+                ack == null ? null : Link("GateOperations", new OperationFilters(GateId: gateId,
+                    ControllerId: controller,
+                    CompletionMode: GateOperationCompletionMode.Hardware,
+                    DateBasis: OperationDate.Acknowledged,
+                    FromUtc: DateTime.SpecifyKind(ack.Last!.Value,
+                    DateTimeKind.Utc),
+                    ToUtc: DateTime.SpecifyKind(ack.Last.Value.AddTicks(1),
+                    DateTimeKind.Utc))),
+                ack?.Last,
+                ack?.Success,
+                current?.Current,
+                current?.Count ?? 0,
+                current?.Controller > 0,
+                Link("GateOperations", new OperationFilters(GateId: gateId, ResourcesReserved: true)),
+                entries.GetValueOrDefault(gateId),
+                exits.GetValueOrDefault(gateId),
+                Link("Tickets", new TicketFilters(GateId: gateId, View: "ConfirmedEntries", FromUtc: start, ToUtc: end)),
+                Link("Tickets", new TicketFilters(GateId: gateId, View: "CompletedExits", FromUtc: start, ToUtc: end)),
+                Enum.GetValues<GateOperationStatus>().Where(s => s >= GateOperationStatus.Acknowledged)
+                    .Select(s => new GateOutcome(
+                        s,
+                        summary.SingleOrDefault(x => x.Key.GateId == gateId && x.Key.Status == s)?.N ?? 0,
+                        OperationsLink(s.ToString()))),
+                new HardwareSummary(
+                    hw?.Success ?? 0,
+                    hw?.Total ?? 0,
+                    Rate(hw?.Success ?? 0, hw?.Total ?? 0),
+                    OperationsLink(view: "HardwareOutcomes")),
+                new LatencySummary(
+                    times?.N ?? 0,
+                    times?.Average,
+                    times?.Max,
+                    OperationsLink(view: "Latency")),
+                Enum.GetValues<PaymentCategory>().Select(paymentCategory => new GateRevenue(
                     paymentCategory,
-                    amount = paid.SingleOrDefault(x => x.Key.PaymentGateId == gateId && x.Key.Category == paymentCategory)?.Amount ?? 0,
-                    drillDown = Link("Payments", new { paymentGateId = gateId, paymentCategory, fromUtc = start, toUtc = end })
-                }),
-                drillDown = Link("Gate", new { fromUtc = start, toUtc = end }, gateId)
-            };
+                    paid.SingleOrDefault(x => x.Key.PaymentGateId == gateId && x.Key.Category == paymentCategory)?.Amount ?? 0,
+                    Link("Payments", new MoneyFilters(PaymentGateId: gateId,
+                        PaymentCategory: paymentCategory,
+                        FromUtc: start,
+                        ToUtc: end)),
+                    paid.SingleOrDefault(x => x.Key.PaymentGateId == gateId && x.Key.Category == paymentCategory)?.Count ?? 0)),
+                Link("Gate", new NavigationFilters(FromUtc: start, ToUtc: end), gateId));
         }).ToList();
-        return Reply(new
-        {
-            mqttAckSubscriptionReady = broker.Ready,
+        return Reply(new GateSummary(
+            broker.Ready,
             gateOptions.Value.EnableExitGateMqtt,
             gateOptions.Value.AckTimeoutSeconds,
             gateOptions.Value.DispatchWaitTimeoutSeconds,
             settings.StaleMinutes,
-            gates = rows
-        });
+            rows));
     }
 
     private string Health(int? controller, DateTime? last) =>
@@ -203,16 +199,15 @@ internal sealed partial class DashboardReader
         var sorted = f.SortBy?.ToLowerInvariant() == "commandid"
             ? Asc ? q.OrderBy(x => x.CommandId) : q.OrderByDescending(x => x.CommandId)
             : Asc ? q.OrderBy(x => x.CreatedAtUtc) : q.OrderByDescending(x => x.CreatedAtUtc);
-        var rows = await sorted.ThenBy(x => x.Id).Skip(f.Offset()).Take(f.PageSize).Select(x => new
-        {
+        var rows = await sorted.ThenBy(x => x.Id).Skip(f.Offset()).Take(f.PageSize).Select(x => new OperationRow(
             x.Id,
-            commandId = x.CommandId.ToString(),
-            operationType = x.Type,
+            x.CommandId.ToString(),
+            x.Type,
             x.CompletionMode,
             x.Status,
             x.GateId,
             x.ControllerId,
-            ticketId = x.TicketIdSnapshot,
+            x.TicketIdSnapshot,
             x.EntryRequestId,
             x.UserId,
             x.ErrorCode,
@@ -228,16 +223,16 @@ internal sealed partial class DashboardReader
             x.ReconciledBy,
             x.RetryCount,
             x.Source,
-            ackLatencyMs = EF.Functions.DateDiffMillisecond(x.DispatchStartedAtUtc, x.AcknowledgedAtUtc),
-            durationSeconds = EF.Functions.DateDiffSecond(x.CreatedAtUtc, x.CompletedAtUtc)
-        }).ToListAsync(ct);
+            EF.Functions.DateDiffMillisecond(x.DispatchStartedAtUtc, x.AcknowledgedAtUtc),
+            EF.Functions.DateDiffSecond(x.CreatedAtUtc, x.CompletedAtUtc))).ToListAsync(ct);
         if (id == null) return Reply(rows, await q.CountAsync(ct));
         if (rows.Count == 0) return null;
         var row = rows.Single();
         nav["gate"] = Detail("Gate", row.GateId);
+        nav["controller"] = Link("GateOperations", new OperationFilters(GateId: row.GateId, ControllerId: row.ControllerId));
         if (row.UserId is Guid operatorId) nav["user"] = Detail("Employee", operatorId);
         if (row.EntryRequestId is Guid request) nav["entryRequest"] = Detail("EntryRequest", request);
-        if (row.ticketId is Guid ticket && await SessionView("All").AnyAsync(x => x.TicketId == ticket, ct))
+        if (row.TicketId is Guid ticket && await SessionView("All").AnyAsync(x => x.TicketId == ticket, ct))
             nav["ticket"] = Detail("Ticket", ticket);
         return Reply(row);
     }

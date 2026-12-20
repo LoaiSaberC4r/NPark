@@ -61,7 +61,8 @@ public sealed record MembershipTotals(decimal NewMembershipRevenue, decimal Memb
             g.Count(x => x.SettlementId != null))).SingleOrDefaultAsync(ct) ?? new(0, 0, 0, 0, 0, 0);
 }
 
-internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnitOfWork unit, MembershipAccess access)
+internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnitOfWork unit, MembershipAccess access,
+    Services.ParkingBusinessClock clock)
     : IQueryHandler<GetMembershipPayments, PaymentReport>, IQueryHandler<GetMembershipSettlements, SettlementReport>,
       IQueryHandler<GetMembershipSettlement, SettlementResult>
 {
@@ -88,8 +89,16 @@ internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnit
         }
         if (f.MembershipId.HasValue) q = q.Where(x => x.MembershipId == f.MembershipId);
         if (f.TransactionType.HasValue) q = q.Where(x => x.TransactionType == f.TransactionType);
-        if (f.From.HasValue) q = q.Where(x => x.BusinessDate >= f.From);
-        if (f.To.HasValue) q = q.Where(x => x.BusinessDate <= f.To);
+        if (f.From is DateOnly first)
+        {
+            var start = clock.StartOfDayUtc(first);
+            q = q.Where(x => x.PaymentConfirmedAtUtc >= start);
+        }
+        if (f.To is DateOnly last)
+        {
+            var end = clock.StartOfDayUtc(last.AddDays(1));
+            q = q.Where(x => x.PaymentConfirmedAtUtc < end);
+        }
 
         // Keep totals and the requested page on the same side of a concurrent handover.
         await using var read = await unit.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -114,8 +123,16 @@ internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnit
         if (!request.FinancialReport) q = q.Where(x => x.GateId == actor.GateId);
         if (f.SupervisorUserId.HasValue) q = q.Where(x => x.SupervisorUserId == f.SupervisorUserId);
         if (f.EmployeeUserId.HasValue) q = q.Where(x => x.EmployeeUserId == f.EmployeeUserId);
-        if (f.From.HasValue) q = q.Where(x => x.BusinessDate >= f.From);
-        if (f.To.HasValue) q = q.Where(x => x.BusinessDate <= f.To);
+        if (f.From is DateOnly first)
+        {
+            var start = clock.StartOfDayUtc(first);
+            q = q.Where(x => x.SettledAtUtc >= start);
+        }
+        if (f.To is DateOnly last)
+        {
+            var end = clock.StartOfDayUtc(last.AddDays(1));
+            q = q.Where(x => x.SettledAtUtc < end);
+        }
 
         await using var read = await unit.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var totals = await q.GroupBy(x => 1).Select(g => new

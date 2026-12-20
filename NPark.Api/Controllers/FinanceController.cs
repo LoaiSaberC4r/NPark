@@ -14,18 +14,6 @@ public sealed class FinanceController(ISender sender) : ControllerBase
     public async Task<IActionResult> GateOutstandingBalance([FromQuery] GetGateOutstandingBalance query, CancellationToken ct) =>
         (await sender.Send(query, ct)).ToIActionResult(ct);
 
-    [HttpGet("unsettled")]
-    public async Task<IActionResult> Unsettled([FromQuery] PaymentFilter filter, CancellationToken ct) =>
-        (await sender.Send(new GetFinancePayments(filter, true), ct)).ToIActionResult(ct);
-
-    [HttpGet("payments")]
-    public async Task<IActionResult> Payments([FromQuery] PaymentFilter filter, CancellationToken ct) =>
-        (await sender.Send(new GetFinancePayments(filter, false), ct)).ToIActionResult(ct);
-
-    [HttpGet("employees")]
-    public async Task<IActionResult> Employees([FromQuery] PaymentFilter filter, CancellationToken ct) =>
-        (await sender.Send(new GetEmployeeBalances(filter), ct)).ToIActionResult(ct);
-
     [HttpPost("settlements/preview")]
     public async Task<IActionResult> Preview(PreviewParkingSettlement command, CancellationToken ct) =>
         (await sender.Send(command, ct)).ToIActionResult(ct);

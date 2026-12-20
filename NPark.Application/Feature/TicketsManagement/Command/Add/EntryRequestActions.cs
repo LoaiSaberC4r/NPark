@@ -57,6 +57,8 @@ internal sealed class StartFreshEntryAttemptHandler(IUnitOfWork db, EntryPrepara
 {
     public async Task<Result> Handle(StartFreshEntryAttempt request, CancellationToken ct)
     {
+        if (!await preparation.LockAdmissionAsync(request.Actor.GateId, ct))
+            return Result.Fail(IAdmissionCapacity.Busy);
         var entry = await db.Repository<PendingEntryRequest>().GetByIdAsync(request.EntryId, ct);
         if (entry is null || entry.GateId != request.Actor.GateId || entry.UserId != request.Actor.UserId && entry.HardwareEventId is null)
             return Result.Fail(EntryRequestReader.Error("EntryRequestNotFound", ErrorType.NotFound));
