@@ -1,5 +1,9 @@
 # Angular integration
 
+## Administrative dashboard V2
+
+Use the [section and navigation contract](DASHBOARD_V2.md) for new dashboard work. Keep the current OverviewServices consumer on the original response until the Angular migration. Do not send the historical selector to live balances or treat free spaces as permission to admit. The [SignalR mapping](DASHBOARD_V2.md#synchronization-and-angular-handover) describes targeted refresh and reconnect. The backend branch contains no Angular changes.
+
 ## Exit page V2 · coordinated handover
 
 For `/tickets/exit` use the [REST routes, DTOs, errors and JSON examples](API_CONTRACT_CHANGES.md#operational-authorization) together with this section. These instructions supersede previous exit submission guidance. Coordinate the API, Angular client, device sender and deployment settings. Older clients may fail to connect or try to act on a capture twice.

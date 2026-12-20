@@ -5,6 +5,7 @@ namespace NPark.Application.Abstraction
 {
     public interface IRealtimeNotificationClient
     {
+        Task DashboardInvalidated(NPark.Application.Feature.Dashboard.DashboardInvalidated payload);
         Task GateOperationStatusChanged(GateOperationResponse payload);
 
         Task ActiveTicketsChanged();

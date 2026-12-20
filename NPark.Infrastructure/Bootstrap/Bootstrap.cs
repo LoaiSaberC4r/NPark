@@ -24,6 +24,7 @@ using NPark.Domain.Enums;
 using NPark.Infrastructure.Authorization;
 using NPark.Infrastructure.Options;
 using NPark.Infrastructure.Services;
+using NPark.Infrastructure.Services.DashboardV2;
 using NPark.Infrastructure.Services.Camera;
 using NPark.Infrastructure.Services.Lpr;
 using NPark.Infrastructure.Services.Mqtt;
@@ -47,6 +48,14 @@ namespace NPark.Infrastructure.Bootstrap
             services.AddScoped<NPark.Application.Feature.Finance.IParkingFinanceLock, ParkingFinanceLock>();
             services.AddScoped<ILprReceiptLookup, LprReceiptLookup>();
             services.AddScoped<IDashboardService, DashboardService>();
+            services.AddTransient<NPark.Application.Feature.Dashboard.IDashboardReader, DashboardReader>();
+            services.AddSingleton<NPark.Application.Feature.Dashboard.DashboardChanges>();
+            services.AddScoped<DashboardCommits>();
+            services.AddScoped<DashboardCommits.Saves>();
+            services.AddOptions<NPark.Application.Feature.Dashboard.DashboardOptions>()
+                .Bind(configuration.GetSection("Dashboard"))
+                .Validate(o => o.LongStayMinutes is > 0 and <= 525600 && o.RepeatedFailures > 1 &&
+                    o.CompletionDelaySeconds > 0 && o.StaleMinutes > 0, "Invalid dashboard thresholds");
             services.AddSecurity();
             services.AddEfInfrastructure();
             services.AddBuildingBlockAuditingAndSoftDelete();
@@ -156,6 +165,7 @@ namespace NPark.Infrastructure.Bootstrap
                 options.AddInterceptors(sp.GetRequiredService<SoftDeleteEntitiesInterceptor>());
                 options.AddInterceptors(sp.GetRequiredService<AuditableEntitiesInterceptor>());
                 options.AddInterceptors(sp.GetRequiredService<DomainEventsInterceptor>());
+                options.AddInterceptors(sp.GetRequiredService<DashboardCommits>(), sp.GetRequiredService<DashboardCommits.Saves>());
             });
 
             return services;

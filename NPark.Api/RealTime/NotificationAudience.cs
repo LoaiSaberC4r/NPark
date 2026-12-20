@@ -2,6 +2,7 @@ using BuildingBlock.Application.Repositories;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using NPark.Application.Services;
+using NPark.Application.Abstraction.Security;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
 using NPark.Domain.FileNames;
@@ -39,8 +40,29 @@ public sealed class NotificationAudience(IServiceScopeFactory scopes)
                 cashier ? gate.OccupancyId : null, cashier ? gate.OccupancySessionId : null), ct);
         }
         if (dashboard)
+        {
             await groups.AddToGroupAsync(context.ConnectionId,
                 $"dashboard:{Guid.Parse(context.User!.FindFirst("userId")!.Value):N}", ct);
+            if (context.User.GetPermissions().Contains("GetTickets", StringComparer.OrdinalIgnoreCase) &&
+                context.User.GetPermissions().Contains("ReadMembershipHistory", StringComparer.OrdinalIgnoreCase))
+            {
+                var group = $"dashboard-v2:{Guid.Parse(context.User.FindFirst("userId")!.Value):N}";
+                if ((await DashboardV2GroupsAsync(ct)).Contains(group))
+                    await groups.AddToGroupAsync(context.ConnectionId, group, ct);
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<string>> DashboardV2GroupsAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<IDbContextProvider>().Context;
+        var users = await db.Set<User>().AsNoTracking().Where(u => u.RoleId == SystemRoles.AdminRoleId &&
+            u.Role.GetPermissions.Any(p => p.Permission.NameEn == "ViewMembershipFinance") &&
+            u.Role.GetPermissions.Any(p => p.Permission.NameEn == "GetTickets") &&
+            u.Role.GetPermissions.Any(p => p.Permission.NameEn == "ReadMembershipHistory"))
+            .Select(u => u.Id).ToListAsync(ct);
+        return users.Select(id => $"dashboard-v2:{id:N}").ToArray();
     }
 
     public async Task<IReadOnlyList<string>> ResolveAsync(Guid gateId, bool parking = false, bool dashboard = false,
