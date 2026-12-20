@@ -18,14 +18,21 @@ public abstract class DashboardReadController(ISender sender) : ControllerBase
     {
         var allowed = DashboardFilter.Parameters(section).Split(' ');
         if (Request.Query.Any(p => !allowed.Contains(p.Key, StringComparer.OrdinalIgnoreCase) || p.Value.Count != 1))
-            return Problem(statusCode: 400, detail: "Unknown or repeated dashboard parameter.");
+            return InvalidFilter("Unknown or repeated dashboard parameter.");
         var result = await sender.Send(new DashboardQuery(section, filter, id), ct);
         if (!result.IsSuccess && result.Errors.FirstOrDefault() is { Code: "Dashboard.InvalidFilter" } error)
-            return Problem(statusCode: 400, title: "Invalid dashboard filter", detail: error.Message);
+            return InvalidFilter(error.Message);
         if (!result.IsSuccess && result.Errors.Any(e => e.Type is BuildingBlock.Domain.Results.ErrorType.Unknown
             or BuildingBlock.Domain.Results.ErrorType.Infrastructure))
             return Problem(statusCode: 500, title: "Unable to read the dashboard section.");
         return result.IsSuccess ? new JsonResult(result.Value, Json) : result.ToIActionResult(ct);
+    }
+
+    private ObjectResult InvalidFilter(string detail)
+    {
+        var result = Problem(statusCode: 400, title: "Invalid dashboard filter", detail: detail);
+        if (result.Value is ProblemDetails problem) problem.Extensions["code"] = "Dashboard.InvalidFilter";
+        return result;
     }
 
     // SQL datetime2 loses Kind. Local business dates are projected as DateOnly or DateTimeOffset.

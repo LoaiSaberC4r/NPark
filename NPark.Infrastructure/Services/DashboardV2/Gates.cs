@@ -17,6 +17,8 @@ internal sealed partial class DashboardReader
     private IQueryable<GateOperation> OperationView(IQueryable<GateOperation> q, string? view) => view switch
     {
         null or "All" => q,
+        "AwaitingPersistence" => q.Where(o => o.Status == GateOperationStatus.Acknowledged && o.AckStatusCode == 0 &&
+            (o.Type == GateOperationType.Entry || o.Type == GateOperationType.Exit)),
         "ReservedEntries" => AdmissionCapacity.Reservations(q),
         "Pending" => q.Where(o => o.Status == GateOperationStatus.Pending || o.Status == GateOperationStatus.Published),
         "PendingExit" or "ExitAwaitingArchive" => q.Join(SessionView(view), o => (Guid?)o.Id,
@@ -80,9 +82,19 @@ internal sealed partial class DashboardReader
             .Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N, ct);
         var exits = await TrafficRows("CompletedExits", start, end).Where(x => x.ExitGateId != null && (id == null || x.ExitGateId == id))
             .GroupBy(x => x.ExitGateId!.Value).Select(g => new { g.Key, N = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.N, ct);
-        var paid = await Payments().Where(x => x.ConfirmedAtUtc >= start && x.ConfirmedAtUtc < end &&
-                x.PaymentGateId != null && (id == null || x.PaymentGateId == id))
-            .GroupBy(x => new { x.PaymentGateId, x.Category }).Select(g => new { g.Key, Count = g.Count(), Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
+        var paid = await AggregateAsync(MoneyRows(false, start, end)
+            .Where(x => x.PaymentGateId != null && (id == null || x.PaymentGateId == id)));
+        var receipts = await AggregateAsync(MoneyRows(true, start, end)
+            .Where(x => x.PaymentGateId != null && (id == null || x.PaymentGateId == id)));
+        var names = await UserNames(receipts.Select(x => x.Supervisor));
+        GateRevenue Revenue(Guid gate, PaymentCategory category)
+        {
+            var lines = paid.Where(x => x.Gate == gate && x.Category == category).ToList();
+            var filter = new MoneyFilters(start, end, PaymentGateId: gate, PaymentCategory: category);
+            var activity = receipts.Where(x => x.Gate == gate && x.Category == category);
+            return new(category, lines.Sum(x => x.Amount), Link("Payments", filter), lines.Sum(x => x.Count),
+                Cohorts(lines, filter), Performance(activity, filter, names, true).ToArray());
+        }
         warnings.Add("ControllerLivenessUnavailable");
         if (await all.AnyAsync(x => x.Status >= GateOperationStatus.Failed && x.AcknowledgedAtUtc == null, ct))
             warnings.Add("TerminalTimeUsesUnreconciledAuditStampOrExcluded");
@@ -145,23 +157,20 @@ internal sealed partial class DashboardReader
                     times?.Average,
                     times?.Max,
                     OperationsLink(view: "Latency")),
-                Enum.GetValues<PaymentCategory>().Select(paymentCategory => new GateRevenue(
-                    paymentCategory,
-                    paid.SingleOrDefault(x => x.Key.PaymentGateId == gateId && x.Key.Category == paymentCategory)?.Amount ?? 0,
-                    Link("Payments", new MoneyFilters(PaymentGateId: gateId,
-                        PaymentCategory: paymentCategory,
-                        FromUtc: start,
-                        ToUtc: end)),
-                    paid.SingleOrDefault(x => x.Key.PaymentGateId == gateId && x.Key.Category == paymentCategory)?.Count ?? 0)),
+                Enum.GetValues<PaymentCategory>().Select(category => Revenue(gateId, category)).ToArray(),
                 Link("Gate", new NavigationFilters(FromUtc: start, ToUtc: end), gateId));
         }).ToList();
+        var busiest = rows.Where(x => x.ConfirmedEntries + x.CompletedExits > 0)
+            .OrderByDescending(x => x.ConfirmedEntries + x.CompletedExits)
+            .ThenBy(x => x.GateNumber).ThenBy(x => x.GateId).FirstOrDefault();
         return Reply(new GateSummary(
             broker.Ready,
             gateOptions.Value.EnableExitGateMqtt,
             gateOptions.Value.AckTimeoutSeconds,
             gateOptions.Value.DispatchWaitTimeoutSeconds,
             settings.StaleMinutes,
-            rows));
+            rows, busiest == null ? null : new BusiestGate(busiest.GateId, busiest.GateNumber,
+                busiest.ConfirmedEntries + busiest.CompletedExits, busiest.EntryDrillDown, busiest.ExitDrillDown)));
     }
 
     private string Health(int? controller, DateTime? last) =>
@@ -230,7 +239,7 @@ internal sealed partial class DashboardReader
         var row = rows.Single();
         nav["gate"] = Detail("Gate", row.GateId);
         nav["controller"] = Link("GateOperations", new OperationFilters(GateId: row.GateId, ControllerId: row.ControllerId));
-        if (row.UserId is Guid operatorId) nav["user"] = Detail("Employee", operatorId);
+        if (canReadEmployees && row.UserId is Guid operatorId) nav["user"] = Detail("Employee", operatorId);
         if (row.EntryRequestId is Guid request) nav["entryRequest"] = Detail("EntryRequest", request);
         if (row.TicketId is Guid ticket && await SessionView("All").AnyAsync(x => x.TicketId == ticket, ct))
             nav["ticket"] = Detail("Ticket", ticket);

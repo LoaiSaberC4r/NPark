@@ -1,5 +1,86 @@
 # Verification
 
+## NPARK-BE-DASHBOARD-04 · 20 December 2026
+
+**All 242 isolated tests passed. Production performance remains a release blocker.** The contention test measures conflicts and verifies recovery and invariants. A pass permits first-attempt deadlocks. See the [implementation report](DASHBOARD_V2_REPORT.md) and [parity matrix](DASHBOARD_V2_PARITY.md).
+
+### Final build and regression
+
+The branch `codex/npark-be-dashboard-04` starts at `4e343b0f1626f748237b18323ac19ceecaa2e097`. Restore succeeded. The Debug net8.0 build completed with 27 warnings and 0 errors. NU1603 resolved Serilog.Expressions 4.0.0 for the unavailable 3.4.2 request. The build reported NU1902/NU1903 advisories involving ImageSharp, MailKit and MimeKit, plus obsolete MQTT APIs, nullability, naming and xUnit warnings. Review these separately before rollout. Dependencies were unchanged. EF reported no pending model changes. No migration is required.
+
+Every result below used the same `NPark.Tests/bin/Debug/net8.0/NPark.Tests.dll` with SHA-256 `2699C465BBBECDC8354E913E0A7061AEA0D9C68086C8E7C6DC0FB851B9908F70`. The hash was rechecked after the isolated suite.
+
+| Run | Discovered | Passed | Failed | Skipped | Blocked |
+|---|---:|---:|---:|---:|---:|
+| Default solution without integration variables | 242 | 107 | 0 | 135 | 0 |
+| Isolated SQL Server and simulated MQTT | 242 | 242 | 0 | 0 | 0 |
+
+The rows overlap. The [isolated runner](../NPark.Tests/Run-IsolatedRegression.ps1) checked all 242 distinct TRX test IDs against discovery. Groups 0–6 passed 33, 44, 38, 31, 39, 28 and 29 tests respectively. No failed group was replaced. The first case started at 17:40:25 and the last finished at 17:46:55 UTC+02. Each worker used a private loopback Mosquitto listener on ports 34150–34156 with persistence disabled. SQL fixtures used disposable `NParkV2Test_<GUID>` databases on a dedicated SQL Server 2025 Express LocalDB instance. After the comparisons, no user databases remained on that instance. No live controller, production database or production broker was used.
+
+- [Parity tests](../NPark.Tests/DashboardParityTests.cs) cover two original tickets with five payments totalling EGP 250, exclusion of an unpaid assessment, archival, both averages, all settlement states, grouped and empty later pages, missing keys, leader and gate links, missing sources, scope denial and receipt navigation.
+- Daily collection tests cover confirmed and historical amounts, prior-day exclusion, current balances, an exit-priced archive, ambiguous attribution, duplicates, unchanged timestamps, preview, receipts and supervisor scope. Period revenue stays tied to reliable confirmation evidence.
+- [Dashboard integration](../NPark.Tests/DashboardV2Tests.cs) and [verification](../NPark.Tests/DashboardV2Verification.cs) cover the API schemas, retired routes, permissions, free versus paid membership events, navigation and reconciliation. Existing capacity, admission, exit, payments, settlement, idempotency and MQTT workflows ran in the full suite.
+
+### Concurrent operations on one database
+
+[DashboardSharedDatabaseContention](../NPark.Tests/DashboardContentionTests.cs) started with 71 live and 1,930 archived tickets. Each of 20 rounds overlapped two warmed HTTP dashboard reads with four in-process commands on the same database. These commands authorize entry, complete a software exit, confirm a sanction payment and settle a separate base payment. The fixture retries a conflicted request once after all six attempts return, retaining the original command identity. It then acknowledges the entry and deliberately races two completion attempts. That last step is outside the timed round. The two standalone trials used separate fresh catalogs, ran sequentially and are repeats of the same test.
+
+All times are **P50 / P95 in milliseconds**, using nearest ranks. First-attempt samples include conflicts. The recovery row includes the time needed to complete all six operations successfully.
+
+| Operation | Seven-worker suite, serializable reads | Standalone, serializable reads | Standalone, snapshot reads |
+|---|---:|---:|---:|
+| Overview | 187.7 / 404.4 | 51.2 / 201.8 | 36.1 / 83.0 |
+| Finance summary | 200.5 / 787.9 | 77.0 / 372.5 | 60.9 / 106.8 |
+| Entry authorization | 310.8 / 1412.8 | 198.3 / 1217.0 | 94.2 / 1213.1 |
+| Exit completion | 314.6 / 1424.0 | 203.0 / 1199.0 | 94.6 / 1195.6 |
+| Payment confirmation | 331.8 / 1409.6 | 219.0 / 1454.2 | 111.3 / 1226.7 |
+| Supervisor settlement | 307.6 / 1264.9 | 192.7 / 1453.4 | 86.4 / 1202.5 |
+| Round through recovery | 438.7 / 1527.7 | 246.1 / 1515.8 | 133.1 / 1270.7 |
+| EF asynchronous reader | 0.4 / 87.4 | 0.4 / 59.5 | 0.4 / 24.2 |
+
+| Measurement | Seven-worker suite | Standalone default | Standalone snapshot |
+|---|---:|---:|---:|
+| Successful asynchronous reader executions | 2,745 | 2,495 | 2,419 |
+| Cumulative row and page lock wait delta (ms) | 26,714 | 22,424 | 16,141 |
+| First attempts mapped to SQL deadlocks / attempts | 53 / 120 | 29 / 120 | 18 / 120 |
+| Other reported first-attempt conflicts | 0 | 0 | 0 |
+| Observed SQL timeouts | 0 | 0 | 0 |
+| Unrecovered requests or observed capacity violations | 0 | 0 | 0 |
+| Slowest round through recovery (ms) | 5,373.2 | 9,232.8 | 10,048.2 |
+
+Overview commitments stayed within 70–72 for a 100-slot facility. Every run ended with 71 vehicles inside, no reservations, 20 sanction transactions and 20 receipts. All summary cohorts reconciled in the probe. No first-attempt failure was counted as a separate passing test.
+
+### SQL evidence and limits
+
+- The interceptor times successful asynchronous EF reader calls until a reader is returned. It excludes result enumeration and does not capture every SQL command. Timeout counts use intercepted error -2. Reader and wait totals include recovery and the follow-up completion race. The wait delta uses `sys.dm_db_index_operational_stats` for the fixture database and sums concurrent row/page waits.
+- The application maps SQL deadlock victims to `Common.Conflict`. The standalone default trial recorded seven Overview, nine entry, two exit and eleven settlement conflicts. The snapshot trial recorded eleven entry, one exit, one payment and five settlement conflicts. No snapshot dashboard request conflicted in this sample.
+- The dedicated instance’s `system_health` ring buffer contained 49 and 38 deadlock graphs respectively for those two catalogs. Each included 20 additional pairs of competing `GateOperations` completion updates from the deliberate replay after the timed round. The remaining graphs included entry and settlement inserts waiting on `IX_PendingEntryRequests_TicketId` and `PK_Tickets`, and session counts contending with gate updates and archive insertion. Investigate lock acquisition order and actual query plans in these paths. Changing dashboard read isolation alone left operational deadlocks.
+- The separate 20-sample warm read test within the seven-worker suite measured P50 / P95 of 24.7 / 27.9 ms for Overview, 12.6 / 14.8 ms for Inside, 51.7 / 65.9 ms for finance summary and 195.1 / 230.3 ms for occupancy history. Its database had no overlapping command load. The separate last-slot concurrent entry, exit and Overview test took 111.0 ms.
+- Overview now groups live session counts by customer in one query. Its measured P95 was below the previous proposed 500 ms threshold in these runs. The sample includes failed first attempts, and the suite’s slowest mixed Overview took 3,756.9 ms. This cannot certify successful-response latency or explain the earlier 1,925.5 ms observation. Test representative data sizes, sustained arrival rates, actual network paths and production-like SQL resources before release. Keep transaction guarantees and obtain explicit approval for any production isolation change.
+
+### Reproduction on disposable infrastructure
+
+Use Windows with .NET SDK 11.0.101, .NET 8.0.34, EF CLI 9.0.10, LocalDB 17.0.4025.3 and Mosquitto on PATH. Start in a clean shell with integration variables unset and a fresh results directory. The optional snapshot switch is guarded by a LocalDB server check and generated test catalog name.
+
+```powershell
+$tmp = Join-Path $env:TEMP 'npark04'
+sqllocaldb create NParkDash04 -s
+dotnet restore NPark.sln
+dotnet build NPark.sln --no-restore
+dotnet test NPark.sln --no-build
+$env:NPARK_EF_CONNECTION = 'Server=(localdb)\NParkDash04;Database=NParkDash04Design;Integrated Security=True;TrustServerCertificate=True'
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build
+& ./NPark.Tests/Run-IsolatedRegression.ps1 -Instance NParkDash04 -Results "$tmp/suite" -Workers 7 -FirstPort 34150
+$env:NPARK_TEST_SQL = 'Server=(localdb)\NParkDash04;Integrated Security=True;TrustServerCertificate=True'
+foreach ($mode in '0','1') {
+    $env:NPARK_TEST_DASHBOARD_SNAPSHOT = $mode
+    dotnet test NPark.Tests --no-build --filter 'FullyQualifiedName~DashboardSharedDatabaseContention' --logger 'console;verbosity=detailed'
+}
+Remove-Item Env:\NPARK_TEST_DASHBOARD_SNAPSHOT, Env:\NPARK_TEST_SQL, Env:\NPARK_EF_CONNECTION
+```
+
+The local evidence under `%TEMP%\npark04` includes `final-*.log`, `suite/group*.trx`, `mixed-default.log`, `mixed-snapshot.log` and the deadlock resource and process extracts. Results below are historical.
+
 ## NPARK-BE-DASHBOARD-03 · 20 December 2026
 
 ### Final backend build

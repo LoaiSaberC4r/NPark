@@ -87,11 +87,11 @@ internal sealed partial class DashboardReader
         var row = rows.Single();
         nav["attempts"] = Link("GateOperations", new OperationFilters(EntryRequestId: id));
         nav["gate"] = Detail("Gate", row.GateId);
-        nav["user"] = Detail("Employee", row.UserId);
+        if (canReadEmployees) nav["user"] = Detail("Employee", row.UserId);
         if (row.CurrentOperationId is Guid operationId) nav["currentOperation"] = Detail("GateOperation", operationId);
         if (row.SettlementId is Guid settlementId) nav["settlement"] = Link("Settlements", new MoneyFilters(SettlementId: settlementId));
         nav["payments"] = Link("Payments", new MoneyFilters(TicketId: row.TicketId));
-        if (row.Status == EntryRequestStatus.Issued) nav["ticket"] = Detail("Ticket", row.TicketId);
+        if (row.Status == EntryRequestStatus.Issued && (await ExistingTickets([row.TicketId])).Count > 0) nav["ticket"] = Detail("Ticket", row.TicketId);
         if (row.MembershipId is Guid member) nav["membership"] = Detail("Membership", member);
         return Reply(row);
     }
@@ -164,6 +164,7 @@ internal sealed partial class DashboardReader
         if (ticket.IssuedAtUtc == null) warnings.Add("IssuanceTimeMissing");
         var payments = await Payments().Where(x => x.Category != PaymentCategory.Membership && x.ReferenceId == id)
             .OrderBy(x => x.Category).ThenByDescending(x => x.ConfirmedAtUtc).ThenBy(x => x.SourceRecordId).Take(10).ToListAsync(ct);
+        await ResolveLinks(payments, false);
         var operations = await Rows<GateOperation>().Where(x => x.TicketIdSnapshot == id)
             .OrderByDescending(x => x.CreatedAtUtc).ThenBy(x => x.Id).Take(10)
             .Select(x => new RelatedOperation(x.Id, x.Status, x.Type, x.CompletionMode, x.ErrorCode, x.CreatedAtUtc)).ToListAsync(ct);
@@ -181,8 +182,8 @@ internal sealed partial class DashboardReader
         nav["operations"] = Link("GateOperations", new OperationFilters(TicketId: id));
         if (ticket.EntryRequestId is Guid request) nav["entryRequest"] = Detail("EntryRequest", request);
         if (ticket.MembershipId is Guid member) nav["membership"] = Detail("Membership", member);
-        nav["entryEmployee"] = Detail("Employee", ticket.EntryEmployeeId);
-        if (ticket.ExitEmployeeId is Guid employee) nav["exitEmployee"] = Detail("Employee", employee);
+        if (canReadEmployees) nav["entryEmployee"] = Detail("Employee", ticket.EntryEmployeeId);
+        if (canReadEmployees && ticket.ExitEmployeeId is Guid employee) nav["exitEmployee"] = Detail("Employee", employee);
         if (ticket.EntryOperationId is Guid entryOperation) nav["entryOperation"] = Detail("GateOperation", entryOperation);
         if (ticket.ExitOperationId is Guid exitOperation) nav["exitOperation"] = Detail("GateOperation", exitOperation);
         nav["entryGate"] = Detail("Gate", ticket.EntryGateId);

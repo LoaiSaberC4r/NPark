@@ -25,6 +25,7 @@ public sealed class DashboardOperationFilter : IOperationFilter
         {
             Section.Tickets => typeof(DashboardResponse<HistoricalVehicle[]>),
             Section.Memberships => typeof(DashboardResponse<MembershipEvent[]>),
+            Section.Payments => typeof(DashboardResponse<SanctionTicketRow[]>),
             Section.Settlements => typeof(DashboardResponse<ReceiptRow[]>),
             _ => null
         };
@@ -38,11 +39,11 @@ public sealed class DashboardOperationFilter : IOperationFilter
             typeof(RequestFilters), typeof(MembershipFilters), typeof(MoneyFilters) };
         var drill = context.SchemaRepository.Schemas[Schema(typeof(DrillDown)).Reference.Id];
         drill.Properties["filters"] = new OpenApiSchema { AnyOf = filters.Select(Schema).ToList() };
-        foreach (var status in new[] { "400", "401", "403", "404", "500" })
+        foreach (var status in new[] { "400", "401", "403", "404", "409", "500" })
             operation.Responses[status] = new OpenApiResponse
             {
                 Description = status switch { "400" => "Invalid filters", "401" => "Authentication required",
-                    "403" => "Forbidden", "404" => "Record not found", _ => "Read failed" },
+                    "403" => "Forbidden", "404" => "Record not found", "409" => "Concurrent operation", _ => "Read failed" },
                 Content = { ["application/problem+json"] = new OpenApiMediaType { Schema = Schema(typeof(Microsoft.AspNetCore.Mvc.ProblemDetails)) } }
             };
 

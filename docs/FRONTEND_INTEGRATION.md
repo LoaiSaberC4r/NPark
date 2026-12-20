@@ -2,7 +2,7 @@
 
 ## Dashboard V2 and operational finance cutover
 
-NPARK-BE-DASHBOARD-03 is a coordinated replacement. This handover covers `NileTronixRepositories/NParkAngular` main at `c8c8104219ca6839fbd96a30f52a5ea3dce02857`. Paths below are relative to `src/app`. Angular implementation, generated clients and browser acceptance are separate work. Use the [complete path and KPI matrix](DASHBOARD_V2.md) with the final OpenAPI document. No fallback call to an old endpoint will succeed.
+NPARK-BE-DASHBOARD-04 requires a coordinated Angular cutover. See the [field-by-field parity matrix](DASHBOARD_V2_PARITY.md). This handover covers `NileTronixRepositories/NParkAngular` main at `c8c8104219ca6839fbd96a30f52a5ea3dce02857`. Paths below are relative to `src/app`. Angular implementation, generated clients and browser acceptance are separate work. Use the [complete path and KPI matrix](DASHBOARD_V2.md) with the final OpenAPI document. No fallback call to an old endpoint will succeed.
 
 ### Consumer migration
 
@@ -12,17 +12,122 @@ NPARK-BE-DASHBOARD-03 is a coordinated replacement. This handover covers `NileTr
 | Same GET in `Feature/Finance/financial-overview-reconciliation/financial-overview-reconciliation.ts` | Replace the comparison with `/api/Dashboard/v2/finance/summary?from=2026-11-25&to=2026-11-25` and identical payment dimensions | Reconcile totalConfirmedRevenue and transactionCount with Payments. Show paymentCohort separately from settlementActivity and current outstandingAmount. Require all dashboard privileges for this panel |
 | `/api/Finance/payments` in `Services/Finance/finance.service.ts` and financial overview | Use `/api/Finance/payments/explorer`. Change employeeUserId → cashierId, gateId → paymentGateId and category → paymentCategory on queries | `Domain/finance/finance.models.ts` needs Money, quality and the new envelope. Remove flat FinancePage and page-sum assumptions for these reads |
 | `/api/Finance/unsettled` in the same service, financial overview and `Feature/Finance/parking-settlement-panel/parking-settlement-panel.ts` | Set `settlementStatus=Unsettled` on Payments. For parking handover add `parkingOnly=true`. Omit all dates to include prior shifts | Use full result amount. Keep selection by category and sourceRecordId across pages. Disable ambiguous, unattributed or already settled items. Keep the server preview as the final authority |
-| `/api/Finance/employees` in the same service and both panels | Use `/api/Finance/balances`. Keep paging and permitted dimensions, remove dates. Use dated Payments or Admin breakdowns for period questions | Rows group cashierId and paymentGateId, including nulls. Use row.drillDown to load matching open items, totalAmount for all groups and pagination.totalItems for group count |
+| `/api/Finance/employees` in the same service and both panels | Use `/api/Finance/balances` for all-date outstanding. For a dated employee report, send `view=Period` and the explicit dates. Add `settlementStatus=Unsettled` to restrict the period cohort to currently open payments | Rows group cashierId and paymentGateId, including nulls. Use row.drillDown for matching items, totals.transactionCount and totals.totalAmount for all underlying payments and pagination.totalItems for group count |
 | `Feature/Finance/supervisor-finance-v2-modal/supervisor-finance-v2-modal.ts` and the entry/exit hosts | Keep the isolated temporary supervisor token on every panel request, including paging, filters, drill-down and receipt recovery. Close and clear that scope when dismissed | Retain `HttpBackend` isolation. Never replace the cashier token, reuse an Admin snapshot or request dashboard data for the supervisor |
 
 The cashier gate widget continues `GET /api/Finance/gate-outstanding-balance`. Keep `Services/Finance/finance-recovery.service.ts`, `Services/Membership/membership-finance.service.ts` and membership collection on their dedicated APIs. Keep the current POST bodies for supervisor preview and confirmation, including `employeeUserId`, payment keys, previewed expectedTotalAmount and requestId. Keep GET history, receipt by ID and by-request recovery. The explorer cannot establish whether a lost command response succeeded. See the [receipt workflow](FINANCE_V2_HANDOVER.md).
 
 ### Client data and access rules
 
-- Use separate view models for payment lines, receipt groups, balance rows and preview items. Explorer response fields are `cashierId`, `paymentGateId`, `confirmedAtUtc`, `settledAtUtc` and `settlementStatus` (Settled, Unsettled or Unresolved). Rows keep `category`, `sourceRecordId`, `referenceId` and `amount`. Do not depend on old `legacyDate`, `businessDate`, `pricingMode` or `settled` fields on explorer lines. Format UTC evidence in Africa/Cairo. Keep CommandId as a string and EGP amounts decimal-safe.
-- Preserve `metadata`, `appliedFilters`, `navigation`, `data`, `quality`, `pagination` and `totalAmount`. Page numbers are one-based. Default size is 25, maximum 100. Use `pagination.totalItems` for the server count, including on empty later pages. Never present a page sum as an account total. Omit null query values and preserve intentional false values.
-- Keep live cards independent of the date picker. Inclusive Cairo dates use `from` and `to`. One date selects one day. For chart buckets reuse the exact UTC pair, inclusive fromUtc and exclusive toUtc. Daily boundaries move with daylight saving. Do not attach dates to a live link, balances or undated review. Dated revenue excludes missing confirmations. Surface quality counts and amounts, including excluded records. Settlement activity never adds revenue.
+- Use separate view models for payment lines, receipt groups, balance rows and preview items. Explorer response fields are `cashierId`, `paymentGateId`, `confirmedAtUtc`, `settledAtUtc` and `settlementStatus` (Settled, Unsettled or Unresolved). Rows keep `category`, `sourceRecordId`, `referenceId` and `amount`. Use nullable `pricingMode` and `businessDate`. Replace the legacyDate badge with `dateQuality === "MissingConfirmation"`. Render a missing timestamp as unavailable. Replace settled with the three-way settlementStatus. Format UTC evidence in Africa/Cairo. Keep CommandId as a string and EGP amounts decimal-safe.
+- Preserve `metadata`, `appliedFilters`, `navigation`, `data`, `quality`, `pagination`, `totals` and `totalAmount`. Page numbers are one-based. Default size is 25, maximum 100. Use `pagination.totalItems` for the server count, including on empty later pages. Never present a page sum as an account total. Omit null query values and preserve intentional false values.
+- Keep live cards independent of the date picker. Inclusive Cairo dates use `from` and `to`. One date selects one day. For chart buckets reuse the exact UTC pair, inclusive fromUtc and exclusive toUtc. Daily boundaries move with daylight saving. Do not attach dates to a live link, current balances or undated review. Dated revenue excludes missing confirmations. Surface quality counts and amounts, including excluded records. Settlement activity never adds revenue.
 - Guard Dashboard with current Admin, ViewMembershipFinance, GetTickets and ReadMembershipHistory. Add Read for profiles. Admin payments and balances require ViewMembershipFinance. Scope supervisors by current CollectTickets parking grant and/or SettleMemberships grant. A gate-less authorized supervisor can see office fees only. Do not offer a client-selected scope override. Clear caches and selections on actor, gate or permission changes.
+
+### Admin and Supervisor response contracts
+
+Use string enums, UTC ISO timestamps, Cairo calendar dates and GUID strings. The server uses decimal EGP. The following TypeScript excerpts show the response shape for the replacements. Generate the individual filter and detail models from OpenAPI. `MoneyFilters`, `TicketFilters`, `OperationFilters`, `MembershipFilters` and `RequestFilters` have different allowed fields. The [resource inventory](DASHBOARD_V2.md#inventory) lists each route.
+
+```typescript
+type State = 'Settled' | 'Unsettled' | 'Unresolved'
+type Category = 'Base' | 'Sanction' | 'Membership'
+type Link = {
+  resource: string
+  id: string | null
+  filters: Record<string, string | boolean | number | null>
+  scope: 'Live' | 'AllDates' | 'Period' | 'AsOf'
+  dateBasis: string
+}
+type Counts = {
+  transactionCount: number
+  totalAmount: number
+  baseCount: number
+  baseAmount: number
+  sanctionCount: number
+  sanctionAmount: number
+  membershipCount: number
+  membershipAmount: number
+  settledCount: number
+  settledAmount: number
+  unsettledCount: number
+  unsettledAmount: number
+  unresolvedCount: number
+  unresolvedAmount: number
+}
+type FinancialTotals = Counts & {
+  groupCount: number | null
+  isSettlementActivity: boolean
+  confirmedRevenue: number | null
+  receiptAmount: number | null
+}
+type Money = {
+  category: Category
+  source: 'PendingEntry' | 'Ticket' | 'Archive' | 'Sanction' | 'Membership' | null
+  sourceRecordId: string
+  referenceId: string
+  amount: number
+  pricingMode: 'Enter' | 'Exit' | null
+  confirmedAtUtc: string | null
+  businessDate: string | null
+  dateQuality: 'Confirmed' | 'MissingConfirmation'
+  settledAtUtc: string | null
+  settlementStatus: State
+  customerType: 'Visitor' | 'Subscriber' | 'Unknown'
+  action: 'Creation' | 'Renewal' | null
+  ambiguous: boolean
+  unattributed: boolean
+  office: boolean
+} & Record<'cashierId' | 'supervisorId' | 'paymentGateId' | 'entryRequestId' |
+           'settlementId' | 'pricingSchemeId', string | null>
+  & Record<'payment' | 'related' | 'entryRequest' | 'cashier' | 'supervisor' |
+           'gate' | 'settlement', Link | null>
+type BalanceRow = Counts & {
+  cashierId: string | null
+  cashierName: string | null
+  paymentGateId: string | null
+  gateNumber: number | null
+  drillDown: Link
+}
+type SanctionTicketRow = {
+  ticketId: string
+  transactionCount: number
+  amount: number
+  lastConfirmedAtUtc: string | null
+  payments: Link
+  ticket: Link | null
+}
+type ReceiptRow = {
+  settlementId: string | null
+  settledAtUtc: string | null
+  supervisorId: string | null
+  lineCount: number
+  amount: number
+  drillDown: Link
+  supervisor: Link | null
+  fullReceipt: Link
+  includedPayments: Link | null
+  includedPaymentCount: number
+  includedPaymentAmount: number
+}
+type Explorer<T> = {
+  metadata: DashboardMetadata
+  appliedFilters: DashboardFilter
+  data: T[]
+  navigation: Record<string, Link>
+  pagination: { pageNumber: number, pageSize: number, totalItems: number, totalPages: number }
+  quality: FinancialQuality
+  totals: FinancialTotals
+  totalAmount: number
+}
+```
+
+Use `Explorer<Money>` for payment transactions and receipt lines. Use `Explorer<SanctionTicketRow>`, `Explorer<BalanceRow>` or `Explorer<ReceiptRow>` according to the selected view. The general `DashboardResponse<T>` also supports nonpaged sections with nullable totals, quality and pagination. Empty pages can match more than one OpenAPI schema. Determine the model from the request.
+
+**Admin dashboard.** Bind the date selector to D on traffic, finance, membership and gate summaries. Keep Overview live. For the old chartHours/chartIn/chartOut bindings use `traffic/trends?granularity=Hourly` and returned UTC intervals. For recentTickets use paged activity or tickets with the relevant event view. Preserve string IDs. Use `finance/summary.data.sanctions` for the two denominators. A category filter can make this section or membershipPayments null. A zero denominator produces a null mean. Use `membershipPayments` for paid counts and amounts by state, and `memberships/summary.data.period.lifecycle` for event count, paymentCount and revenue. A free event contributes no payment. TopCashier uses confirmation dates. TopSupervisor, TopSanctionSupervisor and per-gate supervisors use receipt dates. Use each leader’s drillDown.
+
+**Supervisor panel.** Use `GET /api/Finance/balances?parkingOnly=true` on opening the parking handover. A dated tab can call `GET /api/Finance/balances?view=Period&from=2026-11-25&to=2026-11-25&parkingOnly=true`. This describes payments confirmed that day with today's settlement status. It cannot show the outstanding amount as of that midnight. Use current Unsettled rows for handover, include older eligible payments and send uncertain entries to review. An undated payment may still qualify for server preview. Leave the original preview's legacyDate field and receipt item pricingMode intact. Office membership users omit parkingOnly and never submit a parking selection.
+
+**Reconciliation.** Compare the selected amount and count with `totals.totalAmount` and `totals.transactionCount` even on an empty later page. Group and distinct ticket counts are `pagination.totalItems`. Render cash and receipt totals in separate columns. When a receipt contains a missing historical source, `includedPayments` can be null. Compare it only against includedPaymentCount and includedPaymentAmount. Keep immutable receipt lines visible. Use the supplied null-key filters for missing cashier and payment gate.
 
 ### Drill-down routing
 
@@ -31,18 +136,22 @@ Resolve each descriptor by `resource` and optional `id` using the [resource map]
 | Origin | Target example |
 |---|---|
 | Inside count, reservations and expired validity | `tickets?view=Inside`, `gate-operations?view=ReservedEntries`, `tickets?view=ExpiredExitValidity` under the dashboard prefix |
+| Distinct sanction tickets | `/api/Finance/payments/explorer?paymentCategory=Sanction&view=SanctionTickets&from=2026-11-25&pageSize=25`. Follow row.payments to restrict the transaction list to that ticket |
+| Sanction payments by state | `/api/Finance/payments/explorer?paymentCategory=Sanction&settlementStatus=Unresolved&from=2026-11-25`. Retain cashier, gate, customer and any other dimensions from the link |
+| Arrival before selected period | `tickets?view=Inside&enteredBeforeUtc=2026-11-24T22:00:00Z`. For a specific gate add gateId and gateRole=Entry |
+| Pending persistence | `gate-operations?view=AwaitingPersistence`. Use `entry-requests?view=AcknowledgedAwaitingIssuance` for requests still awaiting a ticket |
 | Visitor entry or exit bucket | `tickets?view=ConfirmedEntries&customerType=Visitor&fromUtc=2026-11-24T22:00:00Z&toUtc=2026-11-25T22:00:00Z` or CompletedExits with its own interval |
 | Missing payment gate or office | `/api/Finance/payments/explorer?missingPaymentGate=true&parkingOnly=true` for missing parking attribution, `?office=true&paymentCategory=Membership` for office fees |
 | Settlement activity and balance | Use Settlements with `view=Receipts` for receipt count, Lines for transaction count. Use Payments with `settlementStatus=Unsettled&missingCashier=true` for open items without a cashier |
 | Ticket, membership or pending session | Follow the actual Ticket or EntryRequest link. Preserve TicketId across archival. Open associated requests, operations, timeline, payments, membership or history only when supplied |
-| Payment and receipt | Follow related, cashier, gate, supervisor or settlement. On a receipt use drillDown for matched lines, fullReceipt for authorized receipt lines, includedPayments for matching sources. Employee leads back to payments, balances and supervised lines |
+| Payment and receipt | Use payment to open the exact transaction, related for its ticket or membership and entryRequest for an associated request. Follow cashier, gate, supervisor or settlement only when provided. On a receipt use drillDown for matched lines, fullReceipt for authorized receipt lines, includedPayments for matching sources. Employee leads back to payments, balances and supervised lines |
 | Gate or alert | Open the supplied gate or evidence detail. Use controllerId for operation evidence. Missing or stale ACK evidence is insufficient to show online/offline |
 
 ### Refresh, failures and acceptance
 
 In `Services/OverView/dashboard-hub.service.ts` keep existing handlers and listen for `DashboardInvalidated` on `/hubs/notifications`. Coalesce affected sections, cancel stale reads and refresh authorized REST data on reconnect, resume and date rollover. A changed generatedAtUtc or total can reflect intervening writes. Offer a fresh parent snapshot. Never dispatch MQTT or replay a business command from a read or signal.
 
-Render null as unavailable, show Partial warnings and legacy evidence, and distinguish a valid zero, no results, loading, expired session and an error. Correct invalid filters on 400, reauthenticate on 401, clear restricted data on 403 and refresh missing detail on 404. On entry 409 inspect `errors[].code`. Show no slots for ParkingFull, configuration intervention for EntryCapacityUnavailable and a busy state for EntryCapacityBusy. Refresh state before any explicit new attempt. Preserve paid request IDs. TimedOut or Unknown warrants investigation without an automatic gate retry.
+Render null as unavailable, show Partial warnings and legacy evidence, and distinguish a valid zero, no results, loading, expired session and an error. Correct invalid filters on 400 (Dashboard.InvalidFilter for explicit contract checks), reauthenticate on 401, clear restricted data on 403 and refresh missing detail on 404. On read 409 Common.Conflict allow a fresh read with the same filters. On entry 409 inspect `errors[].code`. Show no slots for ParkingFull, configuration intervention for EntryCapacityUnavailable and a busy state for EntryCapacityBusy. Refresh state before any explicit new attempt. Preserve paid request IDs. TimedOut or Unknown warrants investigation without an automatic gate retry.
 
 Replace old HTTP mocks and model fixtures, including `finance-v2-api.spec.ts`, `finance-reconciliation-auth.spec.ts` and `parking-settlement-v2.spec.ts`. Exercise Admin, temporary gate supervisor, membership-only office, cashier denial, grant revocation, null groups, cross-page selection, replay recovery, period switching, reconnect and archive navigation before joint release. Drain stale browser builds and invalidate cached bundles at cutover.
 

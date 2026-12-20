@@ -20,9 +20,7 @@ internal sealed partial class DashboardReader
         nav["supervised"] = Link("Settlements", new MoneyFilters(SupervisorId: id));
         var payments = Payments().Where(x => x.CashierId == id);
         quality = await Quality(payments);
-        var groups = await payments.GroupBy(x => x.SettlementStatus)
-            .Select(g => new { g.Key, N = g.Count(), Amount = g.Sum(x => x.Amount) }).ToListAsync(ct);
-        var open = groups.SingleOrDefault(x => x.Key == SettlementState.Unsettled);
+        totals = await PopulationTotals(payments, false);
         var receipts = await SettlementLines().Where(x => x.SupervisorId == id).SumAsync(x => x.Amount, ct);
         nav["confirmedRevenue"] = nav["transactionCount"] = nav["payments"];
         nav["outstandingCount"] = nav["outstandingAmount"] = nav["outstanding"];
@@ -30,17 +28,15 @@ internal sealed partial class DashboardReader
         nav["settledAmount"] = nav["settled"] = Link("Payments", new MoneyFilters(CashierId: id, SettlementStatus: SettlementState.Settled));
         nav["unresolvedAmount"] = nav["unresolved"] = Link("Payments", new MoneyFilters(CashierId: id, SettlementStatus: SettlementState.Unresolved));
         scope = "AllDates";
-        return Reply(new FinancialProfile(user.Id, user.Name, user.RoleId, user.role, groups.Sum(x => x.N),
-            groups.Sum(x => x.Amount), open?.N ?? 0, open?.Amount ?? 0,
-            groups.Where(x => x.Key == SettlementState.Settled).Sum(x => x.Amount),
-            groups.Where(x => x.Key == SettlementState.Unresolved).Sum(x => x.Amount), receipts));
+        return Reply(new FinancialProfile(user.Id, user.Name, user.RoleId, user.role, totals.TransactionCount,
+            totals.TotalAmount, totals.UnsettledCount, totals.UnsettledAmount, totals.SettledAmount, totals.UnresolvedAmount, receipts));
     }
 
     // Do not derive receipts from current ticket prices or classify a supervisor as the cashier.
     private IQueryable<Money> Payments()
     {
         var canonical = sources.Query(parking: financeActor?.Parking ?? true, membership: financeActor?.Membership ?? true,
-            paymentGate: financeActor?.GateId ?? f.PaymentGateId);
+            paymentGate: financeActor?.GateId ?? (section == Section.Settlements ? null : f.PaymentGateId));
         return from p in canonical
                join b in Rows<TicketCollectionTransaction>() on p.SettlementId equals b.Id into batches
                from batch in batches.DefaultIfEmpty()
@@ -55,6 +51,7 @@ internal sealed partial class DashboardReader
                    SourceRecordId = p.SourceRecordId,
                    Category = p.Category,
                    Source = p.Source,
+                   PricingMode = p.PricingMode,
                    ReferenceId = p.ReferenceId,
                    CashierId = p.EmployeeUserId,
                    PaymentGateId = p.GateId,
@@ -79,7 +76,8 @@ internal sealed partial class DashboardReader
     // Use the immutable receipt lines, even if a legacy source is no longer present.
     private IQueryable<Money> SettlementLines() => db.Database.SqlQueryRaw<Money>("""
         SELECT d.SourceRecordId, d.TicketIdSnapshot ReferenceId, d.FinancialItemType Category,
-            CASE WHEN r.Status<>4 THEN 0 ELSE NULL END Source,
+            CASE d.Source WHEN 4 THEN 0 WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 3 END Source,
+            d.PricingModeSnapshot PricingMode,
             d.ResponsibleUserId CashierId, b.GateId PaymentGateId, b.CollectedBy SupervisorId,
             b.Id SettlementId, 0 SettlementStatus, d.PaymentConfirmedAtUtc ConfirmedAtUtc,
             COALESCE(b.SettledAtUtc, CAST(b.CollectedAt AT TIME ZONE 'Egypt Standard Time' AT TIME ZONE 'UTC' AS datetime2)) SettledAtUtc,
@@ -90,14 +88,14 @@ internal sealed partial class DashboardReader
         JOIN TicketCollectionTransactions b ON b.Id=d.TicketCollectionTransactionId
         LEFT JOIN PendingEntryRequests r ON r.TicketId=d.TicketIdSnapshot
         UNION ALL
-        SELECT m.Id,m.MembershipId,3,4,m.ReceivedByUserId,m.GateId,s.SupervisorUserId,s.Id,0,m.PaymentConfirmedAtUtc,
+        SELECT m.Id,m.MembershipId,3,4,NULL,m.ReceivedByUserId,m.GateId,s.SupervisorUserId,s.Id,0,m.PaymentConfirmedAtUtc,
             s.SettledAtUtc,m.Amount,CAST(0 AS bit),CAST(0 AS bit),CAST(IIF(m.GateId IS NULL,1,0) AS bit),1,
             m.TransactionType,h.PricingSchemeId,NULL
         FROM MembershipTransactions m JOIN MembershipSettlements s ON s.Id=m.SettlementId
         JOIN MembershipHistory h ON h.Id=m.MembershipHistoryId
         """);
 
-    private IQueryable<Money> MoneyRows(bool settlements, DateTime? a, DateTime? b)
+    private IQueryable<Money> ScopedMoney(bool settlements)
     {
         var q = settlements ? SettlementLines() : Payments();
         if (financeActor is { Global: false } actor)
@@ -107,6 +105,12 @@ internal sealed partial class DashboardReader
                 (x.Category == PaymentCategory.Membership ? actor.Membership : actor.Parking));
             if (settlements) q = q.Where(x => x.Category == PaymentCategory.Membership || x.SupervisorId == actor.Id);
         }
+        return q;
+    }
+
+    private IQueryable<Money> MoneyRows(bool settlements, DateTime? a, DateTime? b)
+    {
+        var q = ScopedMoney(settlements);
         if (f.MissingCashier != null) q = q.Where(x => (x.CashierId == null) == f.MissingCashier);
         if (f.MissingPaymentGate != null) q = q.Where(x => (x.PaymentGateId == null) == f.MissingPaymentGate);
         if (f.MissingSupervisor != null) q = q.Where(x => (x.SupervisorId == null) == f.MissingSupervisor);
@@ -136,10 +140,11 @@ internal sealed partial class DashboardReader
     {
         Sort("date", "amount");
         Check(!Dated || f.Undated != true, "Undated evidence requires an all-date query.");
-        Check(f.View is null or "Receipts" or "Lines", "Unknown settlement view.");
+        Check(!settlements || f.View is null or "Receipts" or "Lines", "Unknown settlement view.");
         var q = MoneyRows(settlements, Dated ? start : null, Dated ? end : null);
-        var totals = await q.GroupBy(x => 1).Select(g => new { N = g.Count(), Total = g.Sum(x => x.Amount) }).SingleOrDefaultAsync(ct);
+        totals = await PopulationTotals(q, settlements);
         quality = await Quality(q, !settlements && Dated ? MoneyRows(false, null, null) : null);
+        if (f.View == "SanctionTickets") return await SanctionTickets(q);
         if (settlements && f.View == "Receipts")
         {
             var receipts = q.GroupBy(x => x.SettlementId).Select(g => new
@@ -154,16 +159,21 @@ internal sealed partial class DashboardReader
                 ? Asc ? receipts.OrderBy(x => x.Amount) : receipts.OrderByDescending(x => x.Amount)
                 : Asc ? receipts.OrderBy(x => x.SettledAtUtc) : receipts.OrderByDescending(x => x.SettledAtUtc);
             var batch = await order.ThenBy(x => x.SettlementId).Skip(f.Offset()).Take(f.PageSize).ToArrayAsync(ct);
-            var match = Dimensions() with
-            {
-                FromUtc = Dated ? start : null, ToUtc = Dated ? end : null, TicketId = f.TicketId, MembershipId = f.MembershipId,
-                SourceRecordId = f.SourceRecordId, Unattributed = f.Unattributed, PricingSchemeId = f.PricingSchemeId, Action = f.Action
-            };
+            totals = totals with { GroupCount = await receipts.CountAsync(ct) };
+            var supervisors = await ExistingUsers(batch.Select(x => x.SupervisorId));
+            var match = ExplorerFilters();
+            var ids = batch.Select(x => x.SettlementId).OfType<Guid>().ToArray();
+            var included = await ScopedMoney(false).Where(x => x.SettlementId != null && ids.Contains(x.SettlementId.Value))
+                .GroupBy(x => x.SettlementId!.Value).Select(g => new { g.Key, N = g.Count(), Amount = g.Sum(x => x.Amount) })
+                .ToDictionaryAsync(x => x.Key, ct);
+            if (batch.Any(x => !included.ContainsKey(x.SettlementId!.Value))) warnings.Add("PaymentSourceUnavailable");
             return Reply(batch.Select(x => new ReceiptRow(x.SettlementId, x.SettledAtUtc, x.SupervisorId, x.LineCount, x.Amount,
                 Link("Settlements", match with { SettlementId = x.SettlementId }),
-                financeActor?.Global == true && x.SupervisorId is Guid supervisor ? Detail("Employee", supervisor) : null,
-                Link("Payments", new MoneyFilters(SettlementId: x.SettlementId)),
-                Link("Settlements", new MoneyFilters(SettlementId: x.SettlementId)))).ToArray(), await receipts.CountAsync(ct), totals?.Total ?? 0);
+                x.SupervisorId is Guid supervisor && supervisors.ContainsKey(supervisor) ? Detail("Employee", supervisor) : null,
+                included.ContainsKey(x.SettlementId!.Value) ? Link("Payments", new MoneyFilters(SettlementId: x.SettlementId)) : null,
+                Link("Settlements", new MoneyFilters(SettlementId: x.SettlementId)),
+                included.GetValueOrDefault(x.SettlementId.Value)?.N ?? 0,
+                included.GetValueOrDefault(x.SettlementId.Value)?.Amount ?? 0)).ToArray(), totals.GroupCount, totals.TotalAmount);
         }
         var sorted = f.SortBy?.ToLowerInvariant() == "amount"
             ? Asc ? q.OrderBy(x => x.Amount) : q.OrderByDescending(x => x.Amount)
@@ -171,14 +181,17 @@ internal sealed partial class DashboardReader
                 : q.OrderByDescending(x => settlements ? x.SettledAtUtc : x.ConfirmedAtUtc);
         var lines = await sorted.ThenBy(x => x.Category).ThenBy(x => x.SourceRecordId)
             .Skip(f.Offset()).Take(f.PageSize).ToListAsync(ct);
-        if (financeActor is { Global: false } actor)
-            foreach (var line in lines)
-            {
-                line.ShowDetails = false;
-                line.ShowReceipt = line.Category == PaymentCategory.Membership || line.SupervisorId == actor.Id;
-            }
-        return Reply(lines, totals?.N ?? 0, totals?.Total ?? 0);
+        await ResolveLinks(lines, settlements);
+        return Reply(lines, totals.TransactionCount, totals.TotalAmount);
     }
+
+    private MoneyFilters ExplorerFilters() => Dimensions() with
+    {
+        FromUtc = Dated ? start : null, ToUtc = Dated ? end : null,
+        TicketId = f.TicketId, MembershipId = f.MembershipId, SettlementStatus = f.SettlementStatus,
+        SettlementId = f.SettlementId, SourceRecordId = f.SourceRecordId, Unattributed = f.Unattributed,
+        PricingSchemeId = f.PricingSchemeId, Action = f.Action, Ambiguous = f.Ambiguous, Undated = f.Undated
+    };
 
     private MoneyFilters Dimensions() => new(PaymentCategory: f.PaymentCategory, PaymentGateId: f.PaymentGateId,
         CashierId: f.CashierId, SupervisorId: f.SupervisorId, CustomerType: f.CustomerType, Office: f.Office,
@@ -205,33 +218,6 @@ internal sealed partial class DashboardReader
         if (missing != null) warnings.Add(allDates == null ? "UndatedPaymentsIncluded" : "UndatedPaymentsExcluded");
         if (ambiguous != null) warnings.Add("AmbiguousPayments");
         return new(missing?.Count ?? 0, missing?.Amount ?? 0, ambiguous?.Count ?? 0, ambiguous?.Amount ?? 0);
-    }
-
-    private async Task<DashboardResponse> Balances()
-    {
-        Sort("amount");
-        var open = MoneyRows(false, null, null).Where(x => x.SettlementStatus == SettlementState.Unsettled);
-        quality = await Quality(open);
-        var groups = open.GroupBy(x => new { x.CashierId, x.PaymentGateId }).Select(g => new
-        {
-            g.Key.CashierId, g.Key.PaymentGateId, Amount = g.Sum(x => x.Amount),
-            Bases = g.Count(x => x.Category == PaymentCategory.Base),
-            BaseAmount = g.Sum(x => x.Category == PaymentCategory.Base ? x.Amount : 0),
-            Fines = g.Count(x => x.Category == PaymentCategory.Sanction),
-            SanctionAmount = g.Sum(x => x.Category == PaymentCategory.Sanction ? x.Amount : 0),
-            Fees = g.Count(x => x.Category == PaymentCategory.Membership),
-            MembershipAmount = g.Sum(x => x.Category == PaymentCategory.Membership ? x.Amount : 0)
-        });
-        var rows = await (Asc ? groups.OrderBy(x => x.Amount) : groups.OrderByDescending(x => x.Amount))
-            .ThenBy(x => x.CashierId).ThenBy(x => x.PaymentGateId).Skip(f.Offset()).Take(f.PageSize).ToListAsync(ct);
-        var filter = Dimensions() with { SettlementStatus = SettlementState.Unsettled };
-        nav["payments"] = Link("Payments", filter);
-        return Reply(rows.Select(x => new BalanceRow(x.CashierId, x.PaymentGateId, x.Bases, x.BaseAmount,
-            x.Fines, x.SanctionAmount, x.Fees, x.MembershipAmount, Link("Payments", filter with
-            {
-                CashierId = x.CashierId, PaymentGateId = x.PaymentGateId,
-                MissingCashier = x.CashierId == null ? true : null, MissingPaymentGate = x.PaymentGateId == null ? true : null
-            }))).ToArray(), await groups.CountAsync(ct), await open.SumAsync(x => x.Amount, ct));
     }
 
     private sealed record Aggregate(PaymentCategory Category, CustomerKind Customer, Guid? Cashier, Guid? Gate,
@@ -272,9 +258,32 @@ internal sealed partial class DashboardReader
         var open = await allDates.Where(x => x.SettlementStatus == SettlementState.Unsettled).GroupBy(x => 1)
             .Select(g => new { Count = g.Count(), Amount = g.Sum(x => x.Amount) }).SingleOrDefaultAsync(ct);
         decimal Sum(Func<Aggregate, bool> predicate) => groups.Where(predicate).Sum(x => x.Amount);
-        var cohort = Enum.GetValues<SettlementState>().Select(state => new PaymentCohort(state,
-            Sum(x => x.State == state), groups.Where(x => x.State == state).Sum(x => x.Count),
-            MoneyLink(false, start, end, settlementStatus: state))).ToArray();
+        var period = Dimensions() with { FromUtc = start, ToUtc = end };
+        var cohort = Cohorts(groups, period);
+        nav["periodByCashier"] = Link("EmployeeBalances", period with { View = "Period" });
+        SanctionAnalytics? sanctions = null;
+        if (Supports(PaymentCategory.Sanction))
+        {
+            var fines = groups.Where(x => x.Category == PaymentCategory.Sanction).ToList();
+            var tickets = await q.Where(x => x.Category == PaymentCategory.Sanction)
+                .Select(x => x.ReferenceId).Distinct().CountAsync(ct);
+            var n = fines.Sum(x => x.Count);
+            var amount = fines.Sum(x => x.Amount);
+            var filter = period with { PaymentCategory = PaymentCategory.Sanction };
+            var distinct = Link("Payments", filter with { View = "SanctionTickets" });
+            var transactions = Link("Payments", filter);
+            nav["ticketsWithConfirmedSanctionsCount"] = nav["averageSanctionRevenuePerTicket"] = distinct;
+            nav["confirmedSanctionTransactionsCount"] = nav["totalConfirmedSanctionRevenue"] =
+                nav["averageSanctionRevenuePerTransaction"] = transactions;
+            sanctions = new(tickets, n, amount, tickets == 0 ? null : amount / tickets,
+                n == 0 ? null : amount / n, distinct, transactions, Cohorts(fines, filter));
+        }
+        var names = await UserNames(groups.Select(x => x.Cashier).Concat(activity.Select(x => x.Supervisor)));
+        var topCashier = Performance(groups, period, names, false).FirstOrDefault();
+        var topSupervisor = Performance(activity, period, names, true).FirstOrDefault();
+        var topSanction = Performance(activity.Where(x => x.Category == PaymentCategory.Sanction),
+            period with { PaymentCategory = PaymentCategory.Sanction }, names, true).FirstOrDefault();
+        MembershipPayments? membership = null;
         if (groups.Any(x => x.State == SettlementState.Unresolved)) warnings.Add("UnresolvedSettlement");
         var count = await s.Select(x => x.SettlementId).Distinct().CountAsync(ct);
         nav["totalConfirmedRevenue"] = nav["transactionCount"] = MoneyLink(false, start, end);
@@ -289,9 +298,13 @@ internal sealed partial class DashboardReader
         nav["unattributedRevenue"] = MoneyLink(false, start, end, unattributed: true);
         if (Supports(PaymentCategory.Membership))
         {
+            var fees = groups.Where(x => x.Category == PaymentCategory.Membership).ToList();
+            membership = new(fees.Where(x => x.Action == MembershipAction.Creation).Sum(x => x.Count),
+                fees.Where(x => x.Action == MembershipAction.Renewal).Sum(x => x.Count),
+                Cohorts(fees, period with { PaymentCategory = PaymentCategory.Membership }));
             if (f.PaymentGateId == null && f.MissingPaymentGate != false) nav["officePayments"] = MoneyLink(false, start, end, office: true);
-            nav["newMembershipPayments"] = MoneyLink(false, start, end, action: MembershipAction.Creation);
-            nav["renewalPayments"] = MoneyLink(false, start, end, action: MembershipAction.Renewal);
+            nav["membershipPayments.creationCount"] = nav["newMembershipPayments"] = MoneyLink(false, start, end, action: MembershipAction.Creation);
+            nav["membershipPayments.renewalCount"] = nav["renewalPayments"] = MoneyLink(false, start, end, action: MembershipAction.Renewal);
         }
         if (f.CustomerType is null or CustomerKind.Visitor && f.PaymentCategory != PaymentCategory.Membership)
             nav["visitorRevenue"] = MoneyLink(false, start, end, customer: CustomerKind.Visitor);
@@ -305,8 +318,23 @@ internal sealed partial class DashboardReader
             Sum(x => x.Office), Sum(x => x.Action == MembershipAction.Creation), Sum(x => x.Action == MembershipAction.Renewal),
             Sum(x => x.Unattributed), cohort, Breakdown(groups, false),
             new(activity.Sum(x => x.Amount), count, activity.Sum(x => x.Count), Breakdown(activity, true)),
-            open?.Count ?? 0, open?.Amount ?? 0));
+            open?.Count ?? 0, open?.Amount ?? 0, sanctions, membership, topCashier, topSupervisor, topSanction));
     }
+
+    private static PaymentCohort[] Cohorts(List<Aggregate> rows, MoneyFilters filter) =>
+        Enum.GetValues<SettlementState>().Select(state => new PaymentCohort(state,
+            rows.Where(x => x.State == state).Sum(x => x.Amount),
+            rows.Where(x => x.State == state).Sum(x => x.Count),
+            Link("Payments", filter with { SettlementStatus = state }))).ToArray();
+
+    private static IEnumerable<EmployeePerformance> Performance(IEnumerable<Aggregate> rows, MoneyFilters filter,
+        Dictionary<Guid, string> names, bool receipts) =>
+        rows.GroupBy(x => receipts ? x.Supervisor : x.Cashier).Where(g => g.Key != null)
+            .Select(g => new EmployeePerformance(g.Key!.Value, names.GetValueOrDefault(g.Key.Value),
+                g.Sum(x => x.Count), g.Sum(x => x.Amount), receipts
+                    ? Link("Settlements", filter with { SupervisorId = g.Key })
+                    : Link("Payments", filter with { CashierId = g.Key })))
+            .OrderByDescending(x => x.Amount).ThenByDescending(x => x.TransactionCount).ThenBy(x => x.EmployeeId);
 
     private bool Supports(PaymentCategory category) => (f.PaymentCategory == null || f.PaymentCategory == category) &&
         (category != PaymentCategory.Membership || f.CustomerType != CustomerKind.Visitor);

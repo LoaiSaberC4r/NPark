@@ -16,7 +16,7 @@ public sealed record TicketFilters(string? View = null, DateTime? FromUtc = null
     DateTime? AsOfUtc = null, Guid? GateId = null, CustomerKind? CustomerType = null, Guid? MembershipId = null,
     DayOfWeek? Weekday = null, int? HourOfDay = null, int? MinimumDurationMinutes = null,
     int? MaximumDurationMinutes = null, bool? MissingIssuance = null, bool? InvalidDuration = null,
-    bool? LegacyDuration = null) : NavigationFilters(FromUtc, ToUtc);
+    bool? LegacyDuration = null, DateTime? EnteredBeforeUtc = null, GateRole? GateRole = null) : NavigationFilters(FromUtc, ToUtc);
 
 public sealed record OperationFilters(string? View = null, DateTime? FromUtc = null, DateTime? ToUtc = null,
     Guid? GateId = null, Guid? TicketId = null, Guid? EntryRequestId = null, int? ControllerId = null,
@@ -40,16 +40,17 @@ public sealed record DrillDown(DashboardResource Resource, NavigationFilters Fil
 {
     public string Scope => Filters is TicketFilters { AsOfUtc: not null } ? "AsOf" :
         Filters.FromUtc.HasValue ? "Period" :
-        Filters is OperationFilters { View: "ReservedEntries" or "Pending" or "PendingExit" or "ExitAwaitingArchive" }
+        Filters is OperationFilters { View: "AwaitingPersistence" or "ReservedEntries" or "Pending" or "PendingExit" or "ExitAwaitingArchive" }
             or OperationFilters { ResourcesReserved: true } ? "Live" : Resource is DashboardResource.Payments or DashboardResource.Settlements
             or DashboardResource.EmployeeBalances or DashboardResource.Timeline or DashboardResource.GateOperations
             || Filters is MembershipFilters { View: "History" } ? "AllDates" : "Live";
 
     public string DateBasis => Scope is "Live" or "AsOf" && Resource is DashboardResource.GateOperations
-        or DashboardResource.EntryRequests ? "State" : Basis(Resource, (Filters as TicketFilters)?.View ?? (Filters as MembershipFilters)?.View, (Filters as OperationFilters)?.DateBasis);
+        or DashboardResource.EntryRequests ? "State" : Basis(Resource, (Filters as TicketFilters)?.View ?? (Filters as MembershipFilters)?.View ?? (Filters as MoneyFilters)?.View, (Filters as OperationFilters)?.DateBasis);
 
     public static string Basis(DashboardResource resource, string? view, OperationDate? basis) => resource switch
     {
+        DashboardResource.EmployeeBalances when view != "Period" => "State",
         DashboardResource.Payments or DashboardResource.EmployeeBalances => "ConfirmedAtUtc",
         DashboardResource.Settlements => "SettledAtUtc",
         DashboardResource.GateOperations => (basis ?? OperationDate.Created) + "AtUtc",

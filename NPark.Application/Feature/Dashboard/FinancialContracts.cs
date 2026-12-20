@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using NPark.Application.Feature.Finance;
 using NPark.Domain.Entities;
 using NPark.Domain.Enums;
@@ -25,28 +26,47 @@ public sealed class Money
     public MembershipAction? Action { get; init; }
     public Guid? PricingSchemeId { get; init; }
     public Guid? EntryRequestId { get; init; }
-    [System.ComponentModel.DataAnnotations.Schema.NotMapped, System.Text.Json.Serialization.JsonIgnore]
-    public bool ShowDetails { get; set; } = true;
-    [System.ComponentModel.DataAnnotations.Schema.NotMapped, System.Text.Json.Serialization.JsonIgnore]
-    public bool ShowReceipt { get; set; } = true;
-    public DrillDown? Related => !ShowDetails ? null : Category == PaymentCategory.Membership
-        ? new(DashboardResource.Membership, new(), ReferenceId)
-        : Source == PaymentSource.PendingEntry && EntryRequestId is Guid id
-            ? new(DashboardResource.EntryRequest, new(), id)
-            : Source is PaymentSource.Ticket or PaymentSource.Archive or PaymentSource.Sanction
-                ? new(DashboardResource.Ticket, new(), ReferenceId) : null;
-    public DrillDown Payment => new(DashboardResource.Payments, new MoneyFilters(PaymentCategory: Category, SourceRecordId: SourceRecordId));
-    public DrillDown? Settlement => SettlementId == null || !ShowReceipt ? null :
-        new(DashboardResource.Settlements, new MoneyFilters(SettlementId: SettlementId));
-    public DrillDown? Cashier => ShowDetails && CashierId is Guid id ? new(DashboardResource.Employee, new(), id) : null;
-    public DrillDown? Supervisor => ShowDetails && SupervisorId is Guid id ? new(DashboardResource.Employee, new(), id) : null;
-    public DrillDown? Gate => ShowDetails && PaymentGateId is Guid id ? new(DashboardResource.Gate, new(), id) : null;
+    public PriceType? PricingMode { get; init; }
+    [NotMapped] public DateOnly? BusinessDate { get; set; }
+    public PaymentDateQuality DateQuality => ConfirmedAtUtc.HasValue
+        ? PaymentDateQuality.Confirmed : PaymentDateQuality.MissingConfirmation;
+    [NotMapped] public DrillDown? Related { get; set; }
+    [NotMapped] public DrillDown? EntryRequest { get; set; }
+    [NotMapped] public DrillDown? Payment { get; set; }
+    [NotMapped] public DrillDown? Settlement { get; set; }
+    [NotMapped] public DrillDown? Cashier { get; set; }
+    [NotMapped] public DrillDown? Supervisor { get; set; }
+    [NotMapped] public DrillDown? Gate { get; set; }
 }
 
+public enum PaymentDateQuality { Confirmed, MissingConfirmation }
+
+// Counts refer to source transactions even when the page contains groups or receipts.
+public sealed record FinancialTotals(int BaseCount, decimal BaseAmount, int SanctionCount, decimal SanctionAmount,
+    int MembershipCount, decimal MembershipAmount, int SettledCount, decimal SettledAmount,
+    int UnsettledCount, decimal UnsettledAmount, int UnresolvedCount, decimal UnresolvedAmount,
+    int? GroupCount = null, bool IsSettlementActivity = false)
+{
+    public int TransactionCount => BaseCount + SanctionCount + MembershipCount;
+    public decimal TotalAmount => BaseAmount + SanctionAmount + MembershipAmount;
+    public decimal? ConfirmedRevenue => IsSettlementActivity ? null : TotalAmount;
+    public decimal? ReceiptAmount => IsSettlementActivity ? TotalAmount : null;
+}
+
+public sealed record SanctionTicketRow(Guid TicketId, int TransactionCount, decimal Amount, DateTime? LastConfirmedAtUtc,
+    DrillDown Payments, DrillDown? Ticket);
+public sealed record SanctionAnalytics(int TicketsWithConfirmedSanctionsCount, int ConfirmedSanctionTransactionsCount,
+    decimal TotalConfirmedSanctionRevenue, decimal? AverageSanctionRevenuePerTicket,
+    decimal? AverageSanctionRevenuePerTransaction, DrillDown Tickets, DrillDown Transactions, PaymentCohort[] BySettlementState);
+public sealed record EmployeePerformance(Guid EmployeeId, string? Name, int TransactionCount, decimal Amount, DrillDown DrillDown);
+public sealed record MembershipPayments(int CreationCount, int RenewalCount, PaymentCohort[] BySettlementState);
 public sealed record ReceiptRow(Guid? SettlementId, DateTime? SettledAtUtc, Guid? SupervisorId, int LineCount,
-    decimal Amount, DrillDown DrillDown, DrillDown? Supervisor, DrillDown IncludedPayments, DrillDown FullReceipt);
+    decimal Amount, DrillDown DrillDown, DrillDown? Supervisor, DrillDown? IncludedPayments, DrillDown FullReceipt,
+    int IncludedPaymentCount, decimal IncludedPaymentAmount);
 public sealed record BalanceRow(Guid? CashierId, Guid? PaymentGateId, int BaseCount, decimal BaseAmount,
-    int SanctionCount, decimal SanctionAmount, int MembershipCount, decimal MembershipAmount, DrillDown DrillDown)
+    int SanctionCount, decimal SanctionAmount, int MembershipCount, decimal MembershipAmount, DrillDown DrillDown,
+    int SettledCount, decimal SettledAmount, int UnsettledCount, decimal UnsettledAmount,
+    int UnresolvedCount, decimal UnresolvedAmount, string? CashierName, int? GateNumber)
 {
     public decimal TotalAmount => BaseAmount + SanctionAmount + MembershipAmount;
     public int TransactionCount => BaseCount + SanctionCount + MembershipCount;
@@ -65,4 +85,6 @@ public sealed record FinanceSummary(decimal BaseRevenue, decimal SanctionRevenue
     decimal TotalConfirmedRevenue, int TransactionCount, int AmbiguousCount, int ExcludedUndatedAllDates,
     decimal ExcludedUndatedAmount, decimal VisitorRevenue, decimal SubscriberParkingRevenue, decimal OfficePayments,
     decimal NewMembershipPayments, decimal RenewalPayments, decimal UnattributedRevenue, PaymentCohort[] PaymentCohort,
-    FinanceBreakdown Breakdown, SettlementActivity SettlementActivity, int OutstandingCount, decimal OutstandingAmount);
+    FinanceBreakdown Breakdown, SettlementActivity SettlementActivity, int OutstandingCount, decimal OutstandingAmount,
+    SanctionAnalytics? Sanctions, MembershipPayments? MembershipPayments,
+    EmployeePerformance? TopCashier, EmployeePerformance? TopSupervisor, EmployeePerformance? TopSanctionSupervisor);

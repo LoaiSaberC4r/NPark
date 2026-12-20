@@ -13,29 +13,49 @@ internal sealed partial class DashboardReader
 
     private IQueryable<TicketSession> Sessions(DateTime? at = null) => ParkingSessions.Query(db, now, at);
 
+    // Share the live predicates between the grouped Overview read and its paged drill-downs.
+    private sealed class LiveSession
+    {
+        public required TicketSession Row { get; init; }
+        public bool Active { get; init; }
+        public bool Unconfirmed { get; init; }
+        public bool Overnight { get; init; }
+        public bool Expired { get; init; }
+        public bool LongStay { get; init; }
+    }
+
+    private IQueryable<LiveSession> LiveSessions()
+    {
+        var midnight = clock.StartOfDayUtc(today);
+        return Sessions().Where(x => x.RecordType != "ArchivedTicket").Select(x => new LiveSession
+        {
+            Row = x,
+            Active = x.RecordType == "Ticket",
+            Unconfirmed = x.LifecycleStatus == "Unconfirmed",
+            Overnight = x.Inside && x.EntryConfirmedAtUtc < midnight,
+            Expired = x.Inside && x.ValidExitDate < today,
+            LongStay = x.Inside && x.DurationMinutes >= settings.LongStayMinutes
+        });
+    }
+
     private IQueryable<TicketSession> SessionView(string view, DateTime? at = null)
     {
         var q = Sessions(at);
-        // A literal type restriction lets SQL Server discard the archive branch
-        // before the two correlated operation lookups on every live read.
-        if (at == null && view is "Inside" or "Overnight" or "ExpiredExitValidity" or "LongStay"
-            or "PendingExit" or "ExitAwaitingArchive")
-            q = q.Where(x => x.RecordType != "ArchivedTicket");
-        var midnight = clock.StartOfDayUtc(today);
         return view switch
         {
             "All" => q.Where(x => x.RecordType != "PendingEntryRequest"),
             "Inside" when at.HasValue => q.Where(x => x.EntryConfirmedAtUtc <= at &&
                 (x.ExitConfirmedAtUtc == null || x.ExitConfirmedAtUtc > at)),
             "Inside" => ParkingSessions.Inside(db, now),
-            "Active" => q.Where(x => x.RecordType == "Ticket"),
+            "Active" => LiveSessions().Where(x => x.Active).Select(x => x.Row),
+            "Unconfirmed" => LiveSessions().Where(x => x.Unconfirmed).Select(x => x.Row),
             "Issued" => q.Where(x => x.IssuedAtUtc != null),
             "ConfirmedEntries" => q.Where(x => x.EntryConfirmedAtUtc != null),
             "CompletedExits" => q.Where(x => x.RecordType == "ArchivedTicket" && x.ExitConfirmedAtUtc != null),
-            "Overnight" => q.Where(x => x.Inside && x.EntryConfirmedAtUtc < midnight),
-            "ExpiredExitValidity" => q.Where(x => x.Inside && x.ValidExitDate < today),
-            "LongStay" => q.Where(x => x.Inside && x.DurationMinutes >= settings.LongStayMinutes),
-            "PendingExit" or "ExitAwaitingArchive" => q.Where(x => x.LifecycleStatus == view),
+            "Overnight" => LiveSessions().Where(x => x.Overnight).Select(x => x.Row),
+            "ExpiredExitValidity" => LiveSessions().Where(x => x.Expired).Select(x => x.Row),
+            "LongStay" => LiveSessions().Where(x => x.LongStay).Select(x => x.Row),
+            "PendingExit" or "ExitAwaitingArchive" => LiveSessions().Where(x => x.Row.LifecycleStatus == view).Select(x => x.Row),
             _ => throw new InvalidDashboardFilter("Unknown ticket view.")
         };
     }
@@ -64,6 +84,12 @@ internal sealed partial class DashboardReader
             "Use a movement view for dates, an explicit gateRole for other gate filters and Inside for asOfUtc.");
         var q = eventView ? TrafficRows(view, start, end) : SessionView(view, f.AsOfUtc?.UtcDateTime);
         if (eventView) scope = "Period";
+        if (f.EnteredBeforeUtc is { } before)
+        {
+            Check(view == "Inside" && f.AsOfUtc == null, "enteredBeforeUtc applies to vehicles currently inside.");
+            var cutoff = before.UtcDateTime;
+            q = q.Where(x => x.EntryConfirmedAtUtc < cutoff);
+        }
         if (f.MissingIssuance.HasValue)
         {
             Check(view == "ConfirmedEntries", "Missing issuance evidence applies to confirmed entries.");
