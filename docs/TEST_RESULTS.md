@@ -1,5 +1,66 @@
 # Verification
 
+## NPARK-BE-DASHBOARD-V2
+
+20 December 2026 · `codex/npark-be-dashboard-v2` · base `d044c06`. See the [implementation report](DASHBOARD_V2_REPORT.md) and [navigation contract](DASHBOARD_V2.md).
+
+**234 passed, 0 failed, 0 skipped, 0 blocked across the isolated runs.** Six regression groups contributed 223 cases. All 11 dashboard cases passed on the final build in 3.12 minutes. The seven TRX reports contained 234 unique test IDs and 234 distinct names. An ordinal comparison matched every test in the final assembly's discovery list. The default run below is separate.
+
+**Release is blocked.** The last-slot test passes by reproducing an existing defect. With one space free, two entrances can reserve entry attempts. This branch does not change admission decisions.
+
+### Commands and environment
+
+| Command | Observed result |
+|---|---|
+| `dotnet restore NPark.sln` | Succeeded. Existing NU1603 Serilog.Expressions resolution and NU1902/NU1903 package advisories including ImageSharp, MailKit and MimeKit remain |
+| `dotnet build NPark.sln --no-restore` | Final incremental build succeeded with 17 warnings and 0 errors |
+| `dotnet test NPark.sln --no-build` | Default environment, 107 passed, 127 skipped by fixture guards, 0 failed. 234 discovered |
+| `dotnet ef migrations list --no-connect --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build` | Latest migration `20261216192346_ExitCaptureReceipts` |
+| `dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build` | No pending model changes |
+| `dotnet ef migrations script --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build --output "$env:TEMP\npdv2-ef.sql"` | Generated successfully. Only disposable test databases received migrations |
+
+Windows, SDK 11.0.101, .NET 8.0.34, EF Core 9.0.10 and a dedicated SQL Server 2025 LocalDB 17.0.4025.3 instance. `NPARK_TEST_SQL` pointed to `(localdb)\NParkDashV2` with integrated authentication. Fixtures created separate migrated databases. Each regression process used its own temporary loopback Mosquitto listener through `NPARK_TEST_MQTT_PORT`. Simulated MQTT, SQL migrations, restart and replay, rollback, finance, pricing, membership, gate, LPR, SignalR and authorization tests ran in these groups. V2 tests used the SQL fixture with network dispatch disabled or simulated. The WebSocket tests used the local ASP.NET Core host.
+
+| Existing suite | Group 0 | Group 1 | Group 2 | Group 3 | Group 4 | Group 5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Broker port | 29884 | 29885 | 29886 | 29887 | 29888 | 29889 |
+| Passed | 41 | 26 | 49 | 30 | 28 | 49 |
+
+The 223 existing cases ran against a copy of the branch's Debug build before the last V2-only refinements. Discovery used `dotnet vstest "$out\net8.0\NPark.Tests.dll" --ListTests`. Excluding DashboardV2, the filter generator assigned unique ParkingWorkflowIntegrationTests method names and the other test classes round-robin across six groups. Class filters kept parameterized cases together. Each group ran `dotnet vstest "$out\net8.0\NPark.Tests.dll" "--TestCaseFilter:$filter" "--ResultsDirectory:$out" "--Logger:trx;LogFileName=group$n.trx" "--Logger:console;verbosity=normal"`. The working directory for results was `$env:TEMP\npdv2-suite`.
+
+The focused run used `dotnet test NPark.Tests --no-build --filter "FullyQualifiedName~DashboardV2" --logger "console;verbosity=detailed" --logger "trx;LogFileName=dashboard-release.trx" --results-directory "$env:TEMP\npdv2-suite"` with the SQL fixture enabled and port 29883. Default and intermediate runs are excluded from the combined totals.
+
+### Dashboard coverage
+
+The method names below have the prefix `DashboardV2` in [DashboardV2Tests.cs](../NPark.Tests/DashboardV2Tests.cs) and [DashboardV2Verification.cs](../NPark.Tests/DashboardV2Verification.cs). Several scenarios share each fixture.
+
+| Test | Evidence checked |
+|---|---|
+| EndpointsAndPermissions | Authenticated HTTP responses, direct financial and entity denial, 400/401/403/404, V1 shape, valid empty explorers, all-date employee balance |
+| SwaggerAdvertisesOnlySupportedFilters | 22 GET paths, JSON responses, parameter allowlist |
+| LastSlotIsNotEnforcedAcrossEntrances | Concurrent entrances, same-key conflict recovery, distinct reservations and null admission availability |
+| LifecycleAndPaymentContinuity | Failed entry, paid retry, ACK before issuance, pending exit and ACK before archive, concurrent reads, EGP 15 throughout, original TicketId, retry timeline, operation links, duration, gate rate, latency, as-of counts |
+| CairoBoundariesCapacityAndPerformance | 23/24/25-hour dates, empty periods, daily/weekly/monthly selection, warning/full/over/missing capacity, unconfirmed exclusion, percentile checks, stable paging, software exits, heatmap drill-down and HTTP timings |
+| OperationalExceptionsAndMembershipWindows | Manual and failed operations, late ACK rejection, timeout, unknown delivery, controller uncertainty, alerts, cumulative expiry windows and prior zero denominator |
+| ExitPricingIndependentSanctionsReplayAndArchive | EGP 30 + 25 + 50, two unique replay-safe sanctions, independent payment gate, matching filtered sums, software exit, concurrent settlement, three lines and one receipt event |
+| SettlementAndMembershipCohorts | Replay, day of payment versus day of settlement, office fees, creation and paid/free renewals, plan snapshots, privacy and paged event counts |
+| LegacyFallbackInvalidDurationsAndMissingEvidenceAreExplicit | One valid 75-minute fallback and one negative sample excluded, missing issuance times, EGP 20 undated and unattributed, no invented timeline events, future history unavailable |
+| MidnightIssuanceSubscriberHistoryAndFailedDelivery | Entry one tick before Cairo midnight and issuance at midnight, historical subscriber identity, matching hourly drill-down, settlement hints, committed EGP 37 remains visible after a simulated hub failure, no published frames |
+| InvalidationsOnlyAfterCommitAndForAuthorizedConnections | Explicit rollback and commit, admin reconnect, gate audience isolation, no sensitive payload, no gate operations on refresh and cancelled read |
+
+### Performance and verification limits
+
+Warm local HTTP timings in milliseconds. Each path used a warm-up request and 20 sequential samples. Data included 105 active tickets, 1,900 archives, 1,900 software exits and 2,005 positive payments. The [query plan discussion](DASHBOARD_V2_REPORT.md#database-and-performance) describes the live query optimization.
+
+| GET under /api/Dashboard/v2 | P50 ms | P95 ms | Proposed P95 ceiling, ms |
+|---|---:|---:|---:|
+| overview | 37.9 | 47.7 | 500 |
+| tickets?view=Inside | 10.6 | 12.6 | 500 |
+| finance/summary | 39.0 | 46.6 | 1,000 |
+| occupancy/history?from=2026-11-23&to=2026-11-25 | 175.2 | 206.4 | 3,000 |
+
+Unlimited capacity has no defined configuration semantics. Historical capacity utilization and definitive controller online/offline cannot be tested against a source of truth with this schema and protocol. No production-scale load, deployed multi-node delivery, live site database, physical hardware or Angular browser test was performed. Existing Angular usage was checked by static review. The local performance fixture provides a regression baseline only.
+
 ## Anonymous LPR vehicle detection
 
 17 December 2026 · `codex/anonymous-lpr-vehicle-detection` · base `f3f1020`. See the [implementation report](EXIT_BACKEND_REPORT.md#anonymous-lpr-vehicle-detection) for replay semantics and release requirements.

@@ -20,6 +20,7 @@ builder.Services.AddSingleton<IMqttCaptureSignalRNotifier, MqttCaptureSignalRNot
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSingleton<NotificationAudience>();
+builder.Services.AddHostedService<DashboardBroadcast>();
 builder.Services.AddSignalR();
 
 builder.Services.AddSwaggerGen(c =>
@@ -51,6 +52,7 @@ builder.Services.AddSwaggerGen(c =>
 
     c.OperationFilter<ResultPatternOperationFilter>();
     c.OperationFilter<NPark.Api.Attribute.PricingSelectionOperationFilter>();
+    c.OperationFilter<NPark.Api.Attribute.DashboardOperationFilter>();
 });
 // ---------Serilog-------- /
 builder.AddSerilogBootstrap("NPARK.Api");

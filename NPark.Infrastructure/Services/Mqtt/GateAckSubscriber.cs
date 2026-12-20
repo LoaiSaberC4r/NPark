@@ -14,13 +14,19 @@ using System.Security.Authentication;
 
 namespace NPark.Infrastructure.Services.Mqtt;
 
-internal sealed class GateAckSubscriptionState
+internal sealed class GateAckSubscriptionState(NPark.Application.Feature.Dashboard.DashboardChanges dashboard)
 {
     private volatile IMqttClient? subscribedClient;
     private int reconnectRequested;
     public bool Ready => subscribedClient?.IsConnected == true && Volatile.Read(ref reconnectRequested) == 0;
-    public void Confirm(IMqttClient client) => subscribedClient = client;
-    public void Clear() => subscribedClient = null;
+    public void Confirm(IMqttClient client)
+    {
+        if (Interlocked.Exchange(ref subscribedClient, client) == null) dashboard.Changed("Gates", "Alerts");
+    }
+    public void Clear()
+    {
+        if (Interlocked.Exchange(ref subscribedClient, null) != null) dashboard.Changed("Gates", "Alerts");
+    }
     public void RequestReconnect()
     {
         Interlocked.Exchange(ref reconnectRequested, 1);

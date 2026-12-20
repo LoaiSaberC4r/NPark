@@ -1,5 +1,9 @@
 # API contracts
 
+## NPARK-BE-DASHBOARD-V2 · 20 December 2026
+
+The [dashboard contract](DASHBOARD_V2.md) adds 22 GET routes under `/api/Dashboard/v2`, two administrative line explorers under `/api/Finance` and a limited employee profile under `/api/User`. Existing `GET /api/Dashboard`, settlement receipts, balances and SignalR handlers remain available. V2 uses a section envelope and server-supplied navigation filters. See the [release blocker and validation report](DASHBOARD_V2_REPORT.md) before enabling this surface.
+
 ## NPARK-EXIT-BACKEND-V2 · PR #15 corrections · 17 December 2026
 
 This section supersedes older exit, gate, LPR, notification and default-mode notes below. See [Angular integration](FRONTEND_INTEGRATION.md) and [release and rollback](EXIT_BACKEND_REPORT.md). JSON uses camelCase, GUIDs as strings, decimal amounts in EGP, local Cairo ticket times, UTC instants ending in Z and ISO calendar dates. A question mark indicates a nullable value.
