@@ -46,7 +46,7 @@ internal sealed partial class DashboardReader
         nav["subscriberVehiclesInside"] = TicketView("Inside", CustomerKind.Subscriber);
         var events = await Lifecycle().GroupBy(x => x.Action).Select(g => new { g.Key, N = g.Count() }).ToListAsync(ct);
         var fees = await MoneyRows(false, start, end).Where(x => x.Category == PaymentCategory.Membership)
-            .GroupBy(x => x.Action).Select(g => new { g.Key, Total = g.Sum(x => x.Amount) }).ToListAsync(ct);
+            .GroupBy(x => x.Action).Select(g => new { g.Key, Total = g.Sum(x => x.Amount), Count = g.Count() }).ToListAsync(ct);
         nav["membershipRevenue"] = MoneyLink(false, start, end, PaymentCategory.Membership);
         warnings.Add("NoPersistedExpirationEvents");
         if (await Rows<ParkingMemberships>().AnyAsync(x => !Rows<MembershipHistory>().Any(h =>
@@ -56,7 +56,8 @@ internal sealed partial class DashboardReader
             events.SingleOrDefault(x => x.Key == action)?.N ?? 0,
             fees.SingleOrDefault(x => x.Key == action)?.Total ?? 0,
             Link("Memberships", new MembershipFilters(View: action.ToString(), FromUtc: start, ToUtc: end)),
-            MoneyLink(false, start, end, PaymentCategory.Membership, action: action)));
+            MoneyLink(false, start, end, PaymentCategory.Membership, action: action),
+            fees.SingleOrDefault(x => x.Key == action)?.Count ?? 0));
         return Reply(new MembershipSummaryData(
             new LiveMemberships(totals, inside),
             new MembershipPeriodData(period, fees.Sum(x => x.Total), (int?)null)));

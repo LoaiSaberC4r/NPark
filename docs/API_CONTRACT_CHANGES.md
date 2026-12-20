@@ -1,6 +1,6 @@
 # API contracts
 
-## NPARK-BE-DASHBOARD-03 · 20 December 2026
+## NPARK-BE-DASHBOARD-04 · 20 December 2026
 
 **Breaking release.** Replace all four retired GETs at the same time as the Angular build. Unmatched routes have no adapter or feature switch. [Final route inventory, access rules and schemas](DASHBOARD_V2.md) · [Client migration](FRONTEND_INTEGRATION.md) · [Verification and release gates](DASHBOARD_V2_REPORT.md).
 
@@ -9,13 +9,34 @@
 | `/api/Dashboard` | `/api/Dashboard/v2/overview` for current state and the V2 traffic, finance, memberships, gates, alerts and activity sections for their own populations |
 | `/api/Finance/payments` | `/api/Finance/payments/explorer` |
 | `/api/Finance/unsettled` | `/api/Finance/payments/explorer?settlementStatus=Unsettled` |
-| `/api/Finance/employees` | New `/api/Finance/balances` for outstanding groups across all dates |
+| `/api/Finance/employees` | `/api/Finance/balances` for outstanding groups across all dates. Add `view=Period` and dates for confirmation-period groups, plus `settlementStatus=Unsettled` for the dated open subset |
 
 - The 22 dashboard GETs remain Admin-only. The two finance explorers now share the operational FinanceAccess boundary with balances. Scoped supervisor queries cannot read outside their permitted parking gate or membership gate/office. The Admin-only `/api/User/{id}/financial-profile` adds all-date payment and receipt totals and links.
 - Dashboard and finance explorers use typed section envelopes with navigation, scope, date basis, applied filters and optional financial quality. Use `pagination.totalItems` and `totalAmount` across matches. Send `cashierId`, `paymentGateId` and `paymentCategory` on the replacement reads. Preserve `employeeUserId` and `gateId` where required by command and receipt schemas.
 - Dated payments use only confirmation instants. Receipts use settlement instants. Missing dates are reviewable without a date filter. Office fees are gate-less memberships. Null parking attribution needs review. Current open balances have no reporting period.
 - Overview now differentiates `availablePhysicalSpaces` and `availableAdmissionSlots`. New admission can fail with 409 and `ParkingFull`, `EntryCapacityUnavailable` or `EntryCapacityBusy`. Read `errors[].code`. Existing successful authorization or payment evidence survives a replay or failure.
 - Gate outstanding balance, modern supervisor batch history, receipts, recovery by request, settlement preview and confirmation retain their dedicated endpoints. Existing membership commands, gate protocol and notification events remain. No migration or database setting change is required.
+
+### Changes since the reviewed Dashboard V2 head
+
+The [parity matrix](DASHBOARD_V2_PARITY.md) maps individual legacy properties. The [typed Angular handover](FRONTEND_INTEGRATION.md#admin-and-supervisor-response-contracts) explains parsing and authorization. No new route or migration is required.
+
+| Existing GET | Final contract |
+|---|---|
+| `/api/Finance/payments/explorer` | Default Money[], or SanctionTicketRow[] for `paymentCategory=Sanction&view=SanctionTickets`. Original ticket IDs are distinct before pagination. Select settlementStatus for each state |
+| `/api/Finance/settlements/explorer` | Lines retain recorded evidence and nullable source links. ReceiptRow distinguishes matched lines, full authorized receipt and includedPaymentCount/Amount for surviving authorized payments. includedPayments can be null |
+| `/api/Finance/balances` | No dates on Current. Period requires dates, supports current settlementStatus, and preserves cashier/gate groups including nulls. Sort by amount or cashierId. Extra filters include action, pricingSchemeId, ambiguous and unattributed |
+| Finance explorers and `/api/User/{id}/financial-profile` | FinancialTotals has transaction count and amount, category and settlement-state pairs and optional group count. confirmedRevenue is null on settlement activity. See [financial populations](DASHBOARD_V2.md#financial-populations) |
+| All Money projections | Nullable pricingMode, businessDate from confirmedAtUtc, dateQuality and entryRequest. Links respect current grants and entity existence. A receipt can outlive a payment. Pricing is nullable on fees and sanctions |
+| `/api/Dashboard/v2/finance/summary` | sanctions, membershipPayments, topCashier, topSupervisor, topSanctionSupervisor and periodByCashier navigation. Filters and state partitions carry through to the explorer |
+| `/api/Dashboard/v2/memberships/summary` | Each lifecycle row has both event count and positive paymentCount |
+| `/api/Dashboard/v2/gates/summary` and `gates/{id}` | busiestGate and category-level state and supervisor activity. Receipt amounts and customer revenue remain separate |
+| `/api/Dashboard/v2/traffic/summary` and `tickets` | insideBeforePeriod links to current Inside with enteredBeforeUtc. Optional entry-gate filter includes gateRole=Entry |
+| `/api/Dashboard/v2/overview`, `tickets` and `gate-operations` | unconfirmedTickets links to Unconfirmed. awaitingPersistence links to AwaitingPersistence. Existing entry and exit views remain available |
+
+Explicit filter rejections add `code=Dashboard.InvalidFilter` to HTTP 400 ProblemDetails. Binding failures can return the framework validation payload. Concurrent operations can return 409 with `errors[].code`. ID scope checks precede aggregates. OpenAPI describes the alternative data shapes for the selected views.
+
+**Operational fix.** POST `/api/Ticket/CollectDailyTickets` again considers eligible historical base payments without confirmed timestamps using the pre-existing local ticket-date rule. All earlier ambiguity, gate, pricing, ownership and duplicate checks still apply. Dated reporting never substitutes that date. Parking preview, confirmation and receipt contracts retain their original fields.
 
 ## NPARK-EXIT-BACKEND-V2 · PR #15 corrections · 17 December 2026
 

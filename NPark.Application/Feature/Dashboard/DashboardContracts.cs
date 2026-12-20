@@ -8,9 +8,9 @@ namespace NPark.Application.Feature.Dashboard;
 public sealed record OverviewData(Capacity Capacity, OccupancySplit Occupancy, LiveTickets Tickets, LiveOperations Operations);
 public sealed record OccupancySplit(int Visitors, int Subscribers, int Unknown, int VehiclesInside);
 public sealed record LiveTickets(int ActiveTickets, int OvernightVehicles, int ExpiredExitValidity, int LongStayVehicles,
-    int LongStayMinutes, DurationSummary Duration);
+    int LongStayMinutes, DurationSummary Duration, int UnconfirmedTickets);
 public sealed record LiveOperations(int PendingEntries, int EntriesAwaitingHardware, int EntriesAwaitingCompletion,
-    int PaidUnissuedEntries, int FailedEntries, int PendingExits, int ExitsAwaitingArchive);
+    int PaidUnissuedEntries, int FailedEntries, int PendingExits, int ExitsAwaitingArchive, int AwaitingPersistence);
 public sealed record DurationBand(int MinimumDurationMinutes, int? MaximumDurationMinutes, int Count, DrillDown DrillDown);
 public sealed record DurationSummary(int SampleCount, int InvalidCount, int LegacyFallbackCount, double? AverageMinutes,
     double? MedianMinutes, double? P90Minutes, double? MaximumMinutes, DurationBand[] Distribution);
@@ -20,7 +20,8 @@ public sealed record TrafficComparison(DateTime FromUtc, DateTime ToUtc, Compari
     Comparison CompletedExits, Comparison TotalMovements);
 public sealed record CustomerTraffic(CustomerKind CustomerType, int Entries, int Exits, DrillDown EntryDrillDown, DrillDown ExitDrillDown);
 public sealed record TrafficSummary(int IssuedTickets, int MissingIssuanceTimes, int ConfirmedEntries, int CompletedExits,
-    int TotalMovements, List<CustomerTraffic> ByCustomer, DurationSummary Duration, TrafficComparison Comparison);
+    int TotalMovements, List<CustomerTraffic> ByCustomer, DurationSummary Duration, TrafficComparison Comparison,
+    int InsideBeforePeriod);
 public sealed record TrafficSeries(Interval Granularity, TrafficPoint[] Points);
 public sealed record TrafficPoint(DateTime FromUtc, DateTime ToUtc, int ConfirmedEntries, int CompletedExits,
     int TotalMovements, DrillDown EntryDrillDown, DrillDown ExitDrillDown);
@@ -48,7 +49,8 @@ public sealed record EntryRequestRow(Guid Id, Guid TicketId, string? VehicleNumb
     Guid? CurrentOperationId, DateTime CreatedAtUtc, DateTime? CompletedAtUtc, Guid? LprCaptureId);
 
 public sealed record GateSummary(bool MqttAckSubscriptionReady, bool EnableExitGateMqtt, int AckTimeoutSeconds,
-    int DispatchWaitTimeoutSeconds, int StaleMinutes, List<GateData> Gates);
+    int DispatchWaitTimeoutSeconds, int StaleMinutes, List<GateData> Gates, BusiestGate? BusiestGate);
+public sealed record BusiestGate(Guid GateId, int GateNumber, int MovementCount, DrillDown Entries, DrillDown Exits);
 public sealed record GateData(Guid GateId, int GateNumber, GateType GateType, int ParkingSystemConfigurationId,
     bool? HasScanner, bool IsAssigned, bool? IsOccupied, int? ControllerId, string ControllerStatus, DateTime? LastEvidenceUtc,
     DrillDown Operations, DrillDown? AckEvidence, DateTime? LastAckUtc, DateTime? LastSuccessfulAckUtc,
@@ -60,7 +62,8 @@ public sealed record CurrentOperation(Guid Id, GateOperationStatus Status, GateO
 public sealed record GateOutcome(GateOperationStatus Status, int Count, DrillDown DrillDown);
 public sealed record HardwareSummary(int Successes, int Denominator, decimal? SuccessRate, DrillDown DrillDown);
 public sealed record LatencySummary(int Samples, double? AverageMs, int? MaximumMs, DrillDown DrillDown);
-public sealed record GateRevenue(PaymentCategory PaymentCategory, decimal Amount, DrillDown DrillDown, int Count);
+public sealed record GateRevenue(PaymentCategory PaymentCategory, decimal Amount, DrillDown DrillDown, int Count,
+    PaymentCohort[] BySettlementState, EmployeePerformance[] Supervisors);
 public sealed record OperationRow(Guid Id, string CommandId, GateOperationType OperationType, GateOperationCompletionMode CompletionMode,
     GateOperationStatus Status, Guid GateId, int ControllerId, Guid? TicketId, Guid? EntryRequestId, Guid? UserId,
     string? ErrorCode, byte? AckStatusCode, DateTime CreatedAtUtc, DateTime? DispatchStartedAtUtc, DateTime? PublishedAtUtc,
@@ -70,7 +73,7 @@ public sealed record OperationRow(Guid Id, string CommandId, GateOperationType O
 public sealed record MembershipSummaryData(LiveMemberships Live, MembershipPeriodData Period);
 public sealed record LiveMemberships(Dictionary<string, int> Memberships, int SubscriberVehiclesInside);
 public sealed record MembershipPeriodData(IEnumerable<MembershipActivity> Lifecycle, decimal MembershipRevenue, int? ExpirationEvents);
-public sealed record MembershipActivity(MembershipAction Action, int Count, decimal Revenue, DrillDown DrillDown, DrillDown Payments);
+public sealed record MembershipActivity(MembershipAction Action, int Count, decimal Revenue, DrillDown DrillDown, DrillDown Payments, int PaymentCount);
 public sealed record MembershipEvent(Guid Id, Guid MembershipId, MembershipAction Action, Guid PricingSchemeId,
     string PricingSchemeName, DateTime PerformedAtUtc, Guid PerformedByUserId, DateTimeOffset PeriodStart,
     DateTimeOffset EndDate, Guid? PaymentId, decimal? Amount);

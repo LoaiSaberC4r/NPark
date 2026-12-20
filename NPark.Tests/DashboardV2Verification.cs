@@ -299,6 +299,15 @@ public sealed partial class ParkingWorkflowIntegrationTests
             }
             Assert.Contains("application/problem+json", op.Responses["400"].Content.Keys);
         }
+        var schemas = document.Components.Schemas;
+        var payments = document.Paths["/api/Finance/payments/explorer"].Operations[OperationType.Get];
+        var variants = payments.Responses["200"].Content["application/json"].Schema.AnyOf;
+        Assert.Contains(variants, x => schemas[x.Reference.Id].Properties["data"].Items.Reference.Id == "SanctionTicketRow");
+        Assert.All(variants, x => Assert.Equal("FinancialTotals", schemas[x.Reference.Id].Properties["totals"].Reference.Id));
+        Assert.True(schemas["Money"].Properties["pricingMode"].Nullable);
+        Assert.Equal("string", schemas["Money"].Properties["dateQuality"].Type);
+        Assert.Contains("unresolvedAmount", schemas["FinancialTotals"].Properties.Keys);
+        Assert.Contains("sanctions", schemas["FinanceSummary"].Properties.Keys);
         Assert.Equal("string", document.Components.Schemas["OperationRow"].Properties["commandId"].Type);
         Assert.True(document.Components.Schemas["DrillDown"].Properties["filters"].AnyOf.Count >= 5);
     }

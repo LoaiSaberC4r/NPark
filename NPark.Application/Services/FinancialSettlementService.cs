@@ -65,7 +65,7 @@ internal sealed class FinancialSettlementService(IUnitOfWork db, FinanceAccess a
             if (kind == SettlementKind.Daily)
             {
                 var day = DateOnly.FromDateTime(paidAt);
-                q = sources.Period(q, day, day);
+                q = sources.ForDailyCollection(q, day);
             }
         }
 

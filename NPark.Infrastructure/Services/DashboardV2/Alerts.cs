@@ -14,9 +14,7 @@ internal sealed partial class DashboardReader
         Sort("occurredAtUtc");
         var operations = Outcomes(start, end);
         var delay = now.AddSeconds(-settings.CompletionDelaySeconds);
-        var delayed = Rows<GateOperation>().Where(x => x.Status == GateOperationStatus.Acknowledged &&
-            x.AckStatusCode == 0 && x.AcknowledgedAtUtc < delay &&
-            (x.Type == GateOperationType.Entry || x.Type == GateOperationType.Exit));
+        var delayed = OperationView(Rows<GateOperation>(), "AwaitingPersistence").Where(x => x.AcknowledgedAtUtc < delay);
         var faults = OperationFailures(operations);
         var ackDue = now.AddSeconds(-gateOptions.Value.AckTimeoutSeconds);
         var dispatchDue = now.AddSeconds(-gateOptions.Value.DispatchWaitTimeoutSeconds);

@@ -211,6 +211,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         time.Advance(TimeSpan.FromMinutes(1));
         await db.SaveChangesAsync();
         await CheckExitLink("exitsAwaitingArchive");
+        var waiting = await ReadDashboard(client, "overview");
+        Assert.Equal(1, Data(waiting).GetProperty("operations").GetProperty("awaitingPersistence").GetInt32());
+        Assert.Equal(1, Total(await Follow(client, waiting.GetProperty("navigation").GetProperty("awaitingPersistence"))));
         await CheckState(1, 0, 2);
         Assert.Equal(1, Total(await ReadDashboard(client, "tickets?view=ExitAwaitingArchive")));
         ticket.CompleteExit(seed.ExitGate, fixture.Clock.ToBusinessTime(exit.AcknowledgedAtUtc!.Value));
@@ -221,6 +224,13 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await CheckState(1, 0, 1);
         var detail = Data(await ReadDashboard(client, $"tickets/{request.TicketId}"));
         Assert.Equal("ArchivedTicket", detail.GetProperty("ticket").GetProperty("recordType").GetString());
+        var receipt = Success(await fixture.SendAsync(new ConfirmParkingSettlement(Guid.NewGuid(), user,
+            [new("Base", request.TicketId)], 15), gate, seed.Supervisor, "Supervisor"));
+        Assert.Equal("Enter", Assert.Single(receipt.Items).PricingMode);
+        var line = Assert.Single(Data(await ReadDashboard(client, SettlementExplorer + "?settlementId=" + receipt.SettlementId)).EnumerateArray());
+        Assert.Equal("Archive", line.GetProperty("source").GetString());
+        Assert.Equal(request.Id, line.GetProperty("entryRequest").GetProperty("id").GetGuid());
+        Assert.Equal(request.TicketId, line.GetProperty("related").GetProperty("id").GetGuid());
         var timeline = Data(await ReadDashboard(client, $"tickets/{request.TicketId}/timeline")).EnumerateArray().ToArray();
         Assert.Contains(timeline, x => x.GetProperty("eventType").GetString() == "GateFailed");
         Assert.Contains(timeline, x => x.GetProperty("eventType").GetString() == "TicketArchived");
@@ -279,6 +289,27 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(2, Total(await ReadDashboard(admin, "memberships?view=Renewal&pageSize=1")));
         var summary = Data(await ReadDashboard(admin, "memberships/summary"));
         Assert.Equal(2, summary.GetProperty("period").GetProperty("lifecycle")[1].GetProperty("count").GetInt32());
+        Assert.Equal(1, summary.GetProperty("period").GetProperty("lifecycle")[1].GetProperty("paymentCount").GetInt32());
+        Assert.Equal(1, report.GetProperty("membershipPayments").GetProperty("creationCount").GetInt32());
+        Assert.Equal(1, report.GetProperty("membershipPayments").GetProperty("renewalCount").GetInt32());
+        using var office = await fixture.CreateHttpClientAsync(null, seed.Supervisor);
+        var officeReport = await ReadDashboard(office, BalanceExplorer + "?view=Period&from=2026-11-25");
+        Assert.Equal("Office", officeReport.GetProperty("metadata").GetProperty("accessScope").GetString());
+        Assert.Equal(2, officeReport.GetProperty("totals").GetProperty("membershipCount").GetInt32());
+        Assert.Equal(2, Total(await Follow(office, Data(officeReport)[0].GetProperty("drillDown"))));
+        var employee = await db.Set<User>().SingleAsync(x => x.Id == seed.EntryCashier);
+        var creation = await db.Set<MembershipTransaction>().SingleAsync(x => x.TransactionType == MembershipAction.Creation);
+        db.Add(MembershipSettlement.Confirm(Guid.NewGuid(), new string('a', 64), seed.Supervisor, "Supervisor",
+            null, employee, fixture.Clock.UtcNow, fixture.Clock.BusinessDate, [creation]));
+        await db.SaveChangesAsync();
+        var states = Data(await ReadDashboard(admin, "finance/summary")).GetProperty("membershipPayments").GetProperty("bySettlementState");
+        foreach (var state in states.EnumerateArray())
+            Assert.Equal(state.GetProperty("amount").GetDecimal(), (await Follow(admin, state.GetProperty("drillDown"))).GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(25, states[0].GetProperty("amount").GetDecimal());
+        Assert.Equal(25, states[1].GetProperty("amount").GetDecimal());
+        var fee = Data(await ReadDashboard(admin, SettlementExplorer + "?paymentCategory=Membership"))[0];
+        Assert.Equal(member.Id, fee.GetProperty("related").GetProperty("id").GetGuid());
+        Assert.Equal(JsonValueKind.Null, fee.GetProperty("pricingMode").ValueKind);
         var detail = await ReadDashboard(admin, $"memberships/{member.Id}");
         Assert.DoesNotContain("secret", detail.ToString());
         Assert.DoesNotContain("private", detail.ToString());

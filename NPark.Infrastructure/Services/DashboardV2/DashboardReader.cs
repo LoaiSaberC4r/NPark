@@ -20,7 +20,9 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
     private int legacy;
     private Section section;
     private FinancialQuality? quality;
+    private FinancialTotals? totals;
     private FinanceActor? financeActor;
+    private bool canReadDetails, canReadEmployees;
     private DashboardFilter f = null!;
     private DateTime now, local, start, end;
     private DateOnly today;
@@ -39,8 +41,11 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
         ct = cancellationToken;
         section = request.Section;
         quality = null;
+        totals = null;
         f = request.Filter;
         financeActor = finance;
+        canReadDetails = request.CanReadDetails;
+        canReadEmployees = request.CanReadEmployees;
         now = clock.UtcNow;
         local = clock.ToBusinessTime(now);
         today = DateOnly.FromDateTime(local);
@@ -66,7 +71,7 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
             snapshot == 1 ? IsolationLevel.Snapshot : IsolationLevel.Serializable, ct);
         if (section is Section.Payments or Section.Settlements or Section.Balances && finance == null)
             throw new InvalidDashboardFilter("An authorized finance scope is required.");
-        if (!Dated && section == Section.Operations && (f.View is "ReservedEntries" or "Pending" or "PendingExit"
+        if (!Dated && section == Section.Operations && (f.View is "AwaitingPersistence" or "ReservedEntries" or "Pending" or "PendingExit"
             or "ExitAwaitingArchive" || f.ResourcesReserved == true)) scope = "Live";
         if (!Dated && section == Section.EntryRequests && f.View is not (null or "All")) scope = "Live";
         var id = request.Id.GetValueOrDefault();
@@ -118,7 +123,7 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
         Section.Traffic or Section.TrafficTrends or Section.Heatmap or Section.Occupancy => "Lifecycle",
         Section.MembershipSummary or Section.MembershipAnalytics or Section.Alerts => "Mixed",
         Section.Activity => "OccurredAtUtc",
-        Section.Balances => "ConfirmedAtUtc",
+        Section.Balances => Dated ? "ConfirmedAtUtc" : "State",
         Section.Employee => "Mixed",
         _ => Enum.TryParse<DashboardResource>(section.ToString(), out var resource)
             ? DrillDown.Basis(resource, f.View, f.DateBasis) : "State"
@@ -130,7 +135,7 @@ internal sealed partial class DashboardReader(NParkDBContext db, FinancialSource
                 financeActor?.GateId, scope is "Live" or "AsOf" or "AllDates" ? null : new(start, end),
                 status ?? (warnings.Count == 0 && legacy == 0 ? "Complete" : "Partial"), warnings.ToArray(), legacy),
             data, f, new Dictionary<string, DrillDown>(nav),
-            count.HasValue ? new(f.PageNumber, f.PageSize, count.Value) : null, total, quality);
+            count.HasValue ? new(f.PageNumber, f.PageSize, count.Value) : null, total, quality) { Totals = totals };
 
     private static DrillDown Link(string resource, NavigationFilters filters, Guid? id = null) =>
         new(Enum.Parse<DashboardResource>(resource), filters, id);
