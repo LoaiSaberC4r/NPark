@@ -5,6 +5,7 @@ public sealed class MembershipSettlement
     private MembershipSettlement() { }
 
     public Guid Id { get; private init; } = Guid.NewGuid();
+    public Guid? GateSettlementId { get; private init; }
     public Guid RequestId { get; private init; }
     public string Fingerprint { get; private init; } = null!;
     public Guid SupervisorUserId { get; private init; }
@@ -19,7 +20,8 @@ public sealed class MembershipSettlement
     public IReadOnlyCollection<MembershipTransaction> Transactions { get; private init; } = new List<MembershipTransaction>();
 
     public static MembershipSettlement Confirm(Guid requestId, string fingerprint, Guid supervisorId, string supervisorName,
-        Guid? gateId, User employee, DateTime utc, DateOnly date, List<MembershipTransaction> payments)
+        Guid? gateId, User employee, DateTime utc, DateOnly date, List<MembershipTransaction> payments,
+        Guid? gateSettlementId = null)
     {
         if (payments.Count == 0 || payments.Select(x => x.Id).Distinct().Count() != payments.Count ||
             payments.Any(x => x.ReceivedByUserId != employee.Id || x.GateId != gateId || x.Amount <= 0 || x.SettlementId != null))
@@ -27,7 +29,7 @@ public sealed class MembershipSettlement
 
         var batch = new MembershipSettlement
         {
-            RequestId = requestId, Fingerprint = fingerprint, GateId = gateId,
+            GateSettlementId = gateSettlementId, RequestId = requestId, Fingerprint = fingerprint, GateId = gateId,
             SupervisorUserId = supervisorId, SupervisorName = supervisorName,
             EmployeeUserId = employee.Id, EmployeeName = employee.Name,
             TotalAmount = payments.Sum(x => x.Amount), TransactionCount = payments.Count,

@@ -1,5 +1,41 @@
 # Verification
 
+## NPARK-BE-MEMBERSHIP-05 · 23 December 2026
+
+**All 251 discovered tests passed in a single isolated run.** This covers the .NET 8 backend, disposable SQL Server databases and simulated gate traffic. See the [implementation report](MEMBERSHIP_GATE_SETTLEMENT_REPORT.md) for the release conditions and [client handover](FRONTEND_INTEGRATION.md) for the new flow.
+
+### Final verification
+
+Branch `codex/npark-be-membership-05` starts at `4160b62f5f8ff121d9b0e62242a3443552836b8a`. Restore succeeded with SDK 11.0.101. The Debug net8.0 build completed in 12.84 seconds with **0 errors and 31 warnings**. NU1603 resolved Serilog.Expressions 4.0.0 for the requested 3.4.2. Existing package advisories NU1902 and NU1903 involve ImageSharp, MailKit and MimeKit. The build also reported nullable, naming, obsolete MQTT API and xUnit diagnostics. Package references did not change. EF CLI 9.0.10 reported no pending model changes.
+
+| Run | Discovered | Executed | Passed | Failed | Skipped | Not executed including skips |
+|---|---:|---:|---:|---:|---:|---:|
+| Solution without SQL and MQTT test variables | 251 | 107 | 107 | 0 | 144 | 144 |
+| Isolated SQL Server and simulated MQTT | 251 | 251 | 251 | 0 | 0 | 0 |
+
+The rows overlap. The isolated run covers all 144 cases skipped by the default run. There were no additional blocked cases. Both used `NPark.Tests/bin/Debug/net8.0/NPark.Tests.dll` with SHA-256 `AA98A095D375764B9D36D805941B4026B1D69618DB7751842472F319064713B8`, rechecked after testing.
+
+The [isolated runner](../NPark.Tests/Run-IsolatedRegression.ps1) recorded 30, 31, 34, 45, 39, 32 and 40 passes in groups 0 through 6 between 13:22:02 and 13:28:42 UTC+02. The TRX files contained 251 distinct test IDs. The case-sensitive comparison against discovery had no differences. No earlier result was substituted. Tests used disposable databases on a dedicated SQL Server Express LocalDB 17.0.4025.3 instance and private loopback Mosquitto listeners on ports 31910–31916 with persistence disabled.
+
+Run the following from the solution root in PowerShell with a dedicated test instance, an unused results directory and free local broker ports. The default run has no integration variables. Use only an isolated SQL connection for EF design-time commands and keep startup migration disabled there.
+
+```powershell
+dotnet restore NPark.sln
+dotnet build NPark.sln --no-restore
+dotnet test NPark.sln --no-build --logger "trx;LogFileName=default-final.trx" --results-directory "$env:TEMP\NParkMembership05"
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --no-build
+.\NPark.Tests\Run-IsolatedRegression.ps1 -Instance NParkMembership05 -Results "$env:TEMP\NParkMembership05\verified" -Workers 7 -FirstPort 31910
+```
+
+### Focused checks and migration rehearsal
+
+- The [drawer tests](../NPark.Tests/GateSettlementTests.cs) cover all-date handover, employee and category reconciliation, stale equal-value changes, review blocks, loss of the HTTP response, restart recovery, supervisor and legacy writer races, SQL rollback, lock timeout, concurrent archival, previous receipts and the partial-settlement guard. The mixed drawer contained 108 payments totalling EGP 1,125 across two cashiers. Its confirmation took **1,012 ms** including HTTP and audit in the final parallel run. One logical receipt linked four component batches. Payment revenue stayed EGP 2,125 across all gates and the office. This is one fixture measurement. Site capacity and peak latency remain unverified.
+- The new drawer tests, [membership integration tests](../NPark.Tests/MembershipFinanceIntegrationTests.cs) and existing workflow suites cover role, gate and occupancy checks, normalized and concurrent card identity, cardless entry and exit, payment attribution, replay, notifications, and dashboard and finance reporting. Gate acknowledgments came from test fixtures only.
+- Fresh migrations and an upgrade from `20261216192346_ExitCaptureReceipts` ran on disposable databases. Populated upgrade tests checked unsafe card data, preserved payments and standalone receipts, filtered uniqueness and refusal of unsafe rollback. The read-only [preflight](MEMBERSHIP_GATE_PREFLIGHT.sql) and the [idempotent upgrade](MEMBERSHIP_GATE_SETTLEMENT.sql) were rehearsed separately. An initial sqlcmd run exposed a filtered-index session option requirement. After adding the session settings, two consecutive applications with `sqlcmd -b` succeeded. The migration history and filtered index were checked.
+- Earlier targeted failures exposed a historical test model that included the new parent and an incorrect HTTP expectation for a blank request ID. The first isolated run passed 247 of 249 cases. The exit fixture needed to set its base price and an inherited design-time connection overrode the startup test's own database. After correcting the fixture and adding archive and historical replay cases, 250 of 251 passed with only the environment issue remaining. The runner now clears the inherited connection during tests and restores it on exit. The four focused cases passed together, followed by the complete isolated run above.
+
+After testing, the dedicated instance contained zero user databases. The instance and test brokers were removed. No target database, production broker, live controller, IIS cluster, Angular client or production-scale load was used. Commit-boundary network loss was not injected. Receipt recovery was verified after a successful commit and a discarded HTTP response.
+
 ## NPARK-BE-DASHBOARD-04 · 20 December 2026
 
 **All 242 isolated tests passed. Production performance remains a release blocker.** The contention test measures conflicts and verifies recovery and invariants. A pass permits first-attempt deadlocks. See the [implementation report](DASHBOARD_V2_REPORT.md) and [parity matrix](DASHBOARD_V2_PARITY.md).

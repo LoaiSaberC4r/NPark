@@ -799,4 +799,52 @@
   <data name="ParkingWorkflow_EntryPaidRequestPending" xml:space="preserve"><value>استرجع طلب الدخول المدفوع قبل محاولة الدخول مجدداً.</value></data>
   <data name="ParkingWorkflow_UserAlreadyOccupiesAnotherGate" xml:space="preserve"><value>سجل الخروج من البوابة الحالية قبل اختيار بوابة أخرى.</value></data>
   <data name="ParkingWorkflow_GateConcurrencyConflict" xml:space="preserve"><value>تغيرت حالة إشغال البوابة. حدّث البيانات وحاول مرة أخرى.</value></data>
+  <data name="ParkingWorkflow_Membership.Forbidden" xml:space="preserve">
+    <value>غير مصرح لك بالوصول إلى الاشتراكات.</value>
+  </data>
+  <data name="ParkingWorkflow_Membership.CardNumberAlreadyExists" xml:space="preserve">
+    <value>هذه البطاقة مرتبطة باشتراك آخر.</value>
+  </data>
+  <data name="ParkingWorkflow_Membership.InvalidCardNumber" xml:space="preserve">
+    <value>أدخل رقم بطاقة صحيحًا لا يتجاوز 100 حرف.</value>
+  </data>
+  <data name="ParkingWorkflow_Membership.IdentityInUse" xml:space="preserve">
+    <value>يجب إنهاء التذكرة النشطة أو حجز الدخول قبل تغيير بيانات الهوية.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.NoOutstandingPayments" xml:space="preserve">
+    <value>لا توجد مدفوعات معلقة في هذه البوابة.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.DrawerSnapshotChanged" xml:space="preserve">
+    <value>تغيرت المدفوعات. راجع رصيد الدرج مرة أخرى.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.DrawerAmountChanged" xml:space="preserve">
+    <value>أكد المبلغ الإجمالي للدرج بالكامل.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.DrawerRequiresReview" xml:space="preserve">
+    <value>راجع المدفوعات المعلقة قبل تسوية الدرج.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.RequestConflict" xml:space="preserve">
+    <value>تم استخدام معرف الطلب مسبقًا.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.SettlementConcurrencyConflict" xml:space="preserve">
+    <value>تحقق من الإيصال الأصلي وأعد المحاولة بنفس معرف الطلب.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.SettlementFailed" xml:space="preserve">
+    <value>تعذر تأكيد التسوية. تحقق من الطلب الأصلي قبل إعادة المحاولة.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.ConfirmationRequired" xml:space="preserve">
+    <value>قدم معرف الطلب والمبلغ الموجب ورمز المعاينة.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.WholeDrawerRequired" xml:space="preserve">
+    <value>تتطلب هذه البوابة تسوية الدرج بالكامل.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.NotFound" xml:space="preserve">
+    <value>لم يتم العثور على التسوية.</value>
+  </data>
+  <data name="ParkingWorkflow_Finance.Forbidden" xml:space="preserve">
+    <value>غير مصرح لك بالوصول إلى البيانات المالية.</value>
+  </data>
+  <data name="Finance.Unexpected" xml:space="preserve">
+    <value>تعذر إكمال هذا الطلب. تحقق من الطلب الأصلي قبل إعادة المحاولة.</value>
+  </data>
 </root>

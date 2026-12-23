@@ -5,6 +5,11 @@ using BuildingBlock.Application.Abstraction.Media;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using MediatR;
+using LinqKit;
+using NPark.Application.Feature.Finance;
+using NPark.Application.Services;
+using NPark.Application.Specifications;
+using NPark.Domain.Shared;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -30,9 +35,26 @@ public interface IMembershipCommand<T> : ITransactionalCommand<T>, IMembershipWr
 
 internal sealed record MembershipActor(Guid Id, string Name, Guid? GateId);
 
-internal sealed class MembershipAccess(IDbContextProvider provider, IHttpContextAccessor http)
+public interface IMembershipRead<TResponse>
 {
-    public static readonly Error Denied = Error.Security("Membership.Forbidden", "Membership access denied.");
+    TResponse Forbidden();
+}
+
+public interface IMembershipReadQuery<T> : IQuery<T>, IMembershipRead<Result<T>>
+{
+    Result<T> IMembershipRead<Result<T>>.Forbidden() => Result<T>.Fail(MembershipAccess.Denied);
+}
+
+internal sealed class MembershipReadBehavior<TRequest, TResponse>(MembershipAccess access)
+    : IPipelineBehavior<TRequest, TResponse> where TRequest : IMembershipRead<TResponse>
+{
+    public async Task<TResponse> Handle(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken ct) =>
+        await access.ActorAsync("ReadMemberships", ct) is null ? request.Forbidden() : await next();
+}
+
+internal sealed class MembershipAccess(IDbContextProvider provider, IHttpContextAccessor http, OperationalGateAccess gates)
+{
+    public static Error Denied => Error.Security("Membership.Forbidden", WorkflowMessages.Get("Membership.Forbidden"));
 
     public async Task<MembershipActor?> ActorAsync(string permission, CancellationToken ct, bool supervisor = false)
     {
@@ -40,19 +62,40 @@ internal sealed class MembershipAccess(IDbContextProvider provider, IHttpContext
         if (principal?.Identity?.IsAuthenticated != true ||
             !principal.GetPermissions().Contains(permission, StringComparer.OrdinalIgnoreCase) ||
             !Guid.TryParse(principal.FindFirst(JwtClaimTypesCustom.UserId)?.Value, out var userId) ||
-            (supervisor && !principal.IsInRole("Supervisor")))
+            userId == Guid.Empty)
             return null;
 
-        Guid? gateId = null;
-        if (principal.FindFirst(JwtClaimTypesCustom.GateId) is { } claim)
+        var role = principal.GetRole();
+        var cashier = role == "EntranceCashier";
+        var allowed = role switch
         {
-            if (!Guid.TryParse(claim.Value, out var id) ||
+            "Supervisor" => supervisor,
+            "Admin" => !supervisor,
+            "EntranceCashier" => !supervisor && permission is "CreateMemberships" or "ReadMemberships" or
+                "UpdateMemberships" or "ReadMembershipHistory" or "RenewMemberships",
+            _ => false
+        };
+        if (!allowed) return null;
+        var roleId = supervisor ? SystemRoles.SupervisorRoleId :
+            cashier ? SystemRoles.EntranceCashierRoleId : SystemRoles.AdminRoleId;
+        Guid? gateId = null;
+        if (cashier)
+        {
+            if (await gates.CurrentAsync(GatePurpose.Entry, ct) is not { } actor ||
+                actor.Gate.IsAssigned && actor.Gate.AssignedTo != userId)
+                return null;
+            gateId = actor.Gate.Id;
+        }
+        else if (principal.FindFirst(JwtClaimTypesCustom.GateId) is { } claim)
+        {
+            if (!Guid.TryParse(claim.Value, out var id) || id == Guid.Empty ||
                 !await provider.Context.Set<ParkingGate>().AnyAsync(x => x.Id == id, ct))
                 return null;
             gateId = id;
         }
         return await provider.Context.Set<User>().AsNoTracking()
-            .Where(x => x.Id == userId && (!supervisor || x.RoleId == SystemRoles.SupervisorRoleId))
+            .Where(x => x.Id == userId && x.RoleId == roleId &&
+                x.Role.GetPermissions.Any(p => p.Permission.NameEn == permission))
             .Select(x => new MembershipActor(x.Id, x.Name, gateId)).SingleOrDefaultAsync(ct);
     }
 }
@@ -63,7 +106,7 @@ public interface IMembershipLock
 }
 
 internal sealed class MembershipWrite(IDbContextProvider provider, IMediaService media, IMembershipLock locks,
-    IServiceScopeFactory scopes, ILogger<MembershipWrite> logger)
+    IParkingFinanceLock finance, IServiceScopeFactory scopes, ILogger<MembershipWrite> logger)
 {
     public DbContext Db => provider.Context;
     private readonly List<string> uploaded = [];
@@ -72,30 +115,75 @@ internal sealed class MembershipWrite(IDbContextProvider provider, IMediaService
 
     public Task LockAsync(string key, CancellationToken ct) => locks.LockAsync(key, ct);
 
+    public async Task RequestAsync(Guid requestId, CancellationToken ct)
+    {
+        await finance.RequestAsync(requestId, ct);
+        await locks.LockAsync($"request:{requestId}", ct);
+    }
+
+    public Task GateAsync(Guid? gate, CancellationToken ct) =>
+        gate.HasValue ? finance.GateAsync(gate.Value, ct) : Task.CompletedTask;
+
     public static string Hash(object payload) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(payload)));
 
     public static readonly Error RequestConflict = Error.Conflict("Membership.RequestIdConflict",
         "The request ID was already used for another operation.");
 
-    public async Task<Error?> CheckIdentityAsync(Guid id, string phone, string nationalId, CancellationToken ct)
+    internal static Error InvalidCard => Error.Validation("Membership.InvalidCardNumber",
+        WorkflowMessages.Get("Membership.InvalidCardNumber"));
+
+    internal static Error DuplicateCard => Error.Conflict("Membership.CardNumberAlreadyExists",
+        WorkflowMessages.Get("Membership.CardNumberAlreadyExists"));
+
+    public async Task<Error?> CheckIdentityAsync(ParkingMemberships? member, string phone, string nationalId,
+        string vehicle, string? cardNumber, CancellationToken ct)
     {
+        var id = member?.Id ?? Guid.Empty;
+        var card = ParkingMemberships.NormalizeCard(cardNumber) ?? member?.CardNumber;
         if (await Db.Set<ParkingMemberships>().AnyAsync(x => x.Id != id && x.Phone == phone, ct))
             return Error.Conflict("Membership.Phone.Exists", ErrorMessage.MembershipPhoneExists);
         if (await Db.Set<ParkingMemberships>().AnyAsync(x => x.Id != id && x.NationalId == nationalId, ct))
             return Error.Conflict("Membership.NationalId.Exists", ErrorMessage.Unique_NationalId);
+        if (card != null && await Db.Set<ParkingMemberships>().AnyAsync(x => x.Id != id && x.CardNumber == card, ct))
+            return DuplicateCard;
+        if (member != null && member.CardNumber == card && member.NationalId == nationalId &&
+            VehicleNumberNormalizer.NormalizeForComparison(vehicle) ==
+            VehicleNumberNormalizer.NormalizeForComparison(member.VehicleNumber))
+            return null;
+
+        // Both identities matter. Do not orphan the old reservation or acquire another visitor's card.
+        var oldCard = member?.CardNumber;
+        var oldNational = member?.NationalId;
+        var active = VehicleNumberComparison.Exact<Ticket>(x => x.VehicleNumber, vehicle)
+            .Or(VehicleNumberComparison.Exact<Ticket>(x => x.VehicleNumber, member?.VehicleNumber))
+            .Or(x => oldCard != null && x.CardNumber == oldCard || card != null && x.CardNumber == card ||
+                x.SubscriberNationalId == nationalId || oldNational != null && x.SubscriberNationalId == oldNational);
+        var pending = VehicleNumberComparison.Exact<PendingEntryRequest>(x => x.VehicleNumber, vehicle)
+            .Or(VehicleNumberComparison.Exact<PendingEntryRequest>(x => x.VehicleNumber, member?.VehicleNumber))
+            .Or(x => x.SubscriberId == id || oldCard != null && x.CardReservationKey == oldCard.ToUpper() ||
+                card != null && x.CardReservationKey == card.ToUpper() || x.SubscriberNationalId == nationalId ||
+                oldNational != null && x.SubscriberNationalId == oldNational);
+        if (await Db.Set<Ticket>().Where(active).AnyAsync(x => x.EndDate == null, ct) ||
+            await Db.Set<PendingEntryRequest>().Where(pending).AnyAsync(x => x.ResourcesReserved, ct))
+            return Error.Conflict("Membership.IdentityInUse", WorkflowMessages.Get("Membership.IdentityInUse"));
         return null;
     }
 
-    public async Task AttachAsync(ParkingMemberships member, List<IFormFile>? files, CancellationToken ct)
+    public async Task UploadAsync(List<IFormFile>? files, CancellationToken ct)
     {
         foreach (var file in files ?? [])
         {
             ct.ThrowIfCancellationRequested();
             var path = await media.SaveAsync(file, FileNames.ParkingMemberships);
             uploaded.Add(path);
-            member.AddAttachment(path);
         }
+    }
+
+    public void AttachUploaded(ParkingMemberships member)
+    {
+        foreach (var path in uploaded)
+            member.AddAttachment(path);
     }
 
     public void Detach(ParkingMemberships member, IReadOnlyCollection<Guid> ids)
@@ -157,8 +245,14 @@ internal sealed class MembershipWriteBehavior<TRequest, TResponse>(MembershipWri
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            logger.LogError(error, "Membership write failed for {Command}", typeof(TRequest).Name);
             var sql = error.GetBaseException() as SqlException;
+            if (sql?.Number is 2601 or 2627 &&
+                sql.Message.Contains("'IX_ParkingMemberships_CardNumber'", StringComparison.Ordinal))
+            {
+                uncertain = false;
+                return request.Failure(MembershipWrite.DuplicateCard);
+            }
+            logger.LogError("Membership write failed for {Command}, SQL code {Code}", typeof(TRequest).Name, sql?.Number);
             if (error is DbUpdateConcurrencyException || sql?.Number is 1205 or 2601 or 2627 or 51001)
             {
                 uncertain = false;

@@ -25,8 +25,9 @@ public sealed class MembershipMigrationTests
             base.OnModelCreating(model);
             model.Entity<ParkingGate>().Ignore(g => g.OccupancyId).Ignore(g => g.OccupancySessionId);
             model.Ignore<PricingSchemeCategory>();
+            model.Ignore<GateSettlement>();
             model.Entity<PricingScheme>().Ignore(x => x.Category).Ignore(x => x.CategoryId);
-            model.Entity<TicketCollectionTransaction>().Ignore(t => t.RequestId).Ignore(t => t.RequestFingerprint).Ignore(t => t.SettledAtUtc);
+            model.Entity<TicketCollectionTransaction>().Ignore(t => t.GateSettlementId).Ignore(t => t.RequestId).Ignore(t => t.RequestFingerprint).Ignore(t => t.SettledAtUtc);
             model.Entity<TicketCollectionTransactionTicket>().Ignore(t => t.PaymentConfirmedAtUtc).Ignore(t => t.PricingModeSnapshot);
             model.Entity<TicketExceedTransaction>().Ignore(t => t.ExpectedValidExitDate);
         }
@@ -123,6 +124,7 @@ public sealed class MembershipMigrationTests
             Assert.Equal(archive.RowVersion, archived.RowVersion);
             Assert.False(archived.IsCollected);
             Assert.Null(settled.RequestId);
+            Assert.Null(settled.GateSettlementId);
             Assert.Null(settled.Tickets.Single().PaymentConfirmedAtUtc);
             await Assert.ThrowsAsync<SqlException>(() => db.Database.ExecuteSqlRawAsync(
                 "UPDATE dbo.TicketCollectionTransactions SET TotalAmountCollected=0"));
@@ -134,7 +136,7 @@ public sealed class MembershipMigrationTests
             Assert.Empty(await db.Set<MembershipHistory>().ToListAsync());
             Assert.Empty(await db.Set<MembershipTransaction>().ToListAsync());
             Assert.Empty(await db.Set<MembershipSettlement>().ToListAsync());
-            Assert.Equal(12, await db.Database.SqlQueryRaw<int>("""
+            Assert.Equal(13, await db.Database.SqlQueryRaw<int>("""
                 SELECT COUNT(*) AS [Value] FROM sys.foreign_keys
                 WHERE OBJECT_NAME(parent_object_id) LIKE 'Membership%' AND is_disabled = 0 AND delete_referential_action = 0
                 """).SingleAsync());

@@ -30,16 +30,18 @@ namespace NPark.Domain.Entities
         public DateTime CollectedAt { get; private set; }
 
         // Null request metadata identifies a legacy handover, never a synthetic request.
+        public Guid? GateSettlementId { get; private set; }
         public Guid? RequestId { get; private set; }
         public string? RequestFingerprint { get; private set; }
         public DateTime? SettledAtUtc { get; private set; }
 
         public static TicketCollectionTransaction Confirm(Guid gateId, Guid supervisor, DateTime local,
-            DateTime utc, Guid requestId, string fingerprint)
+            DateTime utc, Guid requestId, string fingerprint, Guid? gateSettlementId = null)
         {
             if (requestId == Guid.Empty || fingerprint.Length != 64 || utc.Kind != DateTimeKind.Utc)
                 throw new ArgumentException("A settlement requires an identity, fingerprint and UTC time.");
             var batch = Create(TicketCollectionTransactionType.ParkingBatch, gateId, supervisor, local);
+            batch.GateSettlementId = gateSettlementId;
             batch.RequestId = requestId;
             batch.RequestFingerprint = fingerprint;
             batch.SettledAtUtc = utc;

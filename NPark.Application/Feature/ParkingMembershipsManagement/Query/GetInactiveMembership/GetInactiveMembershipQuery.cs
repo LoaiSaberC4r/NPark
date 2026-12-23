@@ -2,7 +2,7 @@
 
 namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.GetInactiveMembership
 {
-    public sealed record GetInactiveMembershipQuery : IQuery<IReadOnlyList<GetInactiveMembershipQueryResponse>>
+    public sealed record GetInactiveMembershipQuery : IMembershipReadQuery<IReadOnlyList<GetInactiveMembershipQueryResponse>>
     {
     }
 }

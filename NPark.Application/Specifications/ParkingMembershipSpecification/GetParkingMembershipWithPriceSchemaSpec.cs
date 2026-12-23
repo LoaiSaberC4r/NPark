@@ -15,8 +15,9 @@ namespace NPark.Application.Specifications.ParkingMembershipSpecification
             UseSingleQuery();
             if (request.SearchText != null)
             {
+                var card = ParkingMemberships.NormalizeCard(request.SearchText);
                 var plateMatches = VehicleNumberComparison.Contains<ParkingMemberships>(x => x.VehicleNumber, request.SearchText);
-                AddCriteria(plateMatches.Or(x => x.Name.Contains(request.SearchText) ||
+                AddCriteria(plateMatches.Or(x => card != null && x.CardNumber == card || x.Name.Contains(request.SearchText) ||
                     x.Phone.Contains(request.SearchText) || x.NationalId.Contains(request.SearchText)));
             }
             ApplyPaging(request.PageNumber, request.PageSize);

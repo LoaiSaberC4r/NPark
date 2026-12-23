@@ -15,7 +15,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
         public string NationalId { get; init; } = string.Empty;
 
         public string VehicleNumber { get; init; } = string.Empty;
-        public string CardNumber { get; init; } = string.Empty;
+        public string? CardNumber { get; init; }
 
         public Guid? PricingSchemeId { get; init; }
 

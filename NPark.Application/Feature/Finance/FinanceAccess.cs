@@ -2,6 +2,7 @@ using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using NPark.Application.Abstraction.Security;
 using NPark.Domain.Entities;
 using NPark.Application.Services;
@@ -11,9 +12,14 @@ namespace NPark.Application.Feature.Finance;
 
 public sealed record FinanceActor(Guid Id, Guid? GateId, bool Global, bool Parking, bool Membership);
 
-internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAccessor http, OperationalGateAccess access)
+internal sealed class FinanceAccess(IDbContextProvider provider, IHttpContextAccessor http, OperationalGateAccess access,
+    IConfiguration configuration)
 {
-    internal static readonly Error Denied = Error.Security("Finance.Forbidden", "Financial access denied.");
+    internal static Error Denied => Error.Security("Finance.Forbidden", WorkflowMessages.Get("Finance.Forbidden"));
+
+    internal bool WholeDrawerOnly(Guid gateId) =>
+        string.Equals(configuration["Finance:WholeDrawerOnly"], "true", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(configuration[$"Finance:WholeDrawerGates:{gateId:D}"], "true", StringComparison.OrdinalIgnoreCase);
 
     // A missing gate can mean a membership office. A malformed or deleted gate never does.
     public async Task<FinanceActor?> ReadAsync(CancellationToken ct, bool settlement = false)

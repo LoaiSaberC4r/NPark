@@ -17,7 +17,10 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.GetSummar
 
         public async Task<Result<GetCardSummaryByIdQueryResponse>> Handle(GetCardSummaryByIdQuery request, CancellationToken cancellationToken)
         {
-            var spec = new GetCardSummaryByIdSpec(request.CardNumber, string.Empty);
+            var card = ParkingMemberships.NormalizeCard(request.CardNumber);
+            if (card is null or { Length: > ParkingMemberships.MaxCardLength })
+                return Result<GetCardSummaryByIdQueryResponse>.Fail(MembershipWrite.InvalidCard);
+            var spec = new GetCardSummaryByIdSpec(card);
             var result = await _parkingMembershipsRepository.FirstOrDefaultWithSpecAsync(spec, cancellationToken);
             if (result == null)
             {

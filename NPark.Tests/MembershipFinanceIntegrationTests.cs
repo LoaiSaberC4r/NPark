@@ -45,10 +45,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var db = fixture.OpenDb();
         var admin = await db.Set<User>().SingleAsync(x => x.RoleId == SystemRoles.AdminRoleId);
         Task<Result<MembershipReceipt>> Add(int i, Guid actor) =>
-            fixture.SendAsync(Register(plan.Id, i), data.EntryGate, actor, "Admin", "Create");
+            fixture.SendAsync(Register(plan.Id, i), data.EntryGate, actor, actor == admin.Id ? "Admin" : "EntranceCashier", "CreateMemberships");
         var a = Success(await Add(1, admin.Id));
         var b = Success(await Add(2, admin.Id));
-        var other = Success(await Add(3, data.ExitCashier));
+        var other = Success(await Add(3, data.EntryCashier));
         var ids = new[] { a.TransactionId!.Value, b.TransactionId!.Value };
         Assert.True((await db.Set<ParkingMemberships>().SingleAsync(x => x.Id == a.MembershipId)).EndDate > fixture.Clock.LocalNow);
         using var user = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
@@ -123,7 +123,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var admin = await db.Set<User>().SingleAsync(x => x.RoleId == SystemRoles.AdminRoleId);
         using var client = await fixture.CreateHttpClientAsync(data.EntryGate, admin.Id);
         using var supervisor = await fixture.CreateHttpClientAsync(data.EntryGate, data.Supervisor);
-        var first = Success(await fixture.SendAsync(Register(plan.Id), data.EntryGate, admin.Id, "Admin", "Create"));
+        var first = Success(await fixture.SendAsync(Register(plan.Id), data.EntryGate, admin.Id, "Admin", "CreateMemberships"));
         var renewed = Success(await fixture.SendAsync(Renew(first), data.EntryGate, admin.Id, "Admin", "RenewMemberships"));
         Assert.Equal(first.NewEndDate.AddDays(30), renewed.NewEndDate);
         var subscriber = Ticket.Create(fixture.Clock.LocalNow, 0, data.EntryGate, data.EntryCashier, fixture.Clock.BusinessDate, PriceType.Enter);
@@ -200,7 +200,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         using var supervisor = await fixture.CreateHttpClientAsync(data.EntryGate, data.Supervisor);
         var registration = Register(plan.Id);
         var registrations = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ =>
-            fixture.SendAsync(registration, data.EntryGate, admin.Id, "Admin", "Create")));
+            fixture.SendAsync(registration, data.EntryGate, admin.Id, "Admin", "CreateMemberships")));
         var first = Assert.Single(registrations.Select(Success).Distinct());
         var renew = Renew(first);
         var route = $"{Members}/{first.MembershipId}/Renew";
@@ -221,7 +221,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             Id = member.Id, Name = "Concurrent edit", Phone = member.Phone, NationalId = member.NationalId,
             VehicleNumber = member.VehicleNumber, CardNumber = member.CardNumber
         };
-        var editTask = fixture.SendAsync(edit, data.EntryGate, admin.Id, "Admin", "Update");
+        var editTask = fixture.SendAsync(edit, data.EntryGate, admin.Id, "Admin", "UpdateMemberships");
         var renewalTask = client.PostAsJsonAsync(route, renew.Request with { RequestId = Guid.NewGuid(), ExpectedEndDate = member.EndDate });
         (await editTask).ThrowIfFailure();
         Assert.Equal(HttpStatusCode.OK, (await renewalTask).StatusCode);
@@ -247,9 +247,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var form = new MultipartFormDataContent
         {
             { new StringContent(x.Name), "name" }, { new StringContent(x.Phone), "phone" },
-            { new StringContent(x.NationalId), "nationalId" }, { new StringContent(x.CardNumber), "cardNumber" },
+            { new StringContent(x.NationalId), "nationalId" },
             { new StringContent(x.VehicleNumber), "vehicleNumber" }
         };
+        if (x.CardNumber != null) form.Add(new StringContent(x.CardNumber), "cardNumber");
         if (editId.HasValue)
         {
             form.Add(new StringContent(editId.ToString()!), "id");
@@ -281,7 +282,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var admin = await db.Set<User>().SingleAsync(x => x.RoleId == SystemRoles.AdminRoleId);
         var request = Register(plan.Id);
         using var client = await fixture.CreateHttpClientAsync(data.EntryGate, admin.Id);
-        using var cashier = await fixture.CreateHttpClientAsync(data.EntryGate, data.EntryCashier);
+        using var cashier = await fixture.CreateHttpClientAsync(data.ExitGate, data.ExitCashier);
         using var anonymous = new HttpClient { BaseAddress = client.BaseAddress };
         var path = Members + "/Add";
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsync(path, Form(request))).StatusCode);
@@ -324,7 +325,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         Assert.Equal(await accepted.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
         Assert.Equal(await paid.Content.ReadAsStringAsync(), await (await retry.PostAsJsonAsync(route, renewal.Request)).Content.ReadAsStringAsync());
         var replayByOther = await fixture.SendAsync(renewal, data.EntryGate, data.ExitCashier, "Admin", "RenewMemberships");
-        Assert.Equal("Membership.RequestIdConflict", Assert.Single(replayByOther.Errors).Code);
+        Assert.Equal("Membership.Forbidden", Assert.Single(replayByOther.Errors).Code);
         Assert.Equal(2, await db.Set<MembershipHistory>().CountAsync());
         Assert.Equal(2, await db.Set<MembershipTransaction>().CountAsync());
         Assert.Equal(replacement.Id, (await db.Set<ParkingMembershipsAttachment>().SingleAsync()).Id);
@@ -355,12 +356,12 @@ public sealed partial class ParkingWorkflowIntegrationTests
             Id = original.Id, PricingSchemeId = legacy.Id, Phone = "01000000002", Name = original.Name,
             NationalId = original.NationalId, VehicleNumber = original.VehicleNumber, CardNumber = original.CardNumber
         };
-        (await fixture.SendAsync(profile, data.EntryGate, data.EntryCashier, "Admin", "Update")).ThrowIfFailure();
+        (await fixture.SendAsync(profile, data.EntryGate, data.EntryCashier, "EntranceCashier", "UpdateMemberships")).ThrowIfFailure();
         var edited = await db.Set<ParkingMemberships>().AsNoTracking().SingleAsync();
         Assert.Equal((legacy.Id, original.EndDate, profile.Phone), (edited.PricingSchemeId, edited.EndDate, edited.Phone));
         Assert.Empty(await db.Set<MembershipHistory>().ToListAsync());
         Task<Result<MembershipReceipt>> Extend(RenewalRequest request) => fixture.SendAsync(
-            new RenewParkingMembershipCommand(original.Id, request), data.EntryGate, data.EntryCashier, "Admin", "RenewMemberships");
+            new RenewParkingMembershipCommand(original.Id, request), data.EntryGate, data.EntryCashier, "EntranceCashier", "RenewMemberships");
         var expired = Success(await Extend(new(Guid.NewGuid(), free.Id, 0, DurationType.Hours, 2, false, edited.EndDate)));
         Assert.Equal((now, now.AddHours(2), "NotApplicable"), (expired.PeriodStartDate, expired.NewEndDate, expired.SettlementStatus));
         Assert.Null(expired.TransactionId);
@@ -385,7 +386,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var gratis = Success(await fixture.SendAsync(Register(free.Id, 5) with
         {
             ExpectedDurationType = DurationType.Hours, ExpectedDurationValue = 2, PaymentConfirmed = false, ExpectedAmount = null
-        }, data.EntryGate, data.EntryCashier, "Admin", "Create"));
+        }, data.EntryGate, data.EntryCashier, "EntranceCashier", "CreateMemberships"));
         Assert.Null(gratis.TransactionId);
         Assert.Equal(2, await db.Set<MembershipTransaction>().CountAsync());
         Assert.Equal(4, await db.Set<MembershipHistory>().CountAsync());
@@ -401,9 +402,9 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var employee = data.EntryCashier;
         var request = Register(plan.Id);
         Task<Result<MembershipReceipt>> Add(AddParkingMembershipCommand cmd) =>
-            fixture.SendAsync(cmd, data.EntryGate, employee, "Admin", "Create");
+            fixture.SendAsync(cmd, data.EntryGate, employee, "EntranceCashier", "CreateMemberships");
         Task<Result<MembershipReceipt>> Extend(RenewParkingMembershipCommand cmd) =>
-            fixture.SendAsync(cmd, data.EntryGate, employee, "Admin", "RenewMemberships");
+            fixture.SendAsync(cmd, data.EntryGate, employee, "EntranceCashier", "RenewMemberships");
         foreach (var (invalid, reason) in new[]
         {
             (request with { PaymentConfirmed = false }, "PaymentConfirmationRequired"),

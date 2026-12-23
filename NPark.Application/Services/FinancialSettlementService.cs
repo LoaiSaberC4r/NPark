@@ -40,6 +40,8 @@ internal sealed class FinancialSettlementService(IUnitOfWork db, FinanceAccess a
         var actor = await access.ReadAsync(ct, settlement: true);
         if (actor?.GateId is not Guid gateId)
             return Result<SettlementBatch>.Fail(FinanceAccess.Denied);
+        if (access.WholeDrawerOnly(gateId))
+            return Result<SettlementBatch>.Fail(DrawerErrors.Conflict("WholeDrawerRequired"));
         var collectorId = actor.Id;
         await locks.GateAsync(gateId, ct);
         var user = await db.Repository<User>().GetByIdAsync(collectorId, ct);

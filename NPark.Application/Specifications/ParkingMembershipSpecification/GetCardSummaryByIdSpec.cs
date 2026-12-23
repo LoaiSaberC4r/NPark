@@ -1,16 +1,14 @@
 ﻿using BuildingBlock.Domain.Specification;
 using NPark.Application.Feature.ParkingMembershipsManagement.Query.GetSummaryById;
 using NPark.Domain.Entities;
-using LinqKit;
 
 namespace NPark.Application.Specifications.ParkingMembershipSpecification
 {
     public sealed class GetCardSummaryByIdSpec : Specification<ParkingMemberships, GetCardSummaryByIdQueryResponse>
     {
-        public GetCardSummaryByIdSpec(string cardNumber, string vehicleNumber)
+        public GetCardSummaryByIdSpec(string cardNumber)
         {
-            var plateMatches = VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, vehicleNumber);
-            AddCriteria(plateMatches.Or(x => x.CardNumber == cardNumber));
+            AddCriteria(x => x.CardNumber != null && x.CardNumber == cardNumber);
             Include(x => x.PricingScheme);
             Select(x => new GetCardSummaryByIdQueryResponse
             {

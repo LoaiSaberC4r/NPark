@@ -16,7 +16,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
         // True => Subscriber path, False => Normal ticket.
         public bool IsSubscriber { get; init; }
 
-        // CardNumber is only required when IsSubscriber == true.
+        // A subscriber can also be identified by a unique vehicle number.
         public string? CardNumber { get; init; }
 
         public List<IFormFile>? TicketsImages { get; set; }

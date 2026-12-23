@@ -51,7 +51,7 @@ namespace NPark.Infrastructure.Configuration
                 .HasMaxLength(50);
 
             builder.Property(x => x.CardNumber)
-                .HasMaxLength(50);
+                .HasMaxLength(100);
 
             builder.Property(x => x.SubscriberNationalId)
                 .HasMaxLength(50);

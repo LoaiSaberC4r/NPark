@@ -136,14 +136,14 @@ public sealed partial class ParkingWorkflowIntegrationTests
         foreach (var scheme in new[] { entrance, exit })
         {
             var rejected = await fixture.SendAsync(register with { PricingSchemeId = scheme.Id },
-                data.EntryGate, data.Supervisor, "Supervisor", "Create");
+                data.EntryGate, data.EntryCashier, "EntranceCashier", "CreateMemberships");
             Assert.Contains(rejected.Errors, error => error.Code == "PricingScheme.Subscription.Required");
         }
 
         await using var db = fixture.OpenDb();
         Assert.Empty(await db.Set<ParkingMemberships>().ToListAsync());
         Assert.True((await fixture.SendAsync(register with { PricingSchemeId = subscription.Id },
-            data.EntryGate, data.Supervisor, "Supervisor", "Create")).IsSuccess);
+            data.EntryGate, data.EntryCashier, "EntranceCashier", "CreateMemberships")).IsSuccess);
 
         var stored = await db.Set<ParkingMemberships>().SingleAsync();
         Assert.Equal(subscription.Id, stored.PricingSchemeId);
@@ -159,7 +159,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         foreach (var scheme in new[] { entrance, exit })
         {
             var rejected = await fixture.SendAsync(update with { PricingSchemeId = scheme.Id },
-                data.EntryGate, data.Supervisor, "Supervisor", "Update");
+                data.EntryGate, data.EntryCashier, "EntranceCashier", "UpdateMemberships");
             Assert.Contains(rejected.Errors, error => error.Code == "Membership.PlanChangeRequiresRenewal");
         }
         var after = await db.Set<ParkingMemberships>().AsNoTracking().Include(member => member.Attachments).SingleAsync();
@@ -167,7 +167,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             (after.Id, after.Name, after.EndDate, after.PricingSchemeId));
         Assert.Equal(attachment.Id, Assert.Single(after.Attachments).Id);
         (await fixture.SendAsync(update with { PricingSchemeId = subscription.Id, RemoveAttachmentIds = null },
-            data.EntryGate, data.Supervisor, "Supervisor", "Update")).ThrowIfFailure();
+            data.EntryGate, data.EntryCashier, "EntranceCashier", "UpdateMemberships")).ThrowIfFailure();
         Assert.Equal("Changed", (await db.Set<ParkingMemberships>().AsNoTracking().SingleAsync()).Name);
     }
 

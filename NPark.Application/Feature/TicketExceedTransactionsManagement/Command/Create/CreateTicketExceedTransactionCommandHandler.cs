@@ -32,6 +32,7 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
         if (gate?.GateType != GateType.Exit)
             return Fail("InvalidExitGate", ErrorMessage.GateNotFound, ErrorType.Security);
 
+        await locks.GateAsync(gateId, ct);
         await locks.TicketAsync(request.TicketId, ct);
         var ticket = await db.Repository<Ticket>().GetByIdAsync(request.TicketId, ct);
         var archive = await db.Repository<TicketArchive>().GetByIdAsync(request.TicketId, ct);

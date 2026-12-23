@@ -1,5 +1,27 @@
 # Angular integration
 
+## Entrance memberships and whole-drawer handover
+
+NPARK-BE-MEMBERSHIP-05 supersedes earlier selected-payment instructions for migrated gates. The [API inventory](API_CONTRACT_CHANGES.md) includes complete fields, examples and recovery codes. The [rollout report](MEMBERSHIP_GATE_SETTLEMENT_REPORT.md) describes the release switch. Angular, printing and hardware implementation remain separate.
+
+### Cashier workflow
+
+1. Obtain a new login after permission seeding. Select the entrance with the current cashier session and use the resulting gate JWT. Require the matching membership permissions independently of administration and finance. A login-only token cannot perform these operations. Clear private data and reacquire the gate on 403.
+2. Search with `GET /api/ParkingMemberships/GetAll`. Keep `cardNumber` a nullable string everywhere, including forms, scans and summaries. Render null as unassigned. Never parse it as a number. Keep `vehicleNumber` required. The public existence booleans do not prove identity or eligibility.
+3. Select a Subscription leaf through `GET /api/PricingSchema/GetWithoudPagination`. Continue using multipart Add and JSON Renew with the exact quote. Omit card on a cardless purchase. Keep the accepted price, duration and Cairo expiration unmodified. Require explicit full payment for a positive plan. Preserve request ID, original actor and gate and the exact payload including ordered files until a receipt is recovered. Retry the same operation only. A cashier cannot use the global ledger for recovery.
+4. PUT the full editable profile with a new card to assign or replace it. Omit the card to retain its value. No removal action exists. Refresh after 204. On duplicate UID or active identity conflict, resolve the conflicting record before retrying. Do not issue a gate operation, charge, renew or reprint as a side effect of editing.
+5. For a cardless subscriber, send the unambiguous vehicle with `isSubscriber=true`. Submit both identifiers only when they match. Preserve the existing ACK, duplicate-entry and ticket recovery workflow. At exit use vehicle lookup and the ticket-based quote, sanctions and exit flow. Keep card-only controls unavailable when there is no card.
+
+### Supervisor workflow for migrated gates
+
+1. Show all-date gate totals, every employee, explicit base, sanction, creation and renewal amounts and counts, and review money. A nullable ticket ID is expected for a membership. Key details by category and source record ID. Detail filters never modify the preview.
+2. Use the selected gate Supervisor JWT with both settlement permissions. POST `{}` to `/api/Finance/gate-settlements/preview`. Display the complete amount, employee contributions and blocking reasons. Disable confirmation for an empty drawer or review money. No amount editing, date range, category, employee or ID selection is available.
+3. For one confirmed handover persist a fresh request UUID, original gate and supervisor, exact amount and opaque snapshot. POST only `requestId`, `expectedTotalAmount` and `snapshotToken` to `/api/Finance/gate-settlements`. Group by `gateSettlementId`. Show one supervisor receipt with all contributions and optional links to component receipts.
+4. On timeout, reconnect or restart, GET `/api/Finance/gate-settlements/by-request/{requestId}` with the original supervisor and gate before deciding what happened. Recover the existing receipt or retry the identical command. A missing receipt can mean an in-flight transaction or wrong scope. Never assume failure from a zero balance. Never fall back to a partial writer. If a stale preview is rejected, fetch a new one and obtain explicit confirmation before starting a different operation.
+5. Refresh balances and finance, history and dashboard pages after settlement and on refresh events. Duplicate refresh signals are safe. Restore the cashier session after handover. Preserve component lookup for historical receipts and use separate office membership settlement only with a gate-less Supervisor token.
+
+Before enabling the backend guard, switch all clients at a migrated gate together. Test a prior-day payment, multiple cashiers, a mixed drawer over 100 items, review blocking, session replacement, a changed preview, a lost response and receipt recovery after restart. Verify office and other-gate isolation. Earlier selected-payment examples apply to compatibility mode only.
+
 ## Dashboard V2 and operational finance cutover
 
 NPARK-BE-DASHBOARD-04 requires a coordinated Angular cutover. See the [field-by-field parity matrix](DASHBOARD_V2_PARITY.md). This handover covers `NileTronixRepositories/NParkAngular` main at `c8c8104219ca6839fbd96a30f52a5ea3dce02857`. Paths below are relative to `src/app`. Angular implementation, generated clients and browser acceptance are separate work. Use the [complete path and KPI matrix](DASHBOARD_V2.md) with the final OpenAPI document. No fallback call to an old endpoint will succeed.
@@ -15,7 +37,7 @@ NPARK-BE-DASHBOARD-04 requires a coordinated Angular cutover. See the [field-by-
 | `/api/Finance/employees` in the same service and both panels | Use `/api/Finance/balances` for all-date outstanding. For a dated employee report, send `view=Period` and the explicit dates. Add `settlementStatus=Unsettled` to restrict the period cohort to currently open payments | Rows group cashierId and paymentGateId, including nulls. Use row.drillDown for matching items, totals.transactionCount and totals.totalAmount for all underlying payments and pagination.totalItems for group count |
 | `Feature/Finance/supervisor-finance-v2-modal/supervisor-finance-v2-modal.ts` and the entry/exit hosts | Keep the isolated temporary supervisor token on every panel request, including paging, filters, drill-down and receipt recovery. Close and clear that scope when dismissed | Retain `HttpBackend` isolation. Never replace the cashier token, reuse an Admin snapshot or request dashboard data for the supervisor |
 
-The cashier gate widget continues `GET /api/Finance/gate-outstanding-balance`. Keep `Services/Finance/finance-recovery.service.ts`, `Services/Membership/membership-finance.service.ts` and membership collection on their dedicated APIs. Keep the current POST bodies for supervisor preview and confirmation, including `employeeUserId`, payment keys, previewed expectedTotalAmount and requestId. Keep GET history, receipt by ID and by-request recovery. The explorer cannot establish whether a lost command response succeeded. See the [receipt workflow](FINANCE_V2_HANDOVER.md).
+The cashier gate widget continues `GET /api/Finance/gate-outstanding-balance`. Keep `Services/Finance/finance-recovery.service.ts`, `Services/Membership/membership-finance.service.ts` and membership collection on their dedicated APIs. In compatibility mode only, keep the current POST bodies for supervisor preview and confirmation, including `employeeUserId`, payment keys, previewed expectedTotalAmount and requestId. Keep GET history, receipt by ID and by-request recovery. The explorer cannot establish whether a lost command response succeeded. See the [receipt workflow](FINANCE_V2_HANDOVER.md).
 
 ### Client data and access rules
 
@@ -262,7 +284,7 @@ Use `GET /api/Finance/gate-outstanding-balance` with the current entrance cashie
 - Render `employees[]` and use `employeeUserId` to fetch filtered details. Reset `pageNumber` to 1 on filter changes. Use `pageSize` from 1 through 100. Show `transactions.filteredOutstandingAmount` and `transactions.totalItems` for the current filter. Reading another page keeps the full gate and employee totals. Refetch the first page if settlement empties the current page.
 - Key rows by the stable base `sourceRecordId`. `PendingEntry`, `Ticket` and `Archive` can represent the same payment over time. Show the recorded employee, payment gate, business date and nullable UTC confirmation time. Label ambiguous records for review. Hide unavailable fields. A reserved ticket ID in the cash view is insufficient for printing.
 - Refresh on gate selection, confirmed payment including a paid failed attempt, successful Supervisor settlement, completion or archival, reconnect and manual refresh. Existing status notifications can trigger a refresh. GateBalanceChanged also triggers a read. Discard responses from an earlier gate, filter or session. On 403 clear financial data and confirm gate selection.
-- The cashier has read access only. Keep preview and confirmation under the Supervisor JWT. Use existing Finance V2 preview with category `Base` and the stable source ID, revalidate before confirmation and restore cashier context afterward. Refresh both full and filtered amounts after a committed settlement. Verify that settling one employee leaves the others unchanged.
+- The cashier has read access only. Keep preview and confirmation under the Supervisor JWT. Use the whole-drawer workflow above on migrated gates. Restore cashier context afterward and refresh both full and filtered amounts.
 
 ## NPARK-HPR-001 · Angular handover
 
@@ -336,7 +358,9 @@ While loading, disable new confirmations. Distinguish an empty map from a failed
 
 ## Parking payments and settlement V2
 
-Use the [complete Finance V2 handover](FINANCE_V2_HANDOVER.md) for the new routes, roles, request and response types, money and date formats, recovery state machine and required UI tests. The current Angular release can continue posting separate daily and sanction requests. Preserve its independently confirmed amounts and IDs. Switch to the explicit-selection parking flow per screen when ready. Keep membership settlement separate. Activate the strict customer amount routes only after the client can retain and resend the confirmed quote.
+The selected settlement guidance in this section applies only to legacy compatibility mode.
+
+Use the [complete Finance V2 handover](FINANCE_V2_HANDOVER.md) for the new routes, roles, request and response types, money and date formats, recovery state machine and required UI tests. Legacy clients can continue posting separate daily and sanction requests until gate cutover. Preserve their independently confirmed amounts and IDs. Migrate the entire gate to the unified workflow together. Activate the strict customer amount routes only after the client can retain and resend the confirmed quote.
 
 ### Rollout checks for Angular
 
@@ -354,10 +378,10 @@ The [route and permission matrix](API_CONTRACT_CHANGES.md#membership-lifecycle-a
 1. Load `GET /api/PricingSchema/GetWithoudPagination`. Each item has `id`, `name`, `pricingSchemeType` (2 for Subscription), `price`, `durationType` and `durationValue`. Units are 1 for days, 2 for hours and 3 for calendar years. Annual value is 1 even if an administrative view shows 365 days.
 2. Display the selected price and duration. For any positive price require the employee to explicitly confirm receipt of the full cash amount. Never default the checkbox on. For a free plan send zero and false. No collector, payment date or gate field is accepted as proof of identity.
 3. Generate a UUID once per purchase. Freeze the form, attachment filenames, file contents and file order. Keep this operation recoverable across reconnects. Disable resubmission while pending. On HTTP 200 save the receipt, refresh the member and display the new validity immediately. Supervisor handover happens later.
-4. For edits load `GET /api/ParkingMemberships/GetAll` with `Read`. Use the row's `id`, `pricingSchemeId`, `endDate` and `vehicleImage` attachment IDs. The editor has no fee controls. Send a full profile, including unchanged fields. Omit the plan ID or echo its stored value even if the old plan is no longer selectable. Refresh the row on HTTP 204.
+4. For edits load `GET /api/ParkingMemberships/GetAll` with `ReadMemberships`. Use the row's `id`, `pricingSchemeId`, `endDate` and `vehicleImage` attachment IDs. The editor has no fee controls. Send a full profile, including unchanged fields. Omit the plan ID or echo its stored value even if the old plan is no longer selectable. Refresh the row on HTTP 204.
 5. For renewals show current expiration, the selected next plan and the full fee. Display an indicative start at the later of the existing end and current Cairo time. Use the receipt's actual dates after confirmation. A different plan becomes the current reference immediately. No remaining days are lost and there is no credit or refund.
 
-Example multipart purchase with `Create`. Let the browser supply its multipart boundary. Repeat `vehicleImage` for additional files.
+Example multipart purchase with `CreateMemberships`. Let the browser supply its multipart boundary. Repeat `vehicleImage` for additional files.
 
 ```bash
 curl -X POST "$API/api/ParkingMemberships/Add" -H "Authorization: Bearer $TOKEN" \
@@ -369,9 +393,9 @@ curl -X POST "$API/api/ParkingMemberships/Add" -H "Authorization: Bearer $TOKEN"
   -F expectedDurationType=1 -F expectedDurationValue=30
 ```
 
-Required profile fields are `name` (1–100 characters), `phone` (01 and nine more digits), `nationalId` (14 digits), `vehicleNumber` (1–20 characters) and `cardNumber`. Optional file extensions are .jpg, .jpeg and .png. Both purchase and renewal require a nonempty `requestId`, `pricingSchemeId`, `expectedDurationType` and `expectedDurationValue`. Paid plans also require `expectedAmount` and `paymentConfirmed=true`. For zero-price plans the amount can be omitted or zero. The server records a free event without a payment.
+Required profile fields are `name` (1–100 characters), `phone` (01 and nine more digits), `nationalId` (14 digits) and `vehicleNumber` (1–20 characters). Optional `cardNumber` accepts up to 100 UTF-16 code units. Optional file extensions are .jpg, .jpeg and .png. Both purchase and renewal require a nonempty `requestId`, `pricingSchemeId`, `expectedDurationType` and `expectedDurationValue`. Paid plans also require `expectedAmount` and `paymentConfirmed=true`. For zero-price plans the amount can be omitted or zero. The server records a free event without a payment.
 
-Example profile update with `Update`. Repeat `removeAttachmentIds` or `newVehicleImages` as needed. Both are optional. Keep the date and plan read-only.
+Example profile update with `UpdateMemberships`. Repeat `removeAttachmentIds` or `newVehicleImages` as needed. Both are optional. Keep the date and plan read-only.
 
 ```bash
 curl -X PUT "$API/api/ParkingMemberships" -H "Authorization: Bearer $TOKEN" \
@@ -482,6 +506,8 @@ type SettlementReport = Page<SettlementResult> & { totalAmount: number, transact
 Use `receivedByName` and `performedByName` for historical attribution. The report header can show the employee's current display name. A payment's `businessDate` is independent of the batch's `businessDate`.
 
 ### Supervisor handover
+
+The individual membership selection below applies to office payments and legacy gate clients during cutover. Migrated gates must use the whole-drawer workflow.
 
 Use a Supervisor token with `SettleMemberships`. Office payments without a gate are available only with a gateless token. A gate session sees only that gate. Group unsettled rows by receiving employee. Select 1–100 distinct complete transactions and call `POST /api/ParkingMemberships/settlements/preview` with JSON.
 

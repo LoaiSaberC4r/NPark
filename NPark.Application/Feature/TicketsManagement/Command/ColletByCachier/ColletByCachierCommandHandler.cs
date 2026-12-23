@@ -19,6 +19,7 @@ public sealed class ColletByCachierCommandHandler(IUnitOfWork db, OperationalGat
         var gateId = gate.Id;
         if (request.RequireExpectedAmount && request.ExpectedBasePrice == null)
             return Result.Fail(Error.Validation("BaseQuoteRequired", "Provide the confirmed base amount."));
+        await locks.GateAsync(gateId, ct);
         await locks.TicketAsync(request.TicketId, ct);
         var ticket = await db.Repository<Ticket>().GetByIdAsync(request.TicketId, ct);
         if (ticket is null)

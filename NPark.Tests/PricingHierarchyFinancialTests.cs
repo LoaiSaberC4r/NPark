@@ -28,10 +28,10 @@ public sealed partial class ParkingWorkflowIntegrationTests
         await using var db = fixture.OpenDb();
         var plan = await db.Set<PricingScheme>().AsNoTracking().SingleAsync();
         var user = await db.Set<User>().SingleAsync(x => x.RoleId == SystemRoles.AdminRoleId);
-        var invalid = await fixture.SendAsync(Register(parent), seed.EntryGate, user.Id, "Admin", "Create");
+        var invalid = await fixture.SendAsync(Register(parent), seed.EntryGate, user.Id, "Admin", "CreateMemberships");
         Assert.Equal("PricingScheme.NotFound", Assert.Single(invalid.Errors).Code);
         var request = Register(plan.Id);
-        var receipt = Success(await fixture.SendAsync(request, seed.EntryGate, user.Id, "Admin", "Create"));
+        var receipt = Success(await fixture.SendAsync(request, seed.EntryGate, user.Id, "Admin", "CreateMemberships"));
         Assert.Equal((plan.Id, 500m, true), (receipt.PricingSchemeId, receipt.Amount, receipt.PaymentConfirmed));
         Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync(Categories + "Update",
             new { id = parent, name = "Updated" })).StatusCode);
@@ -46,7 +46,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
             planInput.totalDays, planInput.startTime, planInput.endTime
         })).StatusCode);
         Assert.Equal(receipt.NewEndDate, (await db.Set<ParkingMemberships>().AsNoTracking().SingleAsync()).EndDate);
-        Assert.Equal(receipt, Success(await fixture.SendAsync(request, seed.EntryGate, user.Id, "Admin", "Create")));
+        Assert.Equal(receipt, Success(await fixture.SendAsync(request, seed.EntryGate, user.Id, "Admin", "CreateMemberships")));
         var payment = await db.Set<MembershipTransaction>().AsNoTracking().SingleAsync();
         Assert.Equal((receipt.TransactionId, 500m), (payment.Id, payment.Amount));
         var history = await db.Set<MembershipHistory>().AsNoTracking().SingleAsync();

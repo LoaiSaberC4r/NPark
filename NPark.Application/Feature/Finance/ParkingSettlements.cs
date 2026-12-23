@@ -21,7 +21,7 @@ public sealed record ParkingPreview(Guid EmployeeUserId, Guid GateId, bool Eligi
 public sealed record SettlementItem(string Category, Guid SourceRecordId, Guid TicketId, string Source,
     decimal Amount, DateTime? PaymentConfirmedAtUtc, string? PricingMode);
 public sealed record ParkingReceipt(Guid SettlementId, Guid RequestId, Guid SupervisorUserId, Guid EmployeeUserId,
-    Guid GateId, DateTime SettledAtUtc, DateOnly BusinessDate, int TransactionCount, decimal TotalAmount, List<SettlementItem> Items)
+    Guid GateId, DateTime SettledAtUtc, DateOnly BusinessDate, int TransactionCount, decimal TotalAmount, List<SettlementItem> Items, Guid? GateSettlementId = null)
 {
     internal static ParkingReceipt From(TicketCollectionTransaction batch) =>
         new(batch.Id, batch.RequestId!.Value, batch.CollectedBy, batch.Lines.Single().ResponsibleUserId!.Value,
@@ -30,7 +30,7 @@ public sealed record ParkingReceipt(Guid SettlementId, Guid RequestId, Guid Supe
                 .ThenBy(t => t.SourceRecordId).Select(t => new SettlementItem(((PaymentCategory)t.FinancialItemType).ToString(),
                     t.SourceRecordId, t.TicketIdSnapshot, t.Source.ToString(), t.AmountCollected,
                     t.PaymentConfirmedAtUtc is DateTime utc ? DateTime.SpecifyKind(utc, DateTimeKind.Utc) : null,
-                    t.PricingModeSnapshot?.ToString())).ToList());
+                    t.PricingModeSnapshot?.ToString())).ToList(), batch.GateSettlementId);
 }
 
 internal sealed class ParkingSettlements(IDbContextProvider provider, IUnitOfWork unit, FinanceAccess access,
@@ -103,6 +103,11 @@ internal sealed class ParkingSettlements(IDbContextProvider provider, IUnitOfWor
             var prior = await ParkingHistory.WithItems(Db).SingleAsync(x => x.Id == existing.Id, ct);
             return Result<ParkingReceipt>.Ok(ParkingReceipt.From(prior));
         }
+
+        if (await Db.Set<GateSettlement>().AnyAsync(x => x.RequestId == request.RequestId, ct))
+            return Result<ParkingReceipt>.Fail(DrawerErrors.Conflict("RequestConflict"));
+        if (access.WholeDrawerOnly(gate))
+            return Result<ParkingReceipt>.Fail(DrawerErrors.Conflict("WholeDrawerRequired"));
 
         // Archive completion and payment confirmation use these same transaction-owned locks.
         foreach (var id in keys.Where(k => k.Category == "Base").Select(k => k.SourceRecordId).Order())

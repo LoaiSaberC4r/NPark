@@ -2,7 +2,7 @@
 
 namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.GetMembershipExpireNextSevenDays
 {
-    public sealed record GetMembershipExpireNextSevenDaysQuery : IQuery<IReadOnlyList<GetMembershipExpireNextSevenDaysQueryResponse>>
+    public sealed record GetMembershipExpireNextSevenDaysQuery : IMembershipReadQuery<IReadOnlyList<GetMembershipExpireNextSevenDaysQueryResponse>>
     {
     }
 }

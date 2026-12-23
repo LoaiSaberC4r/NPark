@@ -6,5 +6,5 @@
         public SubscriberSummary? Summary { get; init; }
     }
 
-    public sealed record SubscriberSummary(string Name, string CardNumber, string VehicleNumber, DateTime EndDate);
+    public sealed record SubscriberSummary(string Name, string? CardNumber, string VehicleNumber, DateTime EndDate);
 }

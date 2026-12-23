@@ -21,10 +21,12 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.MemberShi
             MemberShipExistQuery request,
             CancellationToken cancellationToken)
         {
-            var searchValue = request.SearchValue.Trim();
+            var searchValue = ParkingMemberships.NormalizeCard(request.SearchValue);
+            if (searchValue == null)
+                return Result<MemberShipExistQueryResponse>.Ok(new() { IsExist = false });
 
             var matches = VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, searchValue)
-                .Or(x => x.CardNumber.Trim() == searchValue);
+                .Or(x => x.CardNumber != null && x.CardNumber == searchValue);
             var exists = await _repository.IsExistAsync(matches, cancellationToken);
 
             return Result<MemberShipExistQueryResponse>.Ok(new MemberShipExistQueryResponse
