@@ -4,6 +4,8 @@
     {
         public bool Enabled { get; set; } = true;
 
+        public int[] ExcludedControllerIds { get; set; } = [];
+
         public int IntervalSeconds { get; set; } = 20;
 
         public string TopicPrefix { get; set; } = "sub/network";

@@ -16,7 +16,7 @@ using NPark.Domain.Resource;
 namespace NPark.Application.Feature.TicketExceedTransactionsManagement.Command.Create;
 
 internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db, IQRCodeService qr,
-    IByteVerificationService verification, IHttpContextAccessor http, ITokenReader tokens,
+    ITicketQrResolver resolver, IHttpContextAccessor http, ITokenReader tokens,
     OvernightPenaltyPolicy overnight, ParkingBusinessClock clock, SanctionCatalogSelection catalog,
     ExitPricingAccess access, IParkingFinanceLock locks)
     : ICommandHandler<CreateTicketExceedTransactionCommand, CreateTicketExceedTransactionCommandResponse>
@@ -59,7 +59,7 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
                 replay.ExpectedValidExitDate.HasValue && request.ExpectedValidExitDate != replay.ExpectedValidExitDate)
                 return PaymentError("Payment.IdempotencyConflict");
 
-            return Respond(ticket, archive, replay, prior, ids);
+            return await RespondAsync(ticket, archive, replay, prior, ids, ct);
         }
 
         if (ticket == null || archive != null)
@@ -117,15 +117,14 @@ internal sealed class CreateTicketExceedTransactionCommandHandler(IUnitOfWork db
         }
         await db.Repository<TicketExceedTransaction>().AddAsync(payment, ct);
         prior.Add(payment);
-        return Respond(ticket, null, payment, prior, ids);
+        return await RespondAsync(ticket, null, payment, prior, ids, ct);
     }
 
-    private Result<CreateTicketExceedTransactionCommandResponse> Respond(Ticket? ticket, TicketArchive? archive,
-        TicketExceedTransaction payment, IEnumerable<TicketExceedTransaction> history, Guid[] ids)
+    private async Task<Result<CreateTicketExceedTransactionCommandResponse>> RespondAsync(Ticket? ticket, TicketArchive? archive,
+        TicketExceedTransaction payment, IEnumerable<TicketExceedTransaction> history, Guid[] ids, CancellationToken ct)
     {
         var part = ticket?.UniqueGuidPart ?? archive!.UniqueGuidPart;
-        var bytes = part.Concat([verification.GenerateComplexByte5FromGuid(part)]).ToArray();
-        var qrText = Convert.ToHexString(bytes);
+        var qrText = await resolver.PrintableAsync(payment.TicketIdSnapshot, part, ct);
         var exceed = ticket?.ExceedPrice ?? archive!.ExceedPrice;
         var price = ticket?.Price ?? archive!.Price;
         var paid = ((ticket?.IsCashierCollected ?? archive!.IsCashierCollected) ? price : 0) + Math.Min(exceed,

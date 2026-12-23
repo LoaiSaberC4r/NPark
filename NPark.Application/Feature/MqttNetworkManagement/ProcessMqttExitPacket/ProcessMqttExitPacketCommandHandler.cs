@@ -15,7 +15,8 @@ internal sealed class ProcessMqttExitPacketCommandHandler(IMqttExitQrPacketDecod
 {
     public async Task<Result<ProcessMqttExitPacketResponse>> Handle(ProcessMqttExitPacketCommand request, CancellationToken ct)
     {
-        if (!ushort.TryParse(request.DeviceId, NumberStyles.None, CultureInfo.InvariantCulture, out var controller) || controller == 0)
+        if (!ushort.TryParse(request.DeviceId, NumberStyles.None, CultureInfo.InvariantCulture, out var controller) || controller == 0 ||
+            request.DeviceId != controller.ToString(CultureInfo.InvariantCulture))
             return Result<ProcessMqttExitPacketResponse>.Fail(new Error("MqttExit.DeviceId.Invalid",
                 "The controller identifier must be between 1 and 65535.", ErrorType.Validation));
 
@@ -47,7 +48,7 @@ internal sealed class ProcessMqttExitPacketCommandHandler(IMqttExitQrPacketDecod
         var lookup = await sender.Send(new ValidateExitByTextCommand { Text = packet.QrString, MqttGateId = mapping.Gate.Id }, ct);
         if (lookup.IsFailure)
             return Result<ProcessMqttExitPacketResponse>.Fail(lookup.Errors);
-        if (lookup.Value.TicketId is not Guid ticketId)
+        if (lookup.Value.TicketId is not Guid ticketId || lookup.Value.ReasonCode == "TicketArchived")
             return Result<ProcessMqttExitPacketResponse>.Ok(response with { ErrorCode = lookup.Value.ReasonCode });
 
         var authorized = await operations.AuthorizeMqttExitAsync(ticketId, mapping.Gate.Id, controller, ct);

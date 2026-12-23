@@ -1,5 +1,13 @@
 # Acknowledged gate protocol
 
+## Dispenser V2 local paper entry
+
+See [Dispenser V2 integration](DISPENSER_V2_INTEGRATION.md) for byte offsets, vectors, trust limits, recovery and deployment. The card pickup descriptions below apply to schemas 01 and 02. Schema 03 on `parking/v1/event/{controllerId}` is a 34-byte binary report of a completed local print and relay request. Use MQTT 3.1.1, QoS 1 and retain false. The first 11 event bytes plus `00 7D` go to `parking/v1/ack/{controllerId}` only after the backend verifies committed ticket and identity evidence. Invalid, conflicting and incomplete events receive no success ACK. An identical replay can be acknowledged after archive.
+
+No entrance B1, pending entry or gate operation follows schema 03. Existing 16-byte B1/B2 commands and 13-byte hardware results remain independent. There is no executable 8-byte gate command path. The distinct configurable heartbeat can be suppressed per controller through `MqttHeartbeat.ExcludedControllerIds`, which defaults to an empty array. The setting changes neither controller authorization nor ACK readiness. No online or offline status follows from exclusion.
+
+Exit readers on `publish/network/{controllerId}` accept the legacy five-byte and V2 thirteen-byte QR encodings. Direct QR hex text, binary frames with raw or ASCII-hex data and ASCII hex dumps of those frames are supported. Frame layout is `7B | exit controller BE16 | BD | data | 7D`. Only the transport controller must match the exit topic and mapped exit gate. The QR's embedded controller identifies the entrance.
+
 ## Exit V2 dispatch and automation
 
 The binary protocol is unchanged. B1 Open and B2 Lock remain 16 bytes. ACK remains 13 bytes. Keep big-endian fields, the SQL command sequence, QoS 1, non-retained commands, ACK readiness and the strict deadlines below. HTTP LPR credentials and operation sources never travel in a gate frame.
@@ -19,7 +27,7 @@ A new observation can also succeed immediately after independent payment confirm
 
 A fresh authorized exit keeps its ticket, QR and financial evidence and receives a new operation ID and sequence command ID. A late ACK belongs only to its original controller and command and cannot complete a later attempt. Pending and Published still reserve the controller and ticket. Acknowledged holds the ticket through archive completion. Timeout and unknown delivery can follow actual execution, so another observation could cause a second physical movement. Verify controller behavior and safe lane operation before commissioning. No wire format, topic, QoS, retain flag, ACK deadline or subscriber button-lock window changed.
 
-## Entry issuance after Open ACK
+## Manual, subscriber and V1 entry issuance after Open ACK
 
 New entry requests authorize an operation in the same transaction as durable preparation. The dispatcher sends the existing 16-byte B1 Open frame on `sub/network/{controllerId}` and consumes the existing 13-byte ACK on `ack/network/{controllerId}`. QoS 1, non-retained publication, big-endian encoding and the existing command sequence apply. Issuance requires valid correlation of controller and command ID, an ACK within the configured window and status `00`. Statuses `01`, `02` and `03` release the operation with `GateExecutionFailed`, `GateBusy` or `GateRejected`. The independent parking event storage ACK does not authorize issuance.
 
@@ -139,6 +147,6 @@ The subscriber uses MQTT 3.1.1 with a distinct `<Mqtt.ClientId>-parking-events` 
 4. Verify the physical firmware before enabling either movement feature on site. Ordinary card pickup on v1.1.11 may already pulse the relay. Bit 2, `RelayPulseIssued`, is recorded, and the backend still sends one correlated B1 command for successful automatic issuance. The resulting movement may repeat, or the controller may return Busy. Under Entrance Pricing, the backend stores the event and declines issuance and B1. A local pulse may already have happened. A command ACK confirms the controller's relay pulse and provides no physical barrier-position feedback.
 5. To roll back, turn off both movement features, drain or inspect outstanding operations, and coordinate IIS worker shutdown before restarting. Keep the additive schema to retain event and capture history. The EF Down migration removes the new history tables.
 
-Firmware parking events begin at QoS 0, even with a QoS 1 subscription. An application storage ACK covers an SQL commit. Events that never reach the API during an outage may be lost because the firmware has no durable offline replay. Retained deliveries identifiable by the MQTT flag are ignored.
+Legacy v1.1.11 card events begin at QoS 0, even with a QoS 1 subscription. An application storage ACK covers an SQL commit. Events that never reach the API during an outage may be lost because the firmware has no durable offline replay. Retained deliveries identifiable by the MQTT flag are ignored.
 
 Set `SubscriberButtonLock__SupportedControllerIds__0` and `AutomaticVisitorEntry__SupportedControllerIds__0` for the first allowed controller in each feature. Set `AutomaticVisitorEntry__SystemUserId` to the provisioned account's database ID. The corresponding `__Enabled` environment keys enable each feature, including `MqttParkingEvents__Enabled` for intake. Leave both movement features disabled during migration and initial broker verification.

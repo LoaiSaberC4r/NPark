@@ -48,7 +48,7 @@ namespace NPark.Domain.Entities
             DateOnly businessDate, PriceType pricingMode) =>
             Create(Guid.NewGuid(), startDate, price, gateId, userId, businessDate, pricingMode);
 
-        internal static Ticket Create(Guid id, DateTime startDate, decimal price, Guid gateId, Guid userId,
+        public static Ticket Create(Guid id, DateTime startDate, decimal price, Guid gateId, Guid userId,
             DateOnly businessDate, PriceType pricingMode)
         {
             var ticket = new Ticket()

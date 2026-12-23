@@ -173,11 +173,10 @@ namespace NPark.Infrastructure.Services.Mqtt
             var rawPayloadSpacedHex = ToSpacedHex(payloadBytes);
 
             _logger.LogInformation(
-                "MQTT packet received. WorkflowId={WorkflowId}, DeviceId={DeviceId}, PayloadLength={PayloadLength}, RawPayloadHex={RawPayloadHex}",
+                "MQTT packet received. WorkflowId={WorkflowId}, DeviceId={DeviceId}, PayloadLength={PayloadLength}",
                 workflowId,
                 deviceId,
-                payloadBytes.Length,
-                rawPayloadSpacedHex);
+                payloadBytes.Length);
 
             using var scope = _scopeFactory.CreateScope();
 
@@ -274,24 +273,11 @@ namespace NPark.Infrastructure.Services.Mqtt
             if (string.IsNullOrWhiteSpace(topic))
                 return false;
 
-            var parts = topic.Split(
-                '/',
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            // Expected:
-            // publish/network/{deviceId}
-            if (parts.Length != 3)
+            const string prefix = "publish/network/";
+            if (!topic.StartsWith(prefix, StringComparison.Ordinal))
                 return false;
-
-            if (!parts[0].Equals("publish", StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            if (!parts[1].Equals("network", StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            deviceId = parts[2];
-
-            return !string.IsNullOrWhiteSpace(deviceId);
+            deviceId = topic[prefix.Length..];
+            return deviceId.Length is > 0 and <= 5 && deviceId.All(char.IsAsciiDigit);
         }
 
         private static string ToSpacedHex(byte[] bytes)

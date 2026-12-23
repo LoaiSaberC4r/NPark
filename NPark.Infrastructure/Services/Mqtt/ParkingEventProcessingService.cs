@@ -47,10 +47,12 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
         var ackRetryCutoff = now.AddSeconds(-2);
         var events = db.ParkingHardwareEvents.AsNoTracking()
             .Where(x => x.RetryAfterUtc == null || x.RetryAfterUtc <= now);
-        var unacknowledged = await events.Where(x => x.StorageAckSentAtUtc == null && x.ReceivedAtUtc <= ackRetryCutoff)
+        var unacknowledged = await events.Where(x => x.StorageAckSentAtUtc == null && x.ReceivedAtUtc <= ackRetryCutoff &&
+                (x.Schema != 3 || x.ProcessingStatus == ParkingEventProcessingStatus.Completed ||
+                    entry.Value.Enabled && x.ProcessingStatus == ParkingEventProcessingStatus.Received))
             .OrderBy(x => x.ReceivedAtUtc).ThenBy(x => x.Id).Take(BatchSize).ToListAsync(ct);
 
-        var actionable = await events.Where(x => x.StorageAckSentAtUtc != null &&
+        var actionable = await events.Where(x => x.Schema != 3 && x.StorageAckSentAtUtc != null &&
                 (entry.Value.Enabled && (x.ProcessingStatus == ParkingEventProcessingStatus.Received ||
                     x.ProcessingStatus == ParkingEventProcessingStatus.TicketCreated) ||
                 x.ProcessingStatus == ParkingEventProcessingStatus.GateOperationCreated && x.TicketId != null &&
@@ -64,6 +66,9 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
             ct.ThrowIfCancellationRequested();
             try
             {
+                if (hardware.Schema == 3)
+                    logger.LogInformation("Recovering V2 event. HardwareEventId={HardwareEventId}, ProcessingStatus={ProcessingStatus}",
+                        hardware.Id, hardware.ProcessingStatus);
                 if (hardware.StorageAckSentAtUtc is null)
                     await storage.AcknowledgeAsync(hardware, ct);
                 else
@@ -77,9 +82,9 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
                     .ExecuteUpdateAsync(update => update
                         .SetProperty(x => x.ProcessingAttempts, x => x.ProcessingAttempts + 1)
                         .SetProperty(x => x.RetryAfterUtc, retryAt), ct);
-                logger.LogWarning(error, "Parking event processing will retry. EventRecordId={EventRecordId}, " +
+                logger.LogWarning(error, "Parking event processing will retry. Schema={Schema}, EventRecordId={EventRecordId}, " +
                     "ControllerId={ControllerId}, ProcessingStatus={ProcessingStatus}, RetryAfterUtc={RetryAfterUtc}",
-                    hardware.Id, hardware.ControllerId, hardware.ProcessingStatus, retryAt);
+                    hardware.Schema, hardware.Id, hardware.ControllerId, hardware.ProcessingStatus, retryAt);
             }
         }
     }

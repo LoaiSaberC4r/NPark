@@ -1,7 +1,6 @@
 using BuildingBlock.Application.Abstraction;
 using BuildingBlock.Application.Repositories;
 using BuildingBlock.Domain.Results;
-using BuildingBlock.Domain.Specification;
 using Microsoft.Extensions.Options;
 using NPark.Application.Options;
 using NPark.Application.Services;
@@ -14,7 +13,7 @@ public sealed record IssueAutomaticVisitorTicket(Guid EventRecordId) : ITransact
 public sealed record AutomaticVisitorTicketResult(Guid? EntryRequestId = null, string? ReasonCode = null);
 
 internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, EntryPreparationService preparation,
-    ParkingBusinessClock clock, IOptions<AutomaticVisitorEntryOptions> entryOptions, IOptions<LprCaptureOptions> lprOptions)
+    ParkingBusinessClock clock, IOptions<AutomaticVisitorEntryOptions> entryOptions, IEntryLprMatchingService lpr)
     : ICommandHandler<IssueAutomaticVisitorTicket, AutomaticVisitorTicketResult>
 {
     public async Task<Result<AutomaticVisitorTicketResult>> Handle(IssueAutomaticVisitorTicket request, CancellationToken ct)
@@ -60,23 +59,7 @@ internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, EntryPr
         if (await db.AnyWithSpecAsync(new Matching<Ticket>(x => x.EndDate == null && x.CardNumber == card), ct))
             return Finish(ParkingEventProcessingStatus.Rejected, "VisitorCardAlreadyInUse");
 
-        LprCapture? capture = null;
-        var lpr = lprOptions.Value;
-        if (gate.HasLpr && lpr.Enabled)
-        {
-            var cutoff = now.AddDays(-lpr.RetentionDays);
-            if (lpr.MaxMatchingAgeSeconds is int age)
-            {
-                var maxAgeCutoff = hardware.ReceivedAtUtc.AddSeconds(-age);
-                if (maxAgeCutoff > cutoff)
-                    cutoff = maxAgeCutoff;
-            }
-            var latest = await db.FirstOrDefaultWithSpecAsync(new LatestCapture(gate.Id, hardware.ControllerId,
-                hardware.ReceivedAtUtc, cutoff), ct);
-            if (latest?.TicketId is null)
-                capture = latest;
-        }
-
+        var capture = await lpr.FindAsync(gate, hardware.ControllerId, hardware.ReceivedAtUtc, ct);
         if (!await preparation.LockVehicleAsync(capture?.VehicleNumber, ct))
             return Finish(ParkingEventProcessingStatus.Failed, "EntryResourceReserved");
         var ticketId = await preparation.ReserveTicketIdentityAsync(ct);
@@ -90,16 +73,5 @@ internal sealed class IssueAutomaticVisitorTicketHandler(IUnitOfWork db, EntryPr
         await db.Repository<PendingEntryRequest>().AddAsync(entry, ct);
         hardware.RecordGateOperation(authorization.Value.Id);
         return Result<AutomaticVisitorTicketResult>.Ok(new(entry.Id));
-    }
-
-    private sealed class LatestCapture : Specification<LprCapture>
-    {
-        public LatestCapture(Guid gateId, int controllerId, DateTime receipt, DateTime cutoff)
-        {
-            AddCriteria(x => x.ControllerId == controllerId && x.GateId == gateId &&
-                x.CapturedAtUtc >= cutoff && x.CapturedAtUtc <= receipt);
-            AddOrderByDescending(x => x.CapturedAtUtc);
-            AddOrderByDescending(x => x.Id);
-        }
     }
 }

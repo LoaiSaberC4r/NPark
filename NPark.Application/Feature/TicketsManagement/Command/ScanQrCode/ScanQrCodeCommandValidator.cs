@@ -10,6 +10,7 @@ namespace NPark.Application.Feature.TicketsManagement.Command.ScanQrCode
             RuleFor(x => x.QrCode)
                 .NotEmpty()
                 .WithMessage(ErrorMessage.QrCode_Require)
+                .MaximumLength(20)
                 .Matches(@"^[A-Za-z0-9\+/=]+$") // Base64
                 .WithMessage(ErrorMessage.QrInvalid);
         }

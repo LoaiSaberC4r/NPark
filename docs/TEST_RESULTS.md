@@ -1,5 +1,71 @@
 # Verification
 
+## Dispenser V2 · 23 December 2026
+
+See the [implementation report, risks and rollout](DISPENSER_V2_INTEGRATION.md). **273 distinct discovered tests have passing results, with 0 outstanding failures and 0 skips.** This is the union of the regression run and focused follow-up runs. Repeated tests count only once.
+
+| Verification | Executed | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| Six-worker Release regression, before two further cases | 271 | 271 | 0 | 0 |
+| Updated V2, gate and parking protocols, legacy camera and subscriber MQTT cases | 62 | 62 | 0 | 0 |
+| Final Dispenser V2 group, including the live loopback reader subscription | 22 | 22 | 0 | 0 |
+| Final discovery, matched by ordinal test name against passing TRX results | 273 | 273 | 0 | 0 |
+
+The discovered suite includes 125 SqlFact methods and 26 SqlBrokerFact methods. Both test environment variables were set. The isolated SQL Server LocalDB instance was `NParkDispenserV2`. Broker tests used Mosquitto on loopback. The full run used ports 33980–33985. Focused runs used port 33976. No live controller or site broker was used. The initial isolated end-to-end test failed at an assertion waiting for the new handler's capacity warning because the test logger excluded that category. The fixture now captures it. The repeat passed, including the occupancy assertion.
+
+The API Release build completed with 0 errors and 41 warnings. NuGet reported pre-existing NU1902 and NU1903 notices for SixLabors.ImageSharp 3.1.12 and NU1603 for Serilog.Expressions resolution. Other warnings include existing nullable, platform, obsolete API and generated migration diagnostics. No dependency versions changed.
+
+### Commands and evidence
+
+PowerShell commands were run at the solution root. Output redirection is omitted. The regression harness copy only switches the assembly path from Debug to Release. Use a new results directory on each run.
+
+```powershell
+git fetch origin master
+git log --oneline f1d6863b2411ead43935edb3646767b94264263c..origin/master
+git switch --create feature/dispenser-v2 origin/master --no-track
+sqllocaldb create NParkDispenserV2 -s
+$out = "$env:TEMP\NParkDispenserV2"
+dotnet restore NPark.Tests/NPark.Tests.csproj
+dotnet build NPark.Api/NPark.Api.csproj --configuration Release --no-restore
+dotnet build NPark.Tests/NPark.Tests.csproj --configuration Release --no-restore
+dotnet ef migrations add AddDispenserV2TicketIdentity --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release
+dotnet ef migrations script --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build --output "$out\migrations.sql"
+dotnet ef migrations script 20261223105219_MembershipGateSettlement --idempotent --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build --output "$out\patch.sql"
+dotnet ef migrations has-pending-model-changes --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build
+(Get-Content NPark.Tests/Run-IsolatedRegression.ps1 -Raw).Replace('bin\Debug','bin\Release') | Set-Content "$out\Run-Release.ps1"
+& "$out\Run-Release.ps1" -Instance NParkDispenserV2 -Results "$out\full" -Workers 6 -FirstPort 33980
+$env:NPARK_TEST_SQL = "Server=(localdb)\NParkDispenserV2;Integrated Security=True;TrustServerCertificate=True"
+$env:NPARK_TEST_MQTT_PORT = "33976"
+# Focused tests ran with a dedicated listener bound only to 127.0.0.1 on this port.
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --output "$out\targeted" --no-restore --filter "FullyQualifiedName~DispenserV2|FullyQualifiedName~ParkingEventProtocolTests|FullyQualifiedName~GateProtocolTests|FullyQualifiedName~MqttQrCompletesSubscriberExit|FullyQualifiedName~VehicleNumberDisplayAndLegacyCapture" --logger "trx;LogFileName=verified.trx" --results-directory "$out"
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-restore --filter "FullyQualifiedName~DispenserV2" --logger "trx;LogFileName=final.trx" --results-directory "$out"
+dotnet vstest NPark.Tests/bin/Release/net8.0/NPark.Tests.dll --ListTests
+git diff --check
+```
+
+The 271-case run preceded the final receipt mapping and compatibility checks. The focused runs covered the changed paths and two additional SQL/MQTT cases. The last 22-case pass sent the paid V2 QR through the actual loopback reader subscription, captured a 16-byte exit command, returned a correlated simulated 13-byte ACK, and verified archival and replay. None of the simulator results establishes physical acceptance.
+
+The migration add command records scaffolding history. Do not regenerate a checked-in migration. Script generation used the existing design-time factory. Model drift check returned no pending changes. The integration test rehearsed a populated downgrade to the previous schema before V2 issuance, ran the idempotent patch twice, checked original GUID and UniqueCode, then verified checks, uniqueness, immutable history and the rollback guard. The trigger is created in its own dynamic SQL batch to support the idempotent wrapper.
+
+An additional SQL plan check used a separate, newly named LocalDB database and the following commands. The plan query file inserted 20,000 synthetic index keys, updated statistics with FULLSCAN, enabled STATISTICS XML and ran parameterized exact-match queries. These synthetic index keys represent no hardware activity.
+
+```powershell
+$server = '(localdb)\NParkDispenserV2'
+$database = 'NParkV2Plan_' + [guid]::NewGuid().ToString("N")
+$env:NPARK_EF_CONNECTION = "Server=$server;Database=$database;Integrated Security=true;TrustServerCertificate=true"
+dotnet ef database update 20261223105219_MembershipGateSettlement --project NPark.Infrastructure --startup-project NPark.Api --context NParkDBContext --configuration Release --no-build
+1..2 | ForEach-Object { sqlcmd -S $server -d $database -E -C -b -i "$out\patch.sql" }
+sqlcmd -S $server -d $database -E -C -b -y 0 -i "$out\plan.sql" -o "$out\plan.txt"
+```
+
+| Representative SQL filter | Actual plan |
+|---|---|
+| Parking + binary(13) QR, selecting ticket and gate | Unique nonclustered index seek and clustered key lookup, one row read each |
+| Parking + controller + hardware gate + sequence | Unique nonclustered index seek and clustered key lookup, one row read each |
+| First historical lane ordered by gate for a controller | Covering index seek, one row read |
+
+Coverage includes the three device fixtures, single-byte event corruption, unsigned ranges, embedded framing bytes, supported reader transports, QoS and ACK order, overflow, time-aware LPR, pending vehicle conflicts, concurrent issuance, controller reassignment, SQL collisions and rollback, restart, missing ACK timestamp, heartbeat exclusions, cross-parking denial, unpaid and unknown QR denial, renewal and reprinting, hardware exit confirmation and archive replay. Existing gate, pricing, entry, subscriber, membership, sanction, settlement, dashboard, migration and recovery tests ran in the regression suite. Real gate movement, physical QR reader output, printer operation, device clock offset, offline flash persistence and site ACLs remain unverified.
+
 ## NPARK-BE-MEMBERSHIP-05 · 23 December 2026
 
 **All 251 discovered tests passed in a single isolated run.** This covers the .NET 8 backend, disposable SQL Server databases and simulated gate traffic. See the [implementation report](MEMBERSHIP_GATE_SETTLEMENT_REPORT.md) for the release conditions and [client handover](FRONTEND_INTEGRATION.md) for the new flow.

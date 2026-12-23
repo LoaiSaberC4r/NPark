@@ -46,7 +46,7 @@ internal sealed class ParkingHardwareEventConfiguration : IEntityTypeConfigurati
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).ValueGeneratedNever();
         builder.Property(x => x.EventId).HasColumnType("binary(8)");
-        builder.Property(x => x.RawPayload).HasMaxLength(31);
+        builder.Property(x => x.RawPayload).HasMaxLength(34);
         builder.Property(x => x.CardNumber).HasMaxLength(8).IsUnicode(false);
         builder.Property(x => x.FailureReasonCode).HasMaxLength(100).IsUnicode(false);
         builder.Property(x => x.RowVersion).IsRowVersion();

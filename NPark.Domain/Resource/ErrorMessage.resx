@@ -845,4 +845,7 @@
   <data name="Finance.Unexpected" xml:space="preserve">
     <value>Unable to complete this request. Check the original request before retrying.</value>
   </data>
+  <data name="ParkingWorkflow_DispenserV2TicketNotSynchronized" xml:space="preserve">
+    <value>The dispenser ticket has not synchronized yet. Rescan after synchronization.</value>
+  </data>
 </root>
