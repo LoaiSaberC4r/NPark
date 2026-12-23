@@ -33,7 +33,7 @@ internal sealed class MqttParkingEventSubscriber(IOptions<MqttOptions> brokerOpt
         client.ApplicationMessageReceivedAsync += args =>
         {
             var message = args.ApplicationMessage;
-            if (!message.Retain && message.PayloadSegment.Count is >= 21 and <= 31)
+            if (!message.Retain && message.PayloadSegment.Count is >= 21 and <= 31 or 34)
             {
                 var receivedAtUtc = time.GetUtcNow().UtcDateTime;
                 if (!queue.Writer.TryWrite(new(message.Topic, message.PayloadSegment.ToArray(),
@@ -42,7 +42,7 @@ internal sealed class MqttParkingEventSubscriber(IOptions<MqttOptions> brokerOpt
             }
             else
             {
-                logger.LogDebug("MQTT parking event discarded. Topic={Topic}, PayloadLength={PayloadLength}, Retain={Retain}",
+                logger.LogWarning("MQTT parking event discarded. Topic={Topic}, PayloadLength={PayloadLength}, Retain={Retain}",
                     message.Topic, message.PayloadSegment.Count, message.Retain);
             }
             return Task.CompletedTask;
@@ -92,6 +92,8 @@ internal sealed class MqttParkingEventSubscriber(IOptions<MqttOptions> brokerOpt
                     if (grant is not (MqttClientSubscribeResultCode.GrantedQoS0 or MqttClientSubscribeResultCode.GrantedQoS1))
                         throw new InvalidOperationException($"MQTT parking event subscription rejected: {grant}.");
 
+                    if (grant == MqttClientSubscribeResultCode.GrantedQoS0)
+                        logger.LogWarning("Parking event subscription granted QoS 0. V2 registration requires QoS 1.");
                     subscribed = true;
                     logger.LogInformation("MQTT parking event subscription confirmed. Host={Host}, Port={Port}, " +
                         "ClientId={ClientId}, TopicFilter={TopicFilter}, GrantedQos={GrantedQos}",
@@ -115,6 +117,12 @@ internal sealed class MqttParkingEventSubscriber(IOptions<MqttOptions> brokerOpt
             {
                 logger.LogWarning("MQTT parking event rejected. Topic={Topic}, PayloadLength={PayloadLength}, ReasonCode={ReasonCode}",
                     arrival.Topic, arrival.Payload.Length, reason);
+                continue;
+            }
+
+            if (packet.Schema == 3 && arrival.Qos != 1)
+            {
+                logger.LogWarning("V2 event requires QoS 1. ControllerId={ControllerId}, Qos={Qos}", packet.ControllerId, arrival.Qos);
                 continue;
             }
 

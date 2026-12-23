@@ -29,7 +29,7 @@ public sealed class TicketIssuanceService(IQRCodeService qr, IByteVerificationSe
         };
     }
 
-    internal static TicketAddedNotification TicketAdded(Ticket ticket, ParkingGate gate, bool automatic, Guid entryId) => new()
+    internal static TicketAddedNotification TicketAdded(Ticket ticket, ParkingGate gate, bool automatic, Guid? entryId) => new()
     {
         TicketId = ticket.Id,
         EntryRequestId = entryId,

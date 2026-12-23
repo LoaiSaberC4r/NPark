@@ -1,5 +1,21 @@
 # API contracts
 
+## Dispenser V2 paper tickets
+
+[Protocol, configuration and rollout](DISPENSER_V2_INTEGRATION.md) · [Test results](TEST_RESULTS.md)
+
+Existing authentication, selected exit gate, role, parking scope and response projections apply. There is no ticket creation or hardware identity endpoint. The dispenser reports issuance through MQTT only.
+
+| Endpoint | Input | Result |
+|---|---|---|
+| POST `/api/Ticket/ScanTicket` | `{"qrCode":"AAAAAWsCAGUBayuqMw=="}` | Base64 of exactly 5 legacy or 13 V2 **binary** bytes. A known active ticket returns 200 with eligibility. A valid unregistered V2 QR returns 409 ProblemDetails with `errors[].code = DispenserV2TicketNotSynchronized`. |
+| POST `/api/Ticket/validate-exit-by-text` | `{"text":"000000016B020065016B2BAA33"}` | Accepts full V2 uppercase hex or Base64 as well as existing legacy QR, visitor card, subscriber and vehicle input. An unregistered V2 QR returns 200 with `isValidForExit=false`, no ticket ID and `reasonCode=DispenserV2TicketNotSynchronized`. |
+| Existing sanction payment and replay | Existing internal `ticketId` and payment inputs | `ticketInfo` and QR image encode the original hardware QR for V2, including replay after archive. |
+
+Invalid Base64, length and verification failures on ScanTicket use the existing 422 validation contract. Unknown legacy scans retain 404. A matched V2 archive returns `TicketArchived` and cannot authorize exit. Other parking scopes are indistinguishable from an unknown V2 QR. Neither the ten-character printed reference nor the internal reporting code identifies a V2 ticket for QR authorization. Rescan after synchronization. Never create an entry, collect payment or open a gate for an unknown QR.
+
+V2 sends the existing automatic TicketAdded notification after commit with a null `entryRequestId`. No entrance operation is created. Use the returned internal GUID for pricing, confirmation, sanctions and exit. A successful scan alone grants no exit authority.
+
 ## NPARK-BE-MEMBERSHIP-05 · 23 December 2026
 
 This section supersedes earlier membership permission, card requirement and gate balance descriptions. See the [implementation and rollout report](MEMBERSHIP_GATE_SETTLEMENT_REPORT.md), [client handover](FRONTEND_INTEGRATION.md) and [verification](TEST_RESULTS.md).

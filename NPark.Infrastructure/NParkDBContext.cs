@@ -10,6 +10,7 @@ namespace NPark.Infrastructure
         public NParkDBContext(DbContextOptions<NParkDBContext> options)
 : base(options) { }
 
+        public DbSet<DispenserV2TicketIdentity> DispenserV2TicketIdentities => Set<DispenserV2TicketIdentity>();
         public DbSet<LprCapture> LprCaptures => Set<LprCapture>();
         public DbSet<LprCaptureArchive> LprCapturesArchive => Set<LprCaptureArchive>();
         public DbSet<ParkingHardwareEvent> ParkingHardwareEvents => Set<ParkingHardwareEvent>();

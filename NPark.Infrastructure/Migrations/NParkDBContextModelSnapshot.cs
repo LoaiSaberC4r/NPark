@@ -98,6 +98,77 @@ namespace NPark.Infrastructure.Migrations
                     b.ToTable("AuditLogs", (string)null);
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.DispenserV2TicketIdentity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("ControllerId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("EntryUtc")
+                        .HasPrecision(0)
+                        .HasColumnType("datetime2(0)");
+
+                    b.Property<Guid>("GateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("HardwareEventId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte>("HardwareGateId")
+                        .HasColumnType("tinyint");
+
+                    b.Property<byte[]>("OriginalQrBytes")
+                        .IsRequired()
+                        .HasColumnType("binary(13)");
+
+                    b.Property<int>("ParkingSystemConfigurationId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasPrecision(3)
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid>("TicketId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("TicketSequence")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"));
+
+                    b.HasIndex("HardwareEventId")
+                        .IsUnique();
+
+                    b.HasIndex("TicketId")
+                        .IsUnique();
+
+                    b.HasIndex("ParkingSystemConfigurationId", "OriginalQrBytes")
+                        .IsUnique();
+
+                    b.HasIndex("ControllerId", "GateId", "ParkingSystemConfigurationId", "HardwareGateId");
+
+                    b.HasIndex("ParkingSystemConfigurationId", "ControllerId", "HardwareGateId", "TicketSequence")
+                        .IsUnique();
+
+                    b.ToTable("DispenserV2TicketIdentity", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_DispenserV2_Controller", "[ControllerId] BETWEEN 1 AND 65535");
+
+                            t.HasCheckConstraint("CK_DispenserV2_Gate", "[HardwareGateId] BETWEEN 1 AND 255");
+
+                            t.HasCheckConstraint("CK_DispenserV2_Parking", "[ParkingSystemConfigurationId] > 0");
+
+                            t.HasCheckConstraint("CK_DispenserV2_Sequence", "[TicketSequence] BETWEEN 1 AND 4294967295");
+                        });
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.GateOperation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -938,8 +1009,8 @@ namespace NPark.Infrastructure.Migrations
 
                     b.Property<byte[]>("RawPayload")
                         .IsRequired()
-                        .HasMaxLength(31)
-                        .HasColumnType("varbinary(31)");
+                        .HasMaxLength(34)
+                        .HasColumnType("varbinary(34)");
 
                     b.Property<DateTime>("ReceivedAtUtc")
                         .HasColumnType("datetime2");

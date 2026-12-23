@@ -44,6 +44,10 @@ namespace NPark.Infrastructure.Services.Mqtt
                 return;
             }
 
+            var excluded = _options.ExcludedControllerIds.ToHashSet();
+            foreach (var id in excluded)
+                _logger.LogInformation("Heartbeat publishing excluded. ControllerId={ControllerId}", id);
+
             var payload = NormalizePayload(_options.Payload);
             var hexPayload = StringToHexBytes(payload);
 
@@ -72,6 +76,9 @@ namespace NPark.Infrastructure.Services.Mqtt
 
                         foreach (var controlIp in controlIps)
                         {
+                            if (int.TryParse(controlIp, out var controllerId) && excluded.Contains(controllerId))
+                                continue;
+
                             var topic = BuildTopic(_options.TopicPrefix, controlIp);
 
                             await _mqttPublisher.PublishBytesAsync(

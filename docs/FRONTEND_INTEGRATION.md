@@ -1,5 +1,15 @@
 # Angular integration
 
+## Locally printed Dispenser V2 tickets
+
+- Keep all 26 uppercase hexadecimal characters. The printed ten-character reference can repeat across lanes. Never use it to reconstruct a QR.
+- Send the text unchanged to `POST /api/Ticket/validate-exit-by-text`. For `POST /api/Ticket/ScanTicket`, hex-decode the text and Base64-encode all 13 bytes. For example, `000000016B020065016B2BAA33` becomes `AAAAAWsCAGUBayuqMw==`. Preserve Base64 case. Existing five-byte QR, card, subscriber and plate input remains supported.
+- Handle `DispenserV2TicketNotSynchronized` from the text result, MQTT capture error or ScanTicket 409 ProblemDetails. Show “Ticket has not synchronized yet. Rescan after synchronization.” Keep payment, manual ticket creation and gate actions disabled for this result. Escalate a persistent failure to the site operator. Treat `TicketArchived` as closed.
+- A V2 TicketAdded message can have no entry request ID. Refresh occupancy and active tickets. The controller has already printed and initiated entry. Do not print a new QR or request entrance opening. Use the server-provided QR image on sanctioned ticket reprints.
+- Use existing exit eligibility, quotes, payment confirmation, sanction renewal, idempotency keys, and gate status handling. Keep the exit reader controller separate from the entrance controller encoded on the paper. A fresh exit attempt uses a fresh request ID.
+
+See [API details](API_CONTRACT_CHANGES.md) and [installation requirements](DISPENSER_V2_INTEGRATION.md). This release contains no Angular changes.
+
 ## Entrance memberships and whole-drawer handover
 
 NPARK-BE-MEMBERSHIP-05 supersedes earlier selected-payment instructions for migrated gates. The [API inventory](API_CONTRACT_CHANGES.md) includes complete fields, examples and recovery codes. The [rollout report](MEMBERSHIP_GATE_SETTLEMENT_REPORT.md) describes the release switch. Angular, printing and hardware implementation remain separate.

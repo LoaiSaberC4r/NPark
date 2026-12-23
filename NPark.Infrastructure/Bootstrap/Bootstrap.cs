@@ -103,7 +103,14 @@ namespace NPark.Infrastructure.Bootstrap
                     !string.IsNullOrWhiteSpace(x.ClientId) && x.KeepAliveSeconds > 0 && x.ReconnectSeconds > 0,
                     "Configure a valid MQTT host, port, client ID, keep-alive and reconnect interval.")
                 .ValidateOnStart();
-            services.Configure<MqttHeartbeatOptions>(configuration.GetSection("MqttHeartbeat"));
+            var heartbeat = configuration.GetSection("MqttHeartbeat");
+            var exclusions = heartbeat.GetSection(nameof(MqttHeartbeatOptions.ExcludedControllerIds));
+            services.AddOptions<MqttHeartbeatOptions>().Bind(heartbeat)
+                .Validate(x => string.IsNullOrEmpty(exclusions.Value) && x.ExcludedControllerIds is { } ids &&
+                        ids.Length == exclusions.GetChildren().Count() && ids.All(id => id is >= 1 and <= ushort.MaxValue)
+                        && ids.Distinct().Count() == ids.Length,
+                    "MqttHeartbeat:ExcludedControllerIds must contain unique controller IDs between 1 and 65535.")
+                .ValidateOnStart();
             services.AddHostedService<MqttNetworkHeartbeatService>();
 
             services.AddSingleton<IMqttPublisher, MqttPublisher>();

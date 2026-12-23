@@ -847,4 +847,7 @@
   <data name="Finance.Unexpected" xml:space="preserve">
     <value>تعذر إكمال هذا الطلب. تحقق من الطلب الأصلي قبل إعادة المحاولة.</value>
   </data>
+  <data name="ParkingWorkflow_DispenserV2TicketNotSynchronized" xml:space="preserve">
+    <value>لم تتم مزامنة تذكرة الموزع بعد. أعد المسح بعد المزامنة.</value>
+  </data>
 </root>

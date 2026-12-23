@@ -36,6 +36,10 @@ public sealed class GateOperationService(IServiceScopeFactory scopes, IDbContext
     IOptions<GateOperationOptions> options, IOptions<SubscriberButtonLockOptions> lockOptions,
     ParkingBusinessClock clock, GateOperationNotifier notifications, ILogger<GateOperationService> logger)
 {
+    public static async Task<ParkingGate?> ResolveEntranceAsync(IUnitOfWork db, ushort controller, CancellationToken ct) =>
+        await AuthorizeGateOperationHandler.ResolveGateAsync(db, null, controller, ct)
+            is { Gate.GateType: GateType.Entrance } mapping ? mapping.Gate : null;
+
     public Task<Result<GateOperationResponse>> AuthorizeAsync(
         Guid? ticketId, Guid? gateId, ushort? controller, Guid? userId, GateOperationType type, CancellationToken ct,
         Guid? requestId = null)
@@ -290,7 +294,7 @@ internal sealed class AuthorizeGateOperationHandler(IUnitOfWork db, ITicketExitE
         {
             hardware = await db.Repository<ParkingHardwareEvent>().GetByIdAsync(command.OperationId, ct);
             if (!visitorOptions.Value.Supports(numeric) || command.Type != GateOperationType.Entry ||
-                hardware?.ProcessingStatus != ParkingEventProcessingStatus.TicketCreated ||
+                hardware?.ProcessingStatus != ParkingEventProcessingStatus.TicketCreated || hardware.Schema == 3 ||
                 hardware.TicketId != command.TicketId || hardware.GateId != gate.Id || hardware.ControllerId != numeric)
                 return Fail("EntryNotAuthorized");
         }
