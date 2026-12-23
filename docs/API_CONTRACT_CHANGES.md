@@ -1,5 +1,174 @@
 # API contracts
 
+## NPARK-BE-MEMBERSHIP-05 · 23 December 2026
+
+This section supersedes earlier membership permission, card requirement and gate balance descriptions. See the [implementation and rollout report](MEMBERSHIP_GATE_SETTLEMENT_REPORT.md), [client handover](FRONTEND_INTEGRATION.md) and [verification](TEST_RESULTS.md).
+
+### Membership operations
+
+Use a fresh Bearer token. Admin may work in the office. EntranceCashier needs a selected entrance, its current assignment and live occupancy/session grant, GenerateTicket and the operation permission in both token and database. The server derives actor and optional gate. No body field selects the receiver. ExitCashier and Supervisor cannot manage profiles.
+
+| Method and path under `/api/ParkingMemberships` | Permission | Contract |
+|---|---|---|
+| POST `/Add` | CreateMemberships | Multipart purchase. Returns 200 with the original membership receipt. |
+| PUT at controller root | UpdateMemberships | Multipart profile update, including card assignment or replacement. Returns 204. |
+| POST `/{id}/Renew` | RenewMemberships | JSON renewal. Returns 200 with the original membership receipt. |
+| GET `/GetAll` | ReadMemberships | `searchText`, `orderSort`, `pageNumber` (1), `pageSize` (10). Search includes exact normalized card and existing plate, name, phone and national ID matching. |
+| GET `/GetActiveMembership`, `/GetInactiveMembership`, `/GetMembershipExpireNextSevenDays` | ReadMemberships | Existing arrays with nullable card. |
+| GET `/GetCardSummary?cardNumber=000017` | ReadMemberships | Nonempty card required. 404 for unknown card. |
+| GET `/{id}/History` | ReadMembershipHistory | Paged lifecycle events, including free operations. Optional Cairo dates `from`, `to` and `employeeUserId`. |
+| GET `/IsMemberShip?vehicleNumber=CAR1` | Public boolean | `isExist` with optional `summary` only for an authorized reader and one exact normalized plate match. |
+| GET `/check-by-card-number?cardNumber=000017`, `/membership-exists?searchValue=CAR1` | Public boolean | `isMember` or `isExist` only. Empty input cannot identify a cardless subscriber. |
+| GET `/transactions` | ViewMembershipFinance | Existing administrative ledger. |
+| GET `/settlements/unsettled`, `/settlements`, `/settlements/{id}`, POST `/settlements/preview`, `/settlements` | Supervisor with SettleMemberships | Existing gate or office component contracts. Selected writes can be blocked at a migrated gate. |
+
+Example multipart purchase fields, with optional repeated `vehicleImage` files omitted
+
+```text
+name=Sample member
+phone=01000000001
+nationalId=10000000000001
+vehicleNumber=CAR 1
+pricingSchemeId=691c19dd-54e1-49d6-aadc-4954de934670
+requestId=6946b892-a60f-49ee-bb54-9b8115b69371
+expectedAmount=500.00
+expectedDurationType=1
+expectedDurationValue=30
+paymentConfirmed=true
+```
+
+`cardNumber` is a nullable string in profiles and summaries. Trim outer whitespace, retain leading zeros and letter case. Maximum 100 UTF-16 code units. Comparison is case insensitive, accent, kana and width sensitive. Missing, null or blank means cardless on create and keep the stored UID on update. No removal operation is provided. PUT requires `id`, `name`, `phone`, `nationalId`, `vehicleNumber` and accepts `cardNumber`, unchanged `pricingSchemeId`, `newVehicleImages` and `removeAttachmentIds`. A profile edit never extends validity or creates payment evidence.
+
+Example renewal body
+
+```json
+{
+  "requestId": "800da85e-0bfe-4e85-ac15-9abf6ca60a29",
+  "pricingSchemeId": "691c19dd-54e1-49d6-aadc-4954de934670",
+  "expectedAmount": 500.00,
+  "expectedDurationType": 1,
+  "expectedDurationValue": 30,
+  "paymentConfirmed": true,
+  "expectedEndDate": "2027-01-22T14:00:00"
+}
+```
+
+Example renewal result
+
+```json
+{
+  "membershipId": "a1cd5779-72b0-444b-9fca-b18d5483a2b5",
+  "historyId": "201ba1b3-1404-4c77-a1ff-b26a3b7f1a26",
+  "transactionId": "85ee1f50-be1b-4c0c-b86b-79a39ab89155",
+  "requestId": "800da85e-0bfe-4e85-ac15-9abf6ca60a29",
+  "pricingSchemeId": "691c19dd-54e1-49d6-aadc-4954de934670",
+  "previousEndDate": "2027-01-22T14:00:00",
+  "periodStartDate": "2027-01-22T14:00:00",
+  "newEndDate": "2027-02-21T14:00:00",
+  "amount": 500.00,
+  "paymentConfirmed": true,
+  "settlementStatus": "Unsettled"
+}
+```
+
+Creation has a null `previousEndDate`. A free plan records history, null `transactionId`, false `paymentConfirmed` and `NotApplicable`. Cairo expiration values have no zone suffix. Repost the original operation with the original actor, gate, request ID, fields and attachment bytes to recover a lost result. The receipt describes the payment at issuance. It stays `Unsettled` on replay after handover. Current status comes from the authorized ledger.
+
+### Whole-gate finance
+
+| Method and path under `/api/Finance` | Scope and response |
+|---|---|
+| GET `/gate-outstanding-balance` | Current operational gate. Existing cashier or Supervisor access. Optional matching `gateId` and optional `employeeUserId` for detail only. |
+| POST `/gate-settlements/preview` | Supervisor with CollectTickets and SettleMemberships in JWT and database, valid selected gate. Empty body or `{}`. No financial writes. |
+| POST `/gate-settlements` | Same access. One immutable receipt covering every outstanding eligible payment for this gate. |
+| GET `/gate-settlements/{id}` | Same supervisor and gate. Lookup by parent ID. |
+| GET `/gate-settlements/by-request/{requestId}` | Same supervisor and gate. Original receipt even after restart. |
+| GET `/gate-settlements` | Same supervisor and gate. Optional inclusive Cairo `from` and `to` apply only to settlement history. |
+| POST `/settlements/preview`, `/settlements`, GET `/settlements`, `/settlements/{id}`, `/settlements/by-request/{requestId}` | Existing selected parking and component receipt contracts. |
+
+Finance pages accept `pageNumber` starting at 1 and `pageSize` from 1 to 100, default 25. History returns `pageNumber`, `pageSize`, `totalItems`, `totalAmount`, `transactionCount` and `data`. Each summary contains parent ID, request ID, gate ID, supervisor ID, settlement UTC instant, business date, amount and count. Fetch one receipt for the employee and payment detail.
+
+Balance and preview both return the following fields. This example is a preview for one membership renewal. The opaque token is illustrative.
+
+```json
+{
+  "gateId": "b7ae28d8-b457-4abb-89bd-836e47dd7981",
+  "currency": "EGP",
+  "totalOutstandingAmount": 500, "totalPaymentCount": 1,
+  "settlementEligibleAmount": 500, "settlementEligibleCount": 1,
+  "reviewAmount": 0, "reviewCount": 0,
+  "baseAmount": 0, "baseCount": 0, "sanctionAmount": 0, "sanctionCount": 0,
+  "membershipAmount": 500, "membershipCount": 1,
+  "newMembershipAmount": 0, "newMembershipCount": 0, "renewalAmount": 500, "renewalCount": 1,
+  "employees": [{
+    "employeeUserId": "fa9c0d83-6711-49d5-a062-526c155ee626", "employeeName": "Cashier A",
+    "outstandingAmount": 500, "paymentCount": 1,
+    "settlementEligibleAmount": 500, "settlementEligibleCount": 1, "reviewAmount": 0, "reviewCount": 0,
+    "baseAmount": 0, "baseCount": 0, "sanctionAmount": 0, "sanctionCount": 0,
+    "membershipAmount": 500, "membershipCount": 1,
+    "newMembershipAmount": 0, "newMembershipCount": 0, "renewalAmount": 500, "renewalCount": 1
+  }],
+  "transactionCount": 1, "canSettle": true, "blockingReasons": [],
+  "snapshotToken": "941B1781189313E1C133D23E74BD062F10018A3748E7554D31D31C78E78DF803"
+}
+```
+
+The last four fields are preview-only. Balance additionally returns `transactions` with `pageNumber`, `pageSize`, nullable `employeeUserId`, `totalItems`, `filteredOutstandingAmount` and `data`. Totals and employees cover the entire drawer. Each detail keeps its category, source, source record ID, payment gate, employee, amount, nullable confirmation UTC and Cairo date, legacy flag, settlement status, ambiguity and eligibility. Membership details have null `ticketId` and ticket fields, `membershipId`, `membershipTransactionId` equal to `sourceRecordId`, `membershipAction` of `Creation` or `Renewal` and historical `memberName`. Employee identity can be null for reviewable legacy money.
+
+Example confirmation body
+
+```json
+{
+  "requestId": "0c6eecbb-09ef-4375-9208-4e67e5429af2",
+  "expectedTotalAmount": 500.00,
+  "snapshotToken": "941B1781189313E1C133D23E74BD062F10018A3748E7554D31D31C78E78DF803"
+}
+```
+
+Example 200 receipt, abbreviated to show the identifiers and immutable evidence
+
+```json
+{
+  "gateSettlementId": "d9b03f1c-258b-43e5-9dfc-13902d159365",
+  "requestId": "0c6eecbb-09ef-4375-9208-4e67e5429af2",
+  "gateId": "b7ae28d8-b457-4abb-89bd-836e47dd7981",
+  "supervisorUserId": "a9cb4598-b0d2-4ca2-87e3-d1a13fd03ae6",
+  "supervisorName": "Supervisor A", "settledAtUtc": "2026-12-23T12:30:00Z",
+  "businessDate": "2026-12-23", "currency": "EGP", "totalAmount": 500, "transactionCount": 1,
+  "parkingSettlementIds": [],
+  "membershipSettlementIds": ["05484e40-02b4-4f7b-81f7-082d984368da"],
+  "items": [{
+    "componentSettlementId": "05484e40-02b4-4f7b-81f7-082d984368da",
+    "membershipAction": "Renewal",
+    "payment": {
+      "category": "Membership", "source": "Membership",
+      "sourceRecordId": "85ee1f50-be1b-4c0c-b86b-79a39ab89155",
+      "referenceId": "a1cd5779-72b0-444b-9fca-b18d5483a2b5",
+      "employeeUserId": "fa9c0d83-6711-49d5-a062-526c155ee626",
+      "gateId": "b7ae28d8-b457-4abb-89bd-836e47dd7981",
+      "paymentConfirmedAtUtc": "2026-12-23T12:00:00Z", "businessDate": "2026-12-23",
+      "amount": 500, "pricingMode": null, "settled": true, "legacyDate": false,
+      "ambiguous": false, "settlementId": "05484e40-02b4-4f7b-81f7-082d984368da"
+    }
+  }]
+}
+```
+
+The full receipt also includes all category amounts and counts, eligible and review counts, and `employees` as captured at handover. Employee outstanding amounts describe contributions at confirmation. The current balance is a separate read. For parking, `referenceId` is the ticket ID and `membershipAction` is null. Component receipts include nullable `gateSettlementId`. Dashboard money lines use the logical ID for `settlementId` and expose `componentSettlementId` and nullable `gateSettlementId`. Legacy items retain their original IDs.
+
+### Error and recovery contract
+
+| HTTP | Handling |
+|---|---|
+| 400 | Invalid binding, blank required query value or unknown selector in a drawer JSON body. |
+| 401 / 403 | Authenticate or renew the selected gate grant. Check `Membership.Forbidden` or `Finance.Forbidden`. Authorization middleware may return an empty response. |
+| 404 | Unknown or out-of-scope receipt. Never fall back to a global ledger. |
+| 409 | `Membership.CardNumberAlreadyExists`, `Membership.IdentityInUse`, `Membership.PlanChangeRequiresRenewal`, `Membership.RequestIdConflict`, `Membership.RenewalConflict`, price or duration mismatch. Correct the conflict before a deliberate new action. |
+| 409 | `Finance.DrawerSnapshotChanged`, `Finance.DrawerAmountChanged`, `Finance.NoOutstandingPayments`, `Finance.DrawerRequiresReview` (review count and amount), `Finance.WholeDrawerRequired`. Refresh the preview. Review blocks the entire operation. |
+| 409 / 503 | `Finance.RequestConflict`, `Finance.SettlementConcurrencyConflict` or `Finance.SettlementFailed`. Look up the original request first. Only retry the identical request under the same grant. |
+| 422 | Invalid fields, paging or missing positive amount, ID or snapshot. FluentValidation may prefix codes with `Validation.`. |
+
+Application errors use ProblemDetails with `traceId` and `errors[].code`. Do not infer success from SignalR refresh signals.
+
 ## NPARK-BE-DASHBOARD-04 · 20 December 2026
 
 **Breaking release.** Replace all four retired GETs at the same time as the Angular build. Unmatched routes have no adapter or feature switch. [Final route inventory, access rules and schemas](DASHBOARD_V2.md) · [Client migration](FRONTEND_INTEGRATION.md) · [Verification and release gates](DASHBOARD_V2_REPORT.md).
@@ -270,7 +439,7 @@ All routes in the table require a signed JWT, `GenerateTicket` and gate context.
 
 | Method and route | Parameters and scope |
 |---|---|
-| `POST /api/Ticket/AddTicketV2` | Multipart `clientRequestId` (nonempty UUID), `isSubscriber` (boolean), `vehicleNumber` and `cardNumber` (optional strings up to 50), `pricingSchemaId` (entrance tariff UUID), `expectedBasePrice` (required decimal for entrance-priced visitors), optional repeated `ticketsImages` and `scannerPhoto`. LPR/manual and scanner gate rules still apply. |
+| `POST /api/Ticket/AddTicketV2` | Multipart `clientRequestId` (nonempty UUID), `isSubscriber` (boolean), `vehicleNumber` (up to 50) and `cardNumber` (up to 100 for subscribers and 50 for visitors), both optional subject to gate and identity rules, `pricingSchemaId` (entrance tariff UUID), `expectedBasePrice` (required decimal for entrance-priced visitors), optional repeated `ticketsImages` and `scannerPhoto`. LPR/manual and scanner gate rules still apply. |
 | `POST /api/Ticket/AddTicket` | Same legacy multipart contract. The expected price remains optional. Both creation routes apply the same duplicate checks. |
 | `GET /api/Ticket/EntryRequests/by-client-request/{clientRequestId:guid}` | The original manual request UUID alone. Requires the original user and entrance gate, an existing EntranceCashier or Admin database role with ticket generation permission, and the correlated current operation. No uploads, price or body. |
 | `GET /api/Ticket/EntryRequests/{entryRequestId:guid}` | Original gate and manual request owner. Existing hardware request reads remain available at the originating gate. |
@@ -337,9 +506,9 @@ Optional `gateId` only asserts the JWT gate. Optional `employeeUserId` filters t
 }
 ```
 
-The full totals and employee groups always include every outstanding confirmed positive base payment attributed to this entrance gate across business dates. Finance V2 controls confirmation, suppression and settlement evidence. Explicit Exit pricing, sanctions and membership fees are excluded. Paid archive takes precedence over paid live ticket, then paid pending request. The payment ID stays equal to the reserved ticket ID through issuance and archival. The gate total equals employee balances and also equals eligible plus review amounts. The page is sorted by descending UTC confirmation time and then source ID. Empty pages return `data: []` and retain full totals.
+The full totals and employee groups always include every outstanding confirmed positive base payment attributed to this entrance gate across business dates. Finance V2 controls confirmation, suppression and settlement evidence. Explicit Exit pricing and sanctions are excluded at an entrance. Include all positive unsettled membership fees confirmed at this gate. Paid archive takes precedence over paid live ticket, then paid pending request. The payment ID stays equal to the reserved ticket ID through issuance and archival. The gate total equals employee balances and also equals eligible plus review amounts. The page is sorted by descending UTC confirmation time and then source ID. Empty pages return `data: []` and retain full totals.
 
-Employee ID/name, vehicle, card, ticket number, entry request ID, confirmation time, business date, pricing mode and lifecycle status can be null. `ticketNumber` is the stored unique code once issued. Entry IDs appear only for matching gate requests owned by the reader or visible to a scoped Supervisor. The ID alone never grants access to the entry status API. Source values are `PendingEntry`, `Ticket` and `Archive`. Lifecycle values are the pending request state, `Active`, `Exited` or `Archived`. `legacyDate` flags a missing UTC confirmation time. The business date uses the Finance V2 fallback in that case. Unattributed employees and ambiguous records remain visible for review. A missing payment gate cannot be assigned to any gate. Eligibility is advisory until the privileged settlement preview revalidates the selected IDs.
+Employee ID/name, vehicle, card, ticket number, entry request ID, confirmation time, business date, pricing mode and lifecycle status can be null. `ticketNumber` is the stored unique code once issued. Entry IDs appear only for matching gate requests owned by the reader or visible to a scoped Supervisor. The ID alone never grants access to the entry status API. Entrance source values are `PendingEntry`, `Ticket`, `Archive` and `Membership`. Lifecycle values are the pending request state, `Active`, `Exited` or `Archived`. `legacyDate` flags a missing UTC confirmation time. The cash drawer leaves that business date null. Daily ticket collection retains its separate fallback. Unattributed employees and ambiguous records remain visible for review. A missing payment gate cannot be assigned to any gate. Eligibility is advisory until the privileged settlement preview revalidates the full population.
 
 Errors include 400 for malformed parameters, 401 for missing authentication, 403 `Finance.Forbidden` for insufficient role, permission or scope, and 422 `Finance.InvalidFilter` for empty IDs or invalid page bounds. Existing `GetTicketForEntry`, Finance V2, settlement and membership finance contracts are unchanged. Use the [frontend checklist](FRONTEND_INTEGRATION.md#entry-page-integration) for refresh and retry behavior.
 
@@ -366,12 +535,12 @@ A named permission requires the corresponding bearer claim. **Authenticated** in
 | GET `/api/PricingSchema/GetRepeated` | Read | Optional `view` | 200 Exit[] or Tree<Exit> | Default array. 422 invalid view |
 | GET `/api/PricingSchema/GetOrder` | Read | No fields | 200 ordered Exit[] with `count` and category fields | Additive, one global order |
 | POST `/api/PricingSchema/AddOrder` | Create | `orderSchema[]` below | 204 | Unchanged. 404 unknown leaf, 409 lock conflict, 422 incompatible leaf or position, 503 save failure |
-| GET `/api/ParkingMemberships/GetAll` | Read | Existing page/search/sort | 200 Page of memberships | Additive current-plan fields. Existing binding errors |
-| GET `/api/ParkingMemberships/GetActiveMembership` | No action policy | No fields | 200 current report row[] | Additive. Existing active predicate |
-| GET `/api/ParkingMemberships/GetInactiveMembership` | No action policy | No fields | 200 current report row[] | Additive. Existing expired predicate |
-| GET `/api/ParkingMemberships/GetMembershipExpireNextSevenDays` | No action policy | No fields | 200 current report row[] | Additive. Existing seven-day predicate |
+| GET `/api/ParkingMemberships/GetAll` | ReadMemberships | Existing page/search/sort | 200 Page of memberships | Additive current-plan fields. Existing binding errors |
+| GET `/api/ParkingMemberships/GetActiveMembership` | ReadMemberships | No fields | 200 current report row[] | Additive. Existing active predicate |
+| GET `/api/ParkingMemberships/GetInactiveMembership` | ReadMemberships | No fields | 200 current report row[] | Additive. Existing expired predicate |
+| GET `/api/ParkingMemberships/GetMembershipExpireNextSevenDays` | ReadMemberships | No fields | 200 current report row[] | Additive. Existing seven-day predicate |
 
-**Existing access risk.** The three current membership reports lack an authorization attribute and the application sets a default policy without a fallback policy. They may expose personal data and now current category names to anonymous callers where the API is reachable. Review separately. This release leaves their access rules unchanged.
+NPARK-BE-MEMBERSHIP-05 now protects these three reports with ReadMemberships and a database-backed role check. Cashiers also need the active entrance session.
 
 ### Category requests and responses
 
@@ -575,13 +744,13 @@ The supervisor report accepts the new batch type 4. Classify individual payments
 
 ## Membership lifecycle and finance
 
-This section supersedes earlier membership creation and update guidance. The [frontend handoff](FRONTEND_INTEGRATION.md#membership-payments-and-settlement) includes complete wire models, examples, retry handling and release steps. Use a bearer token for every route in this table. A permission means an exact `permission` claim. Settlement also requires the Supervisor role.
+Use the membership access and card rules at the top of this document with these lifecycle and legacy finance routes. The [frontend handoff](FRONTEND_INTEGRATION.md#membership-payments-and-settlement) includes complete wire models, examples, retry handling and release steps. Use a bearer token for every route in this table. A permission means an exact `permission` claim. Settlement also requires the Supervisor role.
 
 | Method and path | Access | Contract |
 |---|---|---|
 | GET `/api/PricingSchema/GetWithoudPagination` | Existing selection access | Adds `price`, `durationType`, `durationValue` to each Subscription option. |
-| POST `/api/ParkingMemberships/Add` | Create | **Breaking.** Multipart profile plus quote and client UUID. Paid plans require explicit confirmation. Returns 200 with a receipt, previously 204. |
-| PUT `/api/ParkingMemberships` | Update | **Breaking.** Multipart profile only. Plan ID may be absent or unchanged. Returns 204. |
+| POST `/api/ParkingMemberships/Add` | CreateMemberships | **Breaking.** Multipart profile plus quote and client UUID. Paid plans require explicit confirmation. Returns 200 with a receipt, previously 204. |
+| PUT `/api/ParkingMemberships` | UpdateMemberships | **Breaking.** Multipart profile only. Plan ID may be absent or unchanged. Returns 204. |
 | POST `/api/ParkingMemberships/{id}/Renew` | RenewMemberships | New JSON renewal with quote, UUID and exact current expiration. Returns a receipt. |
 | GET `/api/ParkingMemberships/{id}/History` | ReadMembershipHistory | Paged creation and renewal snapshots, including free events. |
 | GET `/api/ParkingMemberships/transactions` | ViewMembershipFinance | Paged payments and totals over the filtered payment period. |
@@ -598,7 +767,7 @@ This section supersedes earlier membership creation and update guidance. The [fr
 
 All new successes return HTTP 200. An accepted retry returns the original operation result. For current settlement state read the ledger. Responses use numeric enums and camel case. Errors follow the existing ProblemDetails convention with stable `errors[].code` values. Middleware authentication and binding failures can use their own default responses.
 
-Existing GET paths under `/api/ParkingMemberships` keep their parameters. The entry page update above adds the optional subscriber summary to `IsMemberShip`. `GetAll`, `GetCardSummary`, `IsMemberShip`, `membership-exists` and `check-by-card-number` retain their lookup semantics. `GetActiveMembership`, `GetInactiveMembership` and `GetMembershipExpireNextSevenDays` use the Cairo clock and the exact expiration boundary. Existing ticket, sanction, supervisor collection and gate APIs are unchanged.
+Existing GET paths under `/api/ParkingMemberships` keep their parameters. The entry page update above adds the optional subscriber summary to `IsMemberShip`. `GetAll`, `GetCardSummary`, `IsMemberShip`, `membership-exists` and `check-by-card-number` retain their lookup semantics. `GetActiveMembership`, `GetInactiveMembership` and `GetMembershipExpireNextSevenDays` use the Cairo clock and the exact expiration boundary. See the gate settlement section above for the updated supervisor workflow and cutover restrictions.
 
 ## NPARK-LPR-001 vehicle numbers
 

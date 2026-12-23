@@ -7,7 +7,7 @@
         public string Phone { get; set; } = string.Empty;
         public string NationalId { get; set; } = string.Empty;
         public string VehicleNumber { get; set; } = string.Empty;
-        public string CardNumber { get; set; } = string.Empty;
+        public string? CardNumber { get; set; }
         public Guid PricingSchemeId { get; set; }
         public string PricingSchemeName { get; set; } = null!;
         public Guid? PricingCategoryId { get; set; }

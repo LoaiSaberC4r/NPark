@@ -1,4 +1,5 @@
 ﻿using FluentValidation;
+using NPark.Domain.Entities;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryForSubscriber
@@ -11,8 +12,8 @@ namespace NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryFor
             RuleFor(x => x.CardNumber)
                 .NotEmpty()
                 .WithMessage(ErrorMessage.IsRequired)
-                .MaximumLength(50)
-                .WithMessage("يجب ألا يزيد رقم الكارت عن 50 حرفًا (Card number must not exceed 50 characters).");
+                .Must(value => ParkingMemberships.NormalizeCard(value) is not { Length: > ParkingMemberships.MaxCardLength })
+                .WithMessage(_ => Services.WorkflowMessages.Get("Membership.InvalidCardNumber"));
         }
     }
 }

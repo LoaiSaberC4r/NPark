@@ -20,7 +20,9 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.CheckMemb
             CheckMembershipByCardNumberQuery request,
             CancellationToken cancellationToken)
         {
-            var cardNumber = request.CardNumber.Trim();
+            var cardNumber = ParkingMemberships.NormalizeCard(request.CardNumber);
+            if (cardNumber is null or { Length: > ParkingMemberships.MaxCardLength })
+                return Result<CheckMembershipByCardNumberQueryResponse>.Fail(MembershipWrite.InvalidCard);
 
             var result = await _reader.FirstOrDefaultWithSpecAsync(
                 new CheckMembershipByCardNumberSpec(cardNumber),

@@ -76,6 +76,7 @@ namespace NPark.Infrastructure.Configuration
 
             builder.Property(x => x.RequestFingerprint).HasMaxLength(64).IsUnicode(false);
             builder.HasIndex(x => x.GateId);
+            builder.HasOne<GateSettlement>().WithMany().HasForeignKey(x => x.GateSettlementId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(x => x.RequestId).IsUnique().HasFilter("[RequestId] IS NOT NULL");
             builder.HasIndex(x => new { x.GateId, x.CollectedBy, x.CollectedAt });
             builder.HasIndex(x => x.CollectedBy);

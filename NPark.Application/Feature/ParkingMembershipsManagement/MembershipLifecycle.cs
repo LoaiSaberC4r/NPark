@@ -40,7 +40,7 @@ internal sealed class MembershipLifecycle(MembershipWrite write, MembershipAcces
     public async Task<Result<MembershipReceipt>> ApplyAsync(RenewalRequest request, Guid? membershipId,
         AddParkingMembershipCommand? creation, CancellationToken ct)
     {
-        var actor = await access.ActorAsync(creation is null ? "RenewMemberships" : "Create", ct);
+        var actor = await access.ActorAsync(creation is null ? "RenewMemberships" : "CreateMemberships", ct);
         if (actor is null)
             return Result<MembershipReceipt>.Fail(MembershipAccess.Denied);
 
@@ -50,27 +50,26 @@ internal sealed class MembershipLifecycle(MembershipWrite write, MembershipAcces
             await using var content = file.OpenReadStream();
             files.Add((file.FileName, Convert.ToHexString(await SHA256.HashDataAsync(content, ct))));
         }
-        var fingerprint = MembershipWrite.Hash(new
+        string Fingerprint(string? card) => MembershipWrite.Hash(new
         {
             Action = creation is null ? "Renewal" : "Creation", actor.Id, actor.GateId, membershipId,
             request.PricingSchemeId, Amount = request.ExpectedAmount?.ToString("G29", CultureInfo.InvariantCulture),
             request.ExpectedDurationType, request.ExpectedDurationValue, request.PaymentConfirmed, request.ExpectedEndDate,
-            creation?.Name, creation?.Phone, creation?.NationalId, creation?.CardNumber, creation?.VehicleNumber,
+            creation?.Name, creation?.Phone, creation?.NationalId, CardNumber = card, creation?.VehicleNumber,
             Files = files.Select(x => new { x.Name, x.Digest })
         });
 
+        var fingerprint = Fingerprint(ParkingMemberships.NormalizeCard(creation?.CardNumber));
         var db = write.Db;
-        await write.LockAsync($"request:{request.RequestId}", ct);
+        await write.RequestAsync(request.RequestId, ct);
         await write.LockAsync(creation is null ? $"member:{membershipId}" : "profiles", ct);
         var prior = await db.Set<MembershipHistory>().AsNoTracking().Include(x => x.Payment)
             .SingleOrDefaultAsync(x => x.RequestId == request.RequestId, ct);
         if (prior is not null)
-            return prior.PerformedByUserId == actor.Id && prior.Fingerprint == fingerprint
+            return prior.PerformedByUserId == actor.Id && (prior.Payment == null || prior.Payment.GateId == actor.GateId) &&
+                (prior.Fingerprint == fingerprint || prior.Fingerprint == Fingerprint(creation?.CardNumber))
                 ? Result<MembershipReceipt>.Ok(MembershipReceipt.From(prior))
                 : Result<MembershipReceipt>.Fail(MembershipWrite.RequestConflict);
-
-        if (await db.Set<MembershipSettlement>().AnyAsync(x => x.RequestId == request.RequestId, ct))
-            return Result<MembershipReceipt>.Fail(MembershipWrite.RequestConflict);
 
         var plan = await db.Set<PricingScheme>().SingleOrDefaultAsync(x => x.Id == request.PricingSchemeId, ct);
         if (plan is null)
@@ -89,10 +88,18 @@ internal sealed class MembershipLifecycle(MembershipWrite write, MembershipAcces
         if (request.ExpectedDurationType != plan.DurationType || request.ExpectedDurationValue != MembershipHistory.Duration(plan))
             return Result<MembershipReceipt>.Fail(Error.Conflict("Membership.DurationMismatch", "Review the current duration."));
 
+        // Stage media before locking the drawer. Check live ticket identities under the lock.
+        if (creation != null) await write.UploadAsync(creation.VehicleImage, ct);
+        if (plan.Salary > 0) await write.GateAsync(actor.GateId, ct);
+        if (await db.Set<GateSettlement>().AnyAsync(x => x.RequestId == request.RequestId, ct) ||
+            await db.Set<MembershipSettlement>().AnyAsync(x => x.RequestId == request.RequestId, ct))
+            return Result<MembershipReceipt>.Fail(MembershipWrite.RequestConflict);
+
         ParkingMemberships? member = null;
         if (creation is not null)
         {
-            if (await write.CheckIdentityAsync(Guid.Empty, creation.Phone, creation.NationalId, ct) is { } error)
+            if (await write.CheckIdentityAsync(null, creation.Phone, creation.NationalId,
+                creation.VehicleNumber, creation.CardNumber, ct) is { } error)
                 return Result<MembershipReceipt>.Fail(error);
         }
         else
@@ -118,7 +125,7 @@ internal sealed class MembershipLifecycle(MembershipWrite write, MembershipAcces
             {
                 member = ParkingMemberships.Create(creation.Name, creation.Phone, creation.NationalId, creation.VehicleNumber,
                     creation.CardNumber, plan, local, plan.CalculateSubscriptionEndDate(local));
-                await write.AttachAsync(member, creation.VehicleImage, ct);
+                write.AttachUploaded(member);
                 db.Add(member);
             }
             history = MembershipHistory.Record(member!, request.RequestId, fingerprint, actor.Id, actor.Name,

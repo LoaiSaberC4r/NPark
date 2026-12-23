@@ -15,6 +15,7 @@ public sealed record PaymentLine(Guid TransactionId, Guid MembershipId, Guid His
     DurationType DurationType, int DurationValue, decimal Amount, Guid ReceivedByUserId, string ReceivedByName,
     Guid? GateId, DateTime PaymentConfirmedAtUtc, DateOnly BusinessDate, Guid? SettlementId, DateTime? SettledAtUtc)
 {
+    public Guid? GateSettlementId { get; init; }
     public string SettlementStatus => SettlementId.HasValue ? "Settled" : "Unsettled";
 
     internal static readonly Expression<Func<MembershipTransaction, PaymentLine>> Projection = t => new(t.Id, t.MembershipId, t.MembershipHistoryId,
@@ -27,11 +28,12 @@ public sealed record PaymentLine(Guid TransactionId, Guid MembershipId, Guid His
 
 public sealed record SettlementResult(Guid SettlementId, Guid RequestId, Guid SupervisorUserId, string SupervisorName,
     Guid EmployeeUserId, string EmployeeName, Guid? GateId, decimal TotalAmount, int TransactionCount,
-    DateTime SettledAtUtc, DateOnly BusinessDate, List<PaymentLine> Transactions)
+    DateTime SettledAtUtc, DateOnly BusinessDate, List<PaymentLine> Transactions, Guid? GateSettlementId = null)
 {
     internal static SettlementResult From(MembershipSettlement s) => new(s.Id, s.RequestId, s.SupervisorUserId,
         s.SupervisorName, s.EmployeeUserId, s.EmployeeName, s.GateId, s.TotalAmount, s.TransactionCount, s.SettledAtUtc,
-        s.BusinessDate, s.Transactions.OrderBy(x => x.Id).Select(PaymentLine.From).ToList());
+        s.BusinessDate, s.Transactions.OrderBy(x => x.Id).Select(x =>
+            PaymentLine.From(x) with { GateSettlementId = s.GateSettlementId }).ToList(), s.GateSettlementId);
 }
 
 public sealed record SettlementPreview(Guid EmployeeUserId, string EmployeeName, List<PaymentLine> Transactions,
@@ -42,7 +44,7 @@ public sealed record ConfirmMembershipSettlement(Guid RequestId, Guid EmployeeUs
     decimal? ExpectedTotalAmount) : IMembershipCommand<SettlementResult>;
 
 internal sealed class MembershipSettlementHandler(IDbContextProvider provider, MembershipAccess access,
-    MembershipWrite write, ParkingBusinessClock clock)
+    MembershipWrite write, ParkingBusinessClock clock, Finance.FinanceAccess finance)
     : IQueryHandler<PreviewMembershipSettlement, SettlementPreview>,
       ICommandHandler<ConfirmMembershipSettlement, SettlementResult>
 {
@@ -94,7 +96,8 @@ internal sealed class MembershipSettlementHandler(IDbContextProvider provider, M
             Action = "Settlement", actor.Id, actor.GateId, request.EmployeeUserId, Ids = ids.Order(),
             Amount = request.ExpectedTotalAmount.Value.ToString("G29", CultureInfo.InvariantCulture)
         });
-        await write.LockAsync($"request:{request.RequestId}", ct);
+        await write.RequestAsync(request.RequestId, ct);
+        await write.GateAsync(actor.GateId, ct);
         await write.LockAsync($"settle:{request.EmployeeUserId}", ct);
         var db = provider.Context;
         var prior = await db.Set<MembershipSettlement>().AsNoTracking()
@@ -104,7 +107,10 @@ internal sealed class MembershipSettlementHandler(IDbContextProvider provider, M
             return prior.SupervisorUserId == actor.Id && prior.Fingerprint == fingerprint
                 ? Result<SettlementResult>.Ok(SettlementResult.From(prior))
                 : Result<SettlementResult>.Fail(MembershipWrite.RequestConflict);
-        if (await db.Set<MembershipHistory>().AnyAsync(x => x.RequestId == request.RequestId, ct))
+        if (actor.GateId is Guid gate && finance.WholeDrawerOnly(gate))
+            return Result<SettlementResult>.Fail(Finance.DrawerErrors.Conflict("WholeDrawerRequired"));
+        if (await db.Set<GateSettlement>().AnyAsync(x => x.RequestId == request.RequestId, ct) ||
+            await db.Set<MembershipHistory>().AnyAsync(x => x.RequestId == request.RequestId, ct))
             return Result<SettlementResult>.Fail(MembershipWrite.RequestConflict);
 
         var employee = await db.Set<User>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.EmployeeUserId, ct);

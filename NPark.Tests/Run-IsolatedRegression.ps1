@@ -10,11 +10,14 @@ if ($Instance -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Expected a LocalDB instance
 $assembly = (Resolve-Path 'NPark.Tests\bin\Debug\net8.0\NPark.Tests.dll').Path
 $directory = (New-Item -ItemType Directory -Path $Results).FullName
 $broker = (Get-Command mosquitto.exe).Source
+$priorDatabase = $env:ConnectionStrings__Database
 $priorSql = $env:NPARK_TEST_SQL
 $priorPort = $env:NPARK_TEST_MQTT_PORT
 $brokers = @()
 $tests = @()
 try {
+    # The startup environment-override test loads environment variables last. Keep its disposable database.
+    Remove-Item Env:ConnectionStrings__Database -ErrorAction SilentlyContinue
     $env:NPARK_TEST_SQL = "Server=(localdb)\$Instance;Integrated Security=True;TrustServerCertificate=True"
     $discovery = dotnet vstest $assembly --ListTests
     if ($LASTEXITCODE) { throw 'Test discovery failed.' }
@@ -60,6 +63,7 @@ finally {
     foreach ($process in ($tests + $brokers)) {
         if (!$process.HasExited) { Stop-Process -InputObject $process }
     }
+    $env:ConnectionStrings__Database = $priorDatabase
     $env:NPARK_TEST_SQL = $priorSql
     $env:NPARK_TEST_MQTT_PORT = $priorPort
 }

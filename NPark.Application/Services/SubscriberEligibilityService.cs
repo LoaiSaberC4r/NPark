@@ -14,10 +14,10 @@ public sealed class SubscriberEligibilityService(IUnitOfWork db)
     public async Task<Result<ParkingMemberships>> EvaluateAsync(
         string? cardNumber, string? vehicleNumber, DateTime businessTime, CancellationToken ct)
     {
-        var card = cardNumber?.Trim();
+        var card = ParkingMemberships.NormalizeCard(cardNumber);
         var vehicle = VehicleNumberNormalizer.NormalizeForComparison(vehicleNumber);
         var matchesIdentity = VehicleNumberComparison.Exact<ParkingMemberships>(x => x.VehicleNumber, vehicleNumber)
-            .Or(x => !string.IsNullOrEmpty(card) && x.CardNumber == card);
+            .Or(x => card != null && x.CardNumber != null && x.CardNumber == card);
         var matches = await db.ListWithSpecAsync(new Matching<ParkingMemberships>(matchesIdentity, 2), ct);
         if (matches.Count > 1)
             return Result<ParkingMemberships>.Fail(new Error("EntrySubscriberIdentityMismatch",
@@ -26,7 +26,9 @@ public sealed class SubscriberEligibilityService(IUnitOfWork db)
         if (subscriber is null)
             return Result<ParkingMemberships>.Fail(
                 new Error("Subscriber.Card.NotFound", "المشترك غير موجود ", ErrorType.NotFound));
-        if ((!string.IsNullOrEmpty(card) && !string.Equals(card, subscriber.CardNumber, StringComparison.OrdinalIgnoreCase)) ||
+        // A vehicle-only match can hide a wrong card. Let SQL compare using the UID index collation.
+        if ((card != null && vehicle.Length != 0 && !await db.AnyWithSpecAsync(
+                new Matching<ParkingMemberships>(x => x.Id == subscriber.Id && x.CardNumber == card), ct)) ||
             (vehicle.Length != 0 && vehicle != VehicleNumberNormalizer.NormalizeForComparison(subscriber.VehicleNumber)))
             return Result<ParkingMemberships>.Fail(new Error("EntrySubscriberIdentityMismatch",
                 WorkflowMessages.Get("EntrySubscriberIdentityMismatch"), ErrorType.Conflict));

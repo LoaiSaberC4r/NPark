@@ -17,31 +17,71 @@ public sealed record GetGateOutstandingBalance : IQuery<GateOutstandingBalance>
     public int PageSize { get; init; } = 25;
 }
 
-public sealed record GateOutstandingBalance(Guid GateId, string Currency, decimal TotalOutstandingAmount,
-    int TotalPaymentCount, decimal SettlementEligibleAmount, decimal ReviewAmount,
-    List<GateEmployeeBalance> Employees, GatePaymentPage Transactions)
+public abstract record DrawerBreakdown(List<GateEmployeeBalance> Employees)
 {
     public decimal BaseAmount => Employees.Sum(e => e.BaseAmount);
     public decimal SanctionAmount => Employees.Sum(e => e.SanctionAmount);
+    public decimal MembershipAmount => Employees.Sum(e => e.MembershipAmount);
+    public decimal NewMembershipAmount => Employees.Sum(e => e.NewMembershipAmount);
+    public decimal RenewalAmount => Employees.Sum(e => e.RenewalAmount);
     public int BaseCount => Employees.Sum(e => e.BaseCount);
     public int SanctionCount => Employees.Sum(e => e.SanctionCount);
+    public int MembershipCount => Employees.Sum(e => e.MembershipCount);
+    public int NewMembershipCount => Employees.Sum(e => e.NewMembershipCount);
+    public int RenewalCount => Employees.Sum(e => e.RenewalCount);
+    public int SettlementEligibleCount => Employees.Sum(e => e.SettlementEligibleCount);
+    public int ReviewCount => Employees.Sum(e => e.ReviewCount);
 }
 
-public sealed record GateEmployeeBalance(Guid? EmployeeUserId, string? EmployeeName, int PaymentCount,
-    decimal OutstandingAmount, decimal SettlementEligibleAmount, decimal BaseAmount, int BaseCount)
+public record DrawerBalance(List<GateEmployeeBalance> Employees) : DrawerBreakdown(Employees)
 {
-    public int SanctionCount => PaymentCount - BaseCount;
-    public decimal SanctionAmount => OutstandingAmount - BaseAmount;
+    public decimal TotalOutstandingAmount => Employees.Sum(e => e.OutstandingAmount);
+    public int TotalPaymentCount => Employees.Sum(e => e.PaymentCount);
+    public decimal SettlementEligibleAmount => Employees.Sum(e => e.SettlementEligibleAmount);
+    public decimal ReviewAmount => Employees.Sum(e => e.ReviewAmount);
+}
+
+public sealed record GateOutstandingBalance(Guid GateId, string Currency, List<GateEmployeeBalance> Employees,
+    GatePaymentPage Transactions) : DrawerBalance(Employees);
+
+public sealed record GateEmployeeBalance(Guid? EmployeeUserId, string? EmployeeName, int PaymentCount,
+    decimal OutstandingAmount, decimal SettlementEligibleAmount, int SettlementEligibleCount, decimal BaseAmount,
+    int BaseCount, decimal SanctionAmount, int SanctionCount, decimal MembershipAmount, int MembershipCount,
+    decimal NewMembershipAmount, int NewMembershipCount, decimal RenewalAmount, int RenewalCount)
+{
+    public int ReviewCount => PaymentCount - SettlementEligibleCount;
     public decimal ReviewAmount => OutstandingAmount - SettlementEligibleAmount;
+
+    internal static Task<List<GateEmployeeBalance>> ReadAsync(IQueryable<FinancialSource> payments, DbContext db,
+        CancellationToken ct) =>
+        (from p in payments
+         join u in db.Set<User>().AsNoTracking() on p.EmployeeUserId equals u.Id into users
+         from user in users.DefaultIfEmpty()
+         group p by new { p.EmployeeUserId, Name = (string?)user.Name, Known = user != null } into g
+         orderby g.Key.EmployeeUserId
+         select new GateEmployeeBalance(g.Key.EmployeeUserId, g.Key.Name, g.Count(), g.Sum(x => x.Amount),
+             g.Key.Known && g.Key.EmployeeUserId != Guid.Empty ? g.Sum(x => x.Ambiguous ? 0m : x.Amount) : 0m,
+             g.Key.Known && g.Key.EmployeeUserId != Guid.Empty ? g.Count(x => !x.Ambiguous) : 0,
+             g.Sum(x => x.Category == PaymentCategory.Base ? x.Amount : 0m),
+             g.Count(x => x.Category == PaymentCategory.Base),
+             g.Sum(x => x.Category == PaymentCategory.Sanction ? x.Amount : 0m),
+             g.Count(x => x.Category == PaymentCategory.Sanction),
+             g.Sum(x => x.Category == PaymentCategory.Membership ? x.Amount : 0m),
+             g.Count(x => x.Category == PaymentCategory.Membership),
+             g.Sum(x => x.Action == MembershipAction.Creation ? x.Amount : 0m),
+             g.Count(x => x.Action == MembershipAction.Creation),
+             g.Sum(x => x.Action == MembershipAction.Renewal ? x.Amount : 0m),
+             g.Count(x => x.Action == MembershipAction.Renewal))).ToListAsync(ct);
 }
 
 public sealed record GatePaymentPage(int PageNumber, int PageSize, Guid? EmployeeUserId, int TotalItems,
     decimal FilteredOutstandingAmount, List<GatePayment> Data);
 
-public sealed record GatePayment(Guid SourceRecordId, Guid TicketId, Guid? EntryRequestId,
+public sealed record GatePayment(Guid SourceRecordId, Guid? TicketId, Guid? EntryRequestId,
     string? TicketNumber, string? VehicleNumber, string? CardNumber, Guid? EmployeeUserId, string? EmployeeName,
     Guid PaymentGateId, DateTime? PaymentConfirmedAtUtc, DateOnly? BusinessDate, bool LegacyDate, decimal Amount,
-    string? PricingMode, string Source, string? LifecycleStatus, bool Settled, bool Ambiguous, bool SettlementEligible, string Category);
+    string? PricingMode, string Source, string? LifecycleStatus, bool Settled, bool Ambiguous, bool SettlementEligible, string Category,
+    Guid? MembershipId, Guid? MembershipTransactionId, string? MembershipAction, string? MemberName);
 
 internal sealed class GateOutstandingBalanceHandler(FinancialSources sources, OperationalGateAccess access, IUnitOfWork unit,
     IDbContextProvider provider, ParkingBusinessClock clock) : IQueryHandler<GetGateOutstandingBalance, GateOutstandingBalance>
@@ -58,21 +98,9 @@ internal sealed class GateOutstandingBalanceHandler(FinancialSources sources, Op
 
         // Suppression and settlement evidence must be evaluated before any employee filter.
         var gateId = actor.Gate.Id;
-        var entrance = actor.Gate.GateType == GateType.Entrance;
-        var payments = sources.Query(membership: false, sanctionIds: entrance ? [] : null, paymentGate: gateId)
-            .Where(p => !p.Settled);
-        if (entrance) payments = payments.Where(p => p.PricingMode != PriceType.Exit);
+        var payments = sources.Drawer(actor.Gate);
         var db = provider.Context;
-        var byEmployee = from p in payments
-                         join u in db.Set<User>().AsNoTracking() on p.EmployeeUserId equals u.Id into users
-                         from user in users.DefaultIfEmpty()
-                         group p by new { p.EmployeeUserId, Name = (string?)user.Name, Known = user != null } into g
-                         orderby g.Key.EmployeeUserId
-                         select new GateEmployeeBalance(g.Key.EmployeeUserId, g.Key.Name, g.Count(),
-                             g.Sum(x => x.Amount), g.Key.Known && g.Key.EmployeeUserId != Guid.Empty ? g.Sum(x => x.Ambiguous ? 0m : x.Amount) : 0m,
-                             g.Sum(x => x.Category == PaymentCategory.Base ? x.Amount : 0m),
-                             g.Count(x => x.Category == PaymentCategory.Base));
-        var employees = await byEmployee.ToListAsync(ct);
+        var employees = await GateEmployeeBalance.ReadAsync(payments, db, ct);
         var selected = employees.Where(e => filter.EmployeeUserId == null || e.EmployeeUserId == filter.EmployeeUserId).ToList();
         var count = selected.Sum(e => e.PaymentCount);
         var details = new List<GatePayment>();
@@ -91,10 +119,13 @@ internal sealed class GateOutstandingBalanceHandler(FinancialSources sources, Op
                 from archive in past.DefaultIfEmpty()
                 join s in db.Set<TicketExceedTransaction>().AsNoTracking() on p.SourceRecordId equals s.Id into sanctions
                 from sanction in sanctions.DefaultIfEmpty()
+                join m in db.Set<MembershipTransaction>().AsNoTracking() on p.SourceRecordId equals m.Id into fees
+                from fee in fees.DefaultIfEmpty()
                 orderby p.ConfirmedUtc descending, p.Category, p.SourceRecordId
                 select new
                 {
                     Payment = p,
+                    MemberName = p.Category == PaymentCategory.Membership ? fee.History.MemberName : null,
                     EntryId = p.Category == PaymentCategory.Base && entry.GateId == gateId && (actor.Supervisor || entry.UserId == actor.User) ? (Guid?)entry.Id : null,
                     EntryState = (EntryRequestStatus?)entry.Status,
                     Number = p.Source == PaymentSource.Sanction ? sanction.TicketUniqueCode : p.Source == PaymentSource.Archive ? archive.UniqueCode :
@@ -114,21 +145,24 @@ internal sealed class GateOutstandingBalanceHandler(FinancialSources sources, Op
                 var ambiguous = p.Ambiguous || name == null || p.EmployeeUserId == Guid.Empty;
                 var state = row.Payment.Source switch
                 {
+                    PaymentSource.Membership => null,
                     PaymentSource.PendingEntry => row.EntryState?.ToString(),
                     PaymentSource.Archive => "Archived",
                     PaymentSource.Sanction when row.Archived => "Archived",
                     PaymentSource.Sanction when !row.Active => null,
                     _ => row.Ended ? "Exited" : "Active"
                 };
-                details.Add(new(p.SourceRecordId, p.ReferenceId, row.EntryId, row.Number, row.Vehicle, row.Card,
+                var membership = row.Payment.Category == PaymentCategory.Membership;
+                details.Add(new(p.SourceRecordId, membership ? null : p.ReferenceId, row.EntryId, row.Number,
+                    membership ? null : row.Vehicle, membership ? null : row.Card,
                     p.EmployeeUserId, name, gateId, p.PaymentConfirmedAtUtc, p.BusinessDate, p.LegacyDate, p.Amount,
-                    p.PricingMode, p.Source, state, p.Settled, ambiguous, !ambiguous, p.Category));
+                    p.PricingMode, p.Source, state, p.Settled, ambiguous, !ambiguous, p.Category,
+                    membership ? p.ReferenceId : null, membership ? p.SourceRecordId : null,
+                    row.Payment.Action?.ToString(), row.MemberName));
             }
         }
         await read.CommitAsync(ct);
-        return Result<GateOutstandingBalance>.Ok(new(gateId, "EGP", employees.Sum(x => x.OutstandingAmount),
-            employees.Sum(x => x.PaymentCount), employees.Sum(x => x.SettlementEligibleAmount),
-            employees.Sum(x => x.ReviewAmount), employees,
+        return Result<GateOutstandingBalance>.Ok(new(gateId, "EGP", employees,
             new(filter.PageNumber, filter.PageSize, filter.EmployeeUserId, count, selected.Sum(x => x.OutstandingAmount), details)));
     }
 }

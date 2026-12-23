@@ -11,7 +11,7 @@ internal sealed class UpdateParkingMembershipCommandHandler(MembershipWrite writ
 {
     public async Task<Result> Handle(UpdateParkingMembershipCommand request, CancellationToken ct)
     {
-        var actor = await access.ActorAsync("Update", ct);
+        var actor = await access.ActorAsync("UpdateMemberships", ct);
         if (actor is null)
             return Result.Fail(MembershipAccess.Denied);
 
@@ -24,7 +24,8 @@ internal sealed class UpdateParkingMembershipCommandHandler(MembershipWrite writ
         if (request.PricingSchemeId is Guid selected && selected != member.PricingSchemeId)
             return Result.Fail(Error.Conflict("Membership.PlanChangeRequiresRenewal",
                 "Use renewal to change the subscription plan."));
-        if (await write.CheckIdentityAsync(member.Id, request.Phone, request.NationalId, ct) is { } error)
+        if (await write.CheckIdentityAsync(member, request.Phone, request.NationalId,
+            request.VehicleNumber, request.CardNumber, ct) is { } error)
             return Result.Fail(error);
 
         member.UpdateName(request.Name);
@@ -33,7 +34,8 @@ internal sealed class UpdateParkingMembershipCommandHandler(MembershipWrite writ
         member.UpdateVehicleNumber(request.VehicleNumber);
         member.UpdateCardNumber(request.CardNumber);
         write.Detach(member, request.RemoveAttachmentIds ?? []);
-        await write.AttachAsync(member, request.NewVehicleImages, ct);
+        await write.UploadAsync(request.NewVehicleImages, ct);
+        write.AttachUploaded(member);
         write.Audit("ParkingMembershipUpdated", actor, new { MembershipId = member.Id, member.PricingSchemeId, member.EndDate });
         return Result.Ok();
     }

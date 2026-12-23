@@ -226,6 +226,60 @@ namespace NPark.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.GateSettlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("BusinessDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("GateId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ReceiptJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RequestFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("SettledAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("SupervisorUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("TotalAmount")
+                        .HasPrecision(21, 2)
+                        .HasColumnType("decimal(21,2)");
+
+                    b.Property<int>("TransactionCount")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId")
+                        .IsUnique();
+
+                    b.HasIndex("SupervisorUserId");
+
+                    b.HasIndex("GateId", "SupervisorUserId", "SettledAtUtc");
+
+                    b.ToTable("GateSettlements", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_GateSettlements_Receipt", "[TotalAmount] > 0 AND [TransactionCount] > 0 AND ISJSON([ReceiptJson]) = 1");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.LprCapture", b =>
                 {
                     b.Property<Guid>("Id")
@@ -531,6 +585,9 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<Guid?>("GateId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("GateSettlementId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("RequestId")
                         .HasColumnType("uniqueidentifier");
 
@@ -555,6 +612,8 @@ namespace NPark.Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("BusinessDate");
+
+                    b.HasIndex("GateSettlementId");
 
                     b.HasIndex("RequestId")
                         .IsUnique();
@@ -934,8 +993,9 @@ namespace NPark.Infrastructure.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("CardNumber")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .UseCollation("Latin1_General_100_CI_AS_KS_WS");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
@@ -975,9 +1035,16 @@ namespace NPark.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CardNumber")
+                        .IsUnique()
+                        .HasFilter("[CardNumber] IS NOT NULL");
+
                     b.HasIndex("PricingSchemeId");
 
-                    b.ToTable("ParkingMemberships", (string)null);
+                    b.ToTable("ParkingMemberships", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ParkingMemberships_Card", "[CardNumber] IS NULL OR (DATALENGTH([CardNumber]) > 0 AND UNICODE(LEFT([CardNumber],1)) NOT IN (9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288) AND UNICODE(RIGHT([CardNumber],1)) NOT IN (9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))");
+                        });
                 });
 
             modelBuilder.Entity("NPark.Domain.Entities.ParkingMembershipsAttachment", b =>
@@ -1778,6 +1845,9 @@ namespace NPark.Infrastructure.Migrations
                     b.Property<Guid>("GateId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("GateSettlementId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime?>("ModifiedOnUtc")
                         .HasColumnType("datetime2");
 
@@ -1806,6 +1876,8 @@ namespace NPark.Infrastructure.Migrations
                     b.HasIndex("CollectedBy");
 
                     b.HasIndex("GateId");
+
+                    b.HasIndex("GateSettlementId");
 
                     b.HasIndex("RequestId")
                         .IsUnique()
@@ -1960,8 +2032,8 @@ namespace NPark.Infrastructure.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("CardNumber")
-                        .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.Property<int>("Classification")
                         .HasColumnType("int");
@@ -2183,6 +2255,21 @@ namespace NPark.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("NPark.Domain.Entities.GateSettlement", b =>
+                {
+                    b.HasOne("NPark.Domain.Entities.ParkingGate", null)
+                        .WithMany()
+                        .HasForeignKey("GateId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("SupervisorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("NPark.Domain.Entities.LprCaptureReceipt", b =>
                 {
                     b.HasOne("NPark.Domain.Entities.GateOperation", null)
@@ -2228,6 +2315,11 @@ namespace NPark.Infrastructure.Migrations
                     b.HasOne("NPark.Domain.Entities.ParkingGate", null)
                         .WithMany()
                         .HasForeignKey("GateId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("NPark.Domain.Entities.GateSettlement", null)
+                        .WithMany()
+                        .HasForeignKey("GateSettlementId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("NPark.Domain.Entities.User", null)
@@ -2504,6 +2596,11 @@ namespace NPark.Infrastructure.Migrations
                         .HasForeignKey("GateId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("NPark.Domain.Entities.GateSettlement", null)
+                        .WithMany()
+                        .HasForeignKey("GateSettlementId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Collector");
 

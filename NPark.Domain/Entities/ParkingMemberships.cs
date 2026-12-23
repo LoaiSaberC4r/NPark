@@ -11,7 +11,19 @@ namespace NPark.Domain.Entities
         public string NationalId { get; private set; } = string.Empty;
 
         public string VehicleNumber { get; private set; } = string.Empty;
-        public string CardNumber { get; private set; } = string.Empty;
+        public string? CardNumber { get; private set; }
+        public const int MaxCardLength = 100;
+
+        public static string? NormalizeCard(string? value) =>
+            string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        private static string? CheckedCard(string? value)
+        {
+            var card = NormalizeCard(value);
+            if (card?.Length > MaxCardLength)
+                throw new ArgumentOutOfRangeException(nameof(value));
+            return card;
+        }
         public Guid PricingSchemeId { get; private set; }
         public PricingScheme PricingScheme { get; private set; } = null!;
         public DateTime CreatedAt { get; private set; }
@@ -22,7 +34,7 @@ namespace NPark.Domain.Entities
         { }
 
         public static ParkingMemberships Create(string name, string phone, string nationalId, string vehicleNumber,
-            string cardNumber, PricingScheme pricingScheme, DateTime createdAt, DateTime endDate)
+            string? cardNumber, PricingScheme pricingScheme, DateTime createdAt, DateTime endDate)
         {
             var membership = new ParkingMemberships
             {
@@ -31,7 +43,7 @@ namespace NPark.Domain.Entities
                 Phone = phone,
                 NationalId = nationalId,
                 VehicleNumber = vehicleNumber,
-                CardNumber = cardNumber,
+                CardNumber = CheckedCard(cardNumber),
                 CreatedAt = createdAt,
                 EndDate = endDate
             };
@@ -65,7 +77,7 @@ namespace NPark.Domain.Entities
 
         public void UpdateVehicleNumber(string vehicleNumber) => VehicleNumber = vehicleNumber;
 
-        public void UpdateCardNumber(string cardNumber) => CardNumber = cardNumber;
+        public void UpdateCardNumber(string? cardNumber) => CardNumber = CheckedCard(cardNumber) ?? CardNumber;
 
         private void AssignPricingScheme(PricingScheme pricingScheme)
         {

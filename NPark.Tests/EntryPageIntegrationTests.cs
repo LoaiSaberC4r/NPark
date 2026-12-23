@@ -262,6 +262,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var failed = (await cashier.GetFromJsonAsync<AddTicketCommandResponse>(url))!;
         Assert.Equal(("Failed", "AttemptFailed", true, 20m), (failed.Status, failed.EntryStatus, failed.RetryAllowed, failed.PaidAmount));
         var pending = await ReadBalanceAsync(cashier);
+        var snapshot = await PreviewDrawer(denied);
         var line = Assert.Single(pending.Transactions.Data, x => x.EntryRequestId == issued.EntryRequestId);
         Assert.Equal(("PendingEntry", "AttemptFailed", 40m), (line.Source, line.LifecycleStatus, pending.TotalOutstandingAmount));
         var fresh = request with { ClientRequestId = Guid.NewGuid(), VehicleNumber = "P AID1" };
@@ -295,6 +296,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var active = await ReadBalanceAsync(cashier);
         Assert.Equal("Ticket", Assert.Single(active.Transactions.Data, x => x.SourceRecordId == line.SourceRecordId).Source);
         Assert.Equal(40, active.TotalOutstandingAmount);
+        Assert.Equal(snapshot.SnapshotToken, (await PreviewDrawer(denied)).SnapshotToken);
         var blocked = await fixture.SendAsync(fresh, second.Gate, second.Cashier, "EntranceCashier");
         Assert.Equal("VehicleAlreadyInsideParking", Assert.Single(blocked.Errors).Code);
         await using var db = fixture.OpenDb();
@@ -305,6 +307,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var archived = await ReadBalanceAsync(cashier);
         Assert.Equal("Archive", Assert.Single(archived.Transactions.Data, x => x.SourceRecordId == line.SourceRecordId).Source);
         Assert.Equal(40, archived.TotalOutstandingAmount);
+        Assert.Equal(snapshot.SnapshotToken, (await PreviewDrawer(denied)).SnapshotToken);
         (await fixture.SendAsync(fresh, second.Gate, second.Cashier, "EntranceCashier")).ThrowIfFailed();
     }
 

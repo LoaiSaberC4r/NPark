@@ -20,7 +20,7 @@ public sealed partial class ParkingWorkflowIntegrationTests
         var (entrance, plan, exit) = await SeedPricingAsync(fixture);
         await using var db = fixture.OpenDb();
         var admin = await db.Set<User>().SingleAsync(x => x.RoleId == SystemRoles.AdminRoleId);
-        var receipt = Success(await fixture.SendAsync(Register(plan.Id), seed.EntryGate, admin.Id, "Admin", "Create"));
+        var receipt = Success(await fixture.SendAsync(Register(plan.Id), seed.EntryGate, admin.Id, "Admin", "CreateMemberships"));
         var ticket = await db.Set<Ticket>().AsNoTracking().SingleAsync();
         var tier = OrderPricingSchema.Create((await db.Set<PricingScheme>().FindAsync(exit.Id))!, 1);
         db.Add(tier);

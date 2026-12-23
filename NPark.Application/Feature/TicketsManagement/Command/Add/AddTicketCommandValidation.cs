@@ -1,4 +1,5 @@
 ﻿using FluentValidation;
+using NPark.Domain.Entities;
 using NPark.Domain.Resource;
 
 namespace NPark.Application.Feature.TicketsManagement.Command.Add
@@ -22,7 +23,13 @@ namespace NPark.Application.Feature.TicketsManagement.Command.Add
             RuleFor(x => x.CardNumber)
                 .MaximumLength(50)
                 .WithMessage(ErrorMessage.CardNumberMaxLength)
-                .When(x => !string.IsNullOrWhiteSpace(x.CardNumber));
+                .When(x => !x.IsSubscriber && !string.IsNullOrWhiteSpace(x.CardNumber));
+
+            RuleFor(x => x.CardNumber)
+                .Must(value => ParkingMemberships.NormalizeCard(value) is not { Length: > ParkingMemberships.MaxCardLength })
+                .WithErrorCode("Membership.InvalidCardNumber")
+                .WithMessage(_ => Services.WorkflowMessages.Get("Membership.InvalidCardNumber"))
+                .When(x => x.IsSubscriber);
 
             // ---------------------------
             // Subscriber rules

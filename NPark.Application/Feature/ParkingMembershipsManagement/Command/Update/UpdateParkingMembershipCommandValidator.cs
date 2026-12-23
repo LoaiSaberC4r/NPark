@@ -1,4 +1,6 @@
 ﻿using FluentValidation;
+using NPark.Domain.Entities;
+using NPark.Application.Services;
 using Microsoft.AspNetCore.Http;
 using NPark.Domain.Resource;
 
@@ -36,8 +38,9 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Command.Update
                 .MaximumLength(20);
 
             RuleFor(x => x.CardNumber)
-                .NotEmpty()
-                .WithMessage(ErrorMessage.CardNumber_Require);
+                .Must(value => ParkingMemberships.NormalizeCard(value) is not { Length: > ParkingMemberships.MaxCardLength })
+                .WithErrorCode("Membership.InvalidCardNumber")
+                .WithMessage(_ => WorkflowMessages.Get("Membership.InvalidCardNumber"));
 
             RuleForEach(x => x.NewVehicleImages)
                 .Must(BeAValidImage!)

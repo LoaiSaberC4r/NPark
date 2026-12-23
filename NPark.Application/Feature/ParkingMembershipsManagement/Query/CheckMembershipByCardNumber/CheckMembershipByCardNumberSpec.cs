@@ -8,7 +8,7 @@ namespace NPark.Application.Feature.ParkingMembershipsManagement.Query.CheckMemb
     {
         public CheckMembershipByCardNumberSpec(string cardNumber)
         {
-            AddCriteria(x => x.CardNumber == cardNumber);
+            AddCriteria(x => x.CardNumber != null && x.CardNumber == cardNumber);
 
             Select(x => new CheckMembershipByCardNumberQueryResponse
             {

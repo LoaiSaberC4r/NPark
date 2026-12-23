@@ -57,7 +57,10 @@ internal sealed partial class DashboardReader
                    PaymentGateId = p.GateId,
                    SupervisorId = p.Category == PaymentCategory.Membership ? (Guid?)receipt.SupervisorUserId :
                        (Guid?)batch.CollectedBy ?? p.SupervisorId,
-                   SettlementId = p.SettlementId,
+                   ComponentSettlementId = p.SettlementId,
+                   GateSettlementId = p.Category == PaymentCategory.Membership ? receipt.GateSettlementId : batch.GateSettlementId,
+                   SettlementId = (p.Category == PaymentCategory.Membership ? receipt.GateSettlementId : batch.GateSettlementId)
+                       ?? p.SettlementId,
                    SettlementStatus = !p.Settled ? SettlementState.Unsettled :
                        p.SettlementId == null ? SettlementState.Unresolved : SettlementState.Settled,
                    ConfirmedAtUtc = p.ConfirmedUtc,
@@ -79,7 +82,8 @@ internal sealed partial class DashboardReader
             CASE d.Source WHEN 4 THEN 0 WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 3 END Source,
             d.PricingModeSnapshot PricingMode,
             d.ResponsibleUserId CashierId, b.GateId PaymentGateId, b.CollectedBy SupervisorId,
-            b.Id SettlementId, 0 SettlementStatus, d.PaymentConfirmedAtUtc ConfirmedAtUtc,
+            COALESCE(b.GateSettlementId,b.Id) SettlementId, b.Id ComponentSettlementId,
+            b.GateSettlementId, 0 SettlementStatus, d.PaymentConfirmedAtUtc ConfirmedAtUtc,
             COALESCE(b.SettledAtUtc, CAST(b.CollectedAt AT TIME ZONE 'Egypt Standard Time' AT TIME ZONE 'UTC' AS datetime2)) SettledAtUtc,
             d.AmountCollected Amount, CAST(0 AS bit) Ambiguous,
             CAST(IIF(d.ResponsibleUserId IS NULL,1,0) AS bit) Unattributed, CAST(0 AS bit) Office,
@@ -88,7 +92,8 @@ internal sealed partial class DashboardReader
         JOIN TicketCollectionTransactions b ON b.Id=d.TicketCollectionTransactionId
         LEFT JOIN PendingEntryRequests r ON r.TicketId=d.TicketIdSnapshot
         UNION ALL
-        SELECT m.Id,m.MembershipId,3,4,NULL,m.ReceivedByUserId,m.GateId,s.SupervisorUserId,s.Id,0,m.PaymentConfirmedAtUtc,
+        SELECT m.Id,m.MembershipId,3,4,NULL,m.ReceivedByUserId,m.GateId,s.SupervisorUserId,
+            COALESCE(s.GateSettlementId,s.Id),s.Id,s.GateSettlementId,0,m.PaymentConfirmedAtUtc,
             s.SettledAtUtc,m.Amount,CAST(0 AS bit),CAST(0 AS bit),CAST(IIF(m.GateId IS NULL,1,0) AS bit),1,
             m.TransactionType,h.PricingSchemeId,NULL
         FROM MembershipTransactions m JOIN MembershipSettlements s ON s.Id=m.SettlementId
@@ -103,7 +108,7 @@ internal sealed partial class DashboardReader
             // Apply scope before identifier filters, aggregation, receipt grouping and paging.
             q = q.Where(x => x.PaymentGateId == actor.GateId &&
                 (x.Category == PaymentCategory.Membership ? actor.Membership : actor.Parking));
-            if (settlements) q = q.Where(x => x.Category == PaymentCategory.Membership || x.SupervisorId == actor.Id);
+            if (settlements) q = q.Where(x => x.Category == PaymentCategory.Membership && x.GateSettlementId == null || x.SupervisorId == actor.Id);
         }
         return q;
     }
@@ -122,7 +127,7 @@ internal sealed partial class DashboardReader
         if (f.CashierId != null) q = q.Where(x => x.CashierId == f.CashierId);
         if (f.SupervisorId != null) q = q.Where(x => x.SupervisorId == f.SupervisorId);
         if (f.SettlementStatus != null) q = q.Where(x => x.SettlementStatus == f.SettlementStatus);
-        if (f.SettlementId != null) q = q.Where(x => x.SettlementId == f.SettlementId);
+        if (f.SettlementId != null) q = q.Where(x => x.SettlementId == f.SettlementId || x.ComponentSettlementId == f.SettlementId);
         if (f.SourceRecordId != null) q = q.Where(x => x.SourceRecordId == f.SourceRecordId);
         if (f.MembershipId != null) q = q.Where(x => x.Category == PaymentCategory.Membership && x.ReferenceId == f.MembershipId);
         if (f.TicketId != null) q = q.Where(x => x.Category != PaymentCategory.Membership && x.ReferenceId == f.TicketId);

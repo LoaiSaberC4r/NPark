@@ -14,7 +14,7 @@ internal sealed record PrepareManualEntry(Guid ClientRequestId, (Guid GateId, Gu
     IReadOnlyList<StagedEntryImage> Images, bool RequireExpectedAmount, decimal? ExpectedBasePrice) : ITransactionalCommand<Guid>;
 
 internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparationService preparation,
-    ParkingBusinessClock clock, SubscriberEligibilityService subscribers) : ICommandHandler<PrepareManualEntry, Guid>
+    ParkingBusinessClock clock, SubscriberEligibilityService subscribers, Finance.IParkingFinanceLock finance) : ICommandHandler<PrepareManualEntry, Guid>
 {
     public async Task<Result<Guid>> Handle(PrepareManualEntry request, CancellationToken ct)
     {
@@ -22,6 +22,7 @@ internal sealed class PrepareManualEntryHandler(IUnitOfWork db, EntryPreparation
             return Result<Guid>.Fail(IAdmissionCapacity.Busy);
         if (!await preparation.LockVehicleAsync(request.VehicleNumber, ct))
             return Result<Guid>.Fail(EntryRequestReader.Error("EntryResourceReserved"));
+        if (!request.IsSubscriber) await finance.GateAsync(request.Actor.GateId, ct);
         if (await db.FirstOrDefaultWithSpecAsync(new Matching<PendingEntryRequest>(x => x.ClientRequestId == request.ClientRequestId), ct)
             is { } replay)
             return EntryRequestReader.IsReplay(replay, request.Actor, request.Fingerprint) ? Result<Guid>.Ok(replay.Id) :

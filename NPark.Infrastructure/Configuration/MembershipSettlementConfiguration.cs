@@ -23,6 +23,7 @@ internal sealed class MembershipSettlementConfiguration : IEntityTypeConfigurati
         b.HasOne<User>().WithMany().HasForeignKey(x => x.SupervisorUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<ParkingGate>().WithMany().HasForeignKey(x => x.GateId).OnDelete(DeleteBehavior.Restrict);
         b.HasMany(x => x.Transactions).WithOne().HasForeignKey(x => x.SettlementId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<GateSettlement>().WithMany().HasForeignKey(x => x.GateSettlementId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => x.RequestId).IsUnique();
         b.HasIndex(x => new { x.EmployeeUserId, x.SettledAtUtc });
         b.HasIndex(x => new { x.SupervisorUserId, x.SettledAtUtc });

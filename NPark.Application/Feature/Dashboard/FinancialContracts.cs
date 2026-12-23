@@ -15,6 +15,8 @@ public sealed class Money
     public Guid? PaymentGateId { get; init; }
     public Guid? SupervisorId { get; init; }
     public Guid? SettlementId { get; init; }
+    public Guid? ComponentSettlementId { get; init; }
+    public Guid? GateSettlementId { get; init; }
     public SettlementState SettlementStatus { get; init; }
     public DateTime? ConfirmedAtUtc { get; init; }
     public DateTime? SettledAtUtc { get; init; }

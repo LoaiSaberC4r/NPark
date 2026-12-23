@@ -76,7 +76,7 @@ internal sealed partial class DashboardReader
             x.PaymentConfirmedAtUtc,
             x.SettledBy,
             db.Set<TicketCollectionTransactionTicket>().Where(d => d.SourceRecordId == x.TicketId &&
-                d.FinancialItemType == FinancialItemType.BaseTicketPayment).Select(d => (Guid?)d.TicketCollectionTransactionId).FirstOrDefault(),
+                d.FinancialItemType == FinancialItemType.BaseTicketPayment).Select(d => d.Transaction.GateSettlementId ?? (Guid?)d.TicketCollectionTransactionId).FirstOrDefault(),
             x.ResourcesReserved,
             x.CurrentOperationId,
             x.CreatedAtUtc,

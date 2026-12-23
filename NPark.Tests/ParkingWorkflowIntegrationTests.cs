@@ -620,7 +620,9 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         {
             await using var scope = host.Services.CreateAsyncScope();
             var http = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
-            var operational = request is ExitTicketCommand or OpenGateCommand or ValidateExitByTextCommand or
+            var operational = request is NPark.Application.Feature.ParkingMembershipsManagement.Command.Add.AddParkingMembershipCommand or
+                NPark.Application.Feature.ParkingMembershipsManagement.Command.Update.UpdateParkingMembershipCommand or
+                NPark.Application.Feature.ParkingMembershipsManagement.RenewParkingMembershipCommand or ExitTicketCommand or OpenGateCommand or ValidateExitByTextCommand or
                 ValidateExitByVehicleNumberQuery or CalculateSalaryCommand or ColletByCachierCommand or
                 CreateTicketExceedTransactionCommand or
                 NPark.Application.Feature.TicketsManagement.Command.CalculateSalaryForSubscriber.CalculateSalaryForSubscriberCommand;
@@ -772,7 +774,14 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
         public System.Collections.Concurrent.ConcurrentQueue<TicketExitedNotification> Exited { get; } = new();
         public Channel<MqttCaptureDetectedResponse> Captures { get; } = Channel.CreateUnbounded<MqttCaptureDetectedResponse>();
         public Func<TicketExitedNotification, Task>? OnExitAsync { get; set; }
-        public Task InvalidateAsync(Guid gateId, bool balance, bool tickets) => Task.CompletedTask;
+        public System.Collections.Concurrent.ConcurrentQueue<Guid> InvalidatedBalances { get; } = new();
+        public Func<Guid, Task>? OnBalanceAsync { get; set; }
+        public Task InvalidateAsync(Guid gateId, bool balance, bool tickets)
+        {
+            if (!balance) return Task.CompletedTask;
+            InvalidatedBalances.Enqueue(gateId);
+            return OnBalanceAsync?.Invoke(gateId) ?? Task.CompletedTask;
+        }
         public Task NotifyGateOperationAsync(GateOperationResponse payload)
         {
             Operations.Enqueue(payload);

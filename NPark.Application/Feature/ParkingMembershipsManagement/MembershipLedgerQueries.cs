@@ -105,6 +105,14 @@ internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnit
         var totals = await MembershipTotals.CalculateAsync(q, ct);
         var data = await q.OrderByDescending(x => x.PaymentConfirmedAtUtc).ThenByDescending(x => x.Id)
             .Skip(f.Offset).Take(f.PageSize).Select(PaymentLine.Projection).ToListAsync(ct);
+        var batches = data.Select(x => x.SettlementId).OfType<Guid>().Distinct().ToArray();
+        if (batches.Length != 0)
+        {
+            var parents = await Db.Set<MembershipSettlement>().Where(x => batches.Contains(x.Id))
+                .ToDictionaryAsync(x => x.Id, x => x.GateSettlementId, ct);
+            data = data.Select(x => x.SettlementId is Guid id
+                ? x with { GateSettlementId = parents.GetValueOrDefault(id) } : x).ToList();
+        }
         await read.CommitAsync(ct);
         return Result<PaymentReport>.Ok(new(f.From, f.To, f.EmployeeUserId, employeeName, f.PageNumber, f.PageSize,
             totals.TransactionCount, totals, data));
@@ -120,7 +128,8 @@ internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnit
         if (!f.Valid)
             return Result<SettlementReport>.Fail(MembershipPeriod.Invalid);
         var q = Db.Set<MembershipSettlement>().AsNoTracking();
-        if (!request.FinancialReport) q = q.Where(x => x.GateId == actor.GateId);
+        if (!request.FinancialReport) q = q.Where(x => x.GateId == actor.GateId &&
+            (x.GateSettlementId == null || x.SupervisorUserId == actor.Id));
         if (f.SupervisorUserId.HasValue) q = q.Where(x => x.SupervisorUserId == f.SupervisorUserId);
         if (f.EmployeeUserId.HasValue) q = q.Where(x => x.EmployeeUserId == f.EmployeeUserId);
         if (f.From is DateOnly first)
@@ -152,7 +161,8 @@ internal sealed class MembershipLedgerQueries(IDbContextProvider provider, IUnit
         if (actor is null)
             return Result<SettlementResult>.Fail(MembershipAccess.Denied);
         var batch = await Db.Set<MembershipSettlement>().AsNoTracking().Include(x => x.Transactions).ThenInclude(x => x.History)
-            .SingleOrDefaultAsync(x => x.Id == request.Id && x.GateId == actor.GateId, ct);
+            .SingleOrDefaultAsync(x => x.Id == request.Id && x.GateId == actor.GateId &&
+                (x.GateSettlementId == null || x.SupervisorUserId == actor.Id), ct);
         return batch is null
             ? Result<SettlementResult>.Fail(Error.NotFound("Membership.SettlementNotFound", "Settlement not found."))
             : Result<SettlementResult>.Ok(SettlementResult.From(batch));

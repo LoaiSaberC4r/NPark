@@ -48,7 +48,15 @@ namespace NPark.Infrastructure.Services.Seeders
             await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.GenerateTicketPermissionId);
             await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.GetTicketsPermissionId);
 
-            // EntranceCashier → GenerateTicket + GetTickets
+            foreach (var role in new[] { RoleSeeder.AdminRoleId, RoleSeeder.EntranceCashierRoleId })
+            {
+                await AddIfNotExists(role, PermissionSeeder.CreateMembershipsId);
+                await AddIfNotExists(role, PermissionSeeder.ReadMembershipsId);
+                await AddIfNotExists(role, PermissionSeeder.UpdateMembershipsId);
+                await AddIfNotExists(role, PermissionSeeder.RenewMembershipsId);
+                await AddIfNotExists(role, PermissionSeeder.ReadMembershipHistoryId);
+            }
+
             await AddIfNotExists(RoleSeeder.EntranceCashierRoleId, PermissionSeeder.GenerateTicketPermissionId);
             await AddIfNotExists(RoleSeeder.EntranceCashierRoleId, PermissionSeeder.GetTicketsPermissionId);
 
@@ -58,8 +66,6 @@ namespace NPark.Infrastructure.Services.Seeders
             await AddIfNotExists(RoleSeeder.SupervisorRoleId, PermissionSeeder.CollectTicketsPermissionId);
             await AddIfNotExists(RoleSeeder.SupervisorRoleId, PermissionSeeder.GetTicketsPermissionId);
 
-            await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.RenewMembershipsId);
-            await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.ReadMembershipHistoryId);
             await AddIfNotExists(RoleSeeder.AdminRoleId, PermissionSeeder.ViewMembershipFinanceId);
             await AddIfNotExists(RoleSeeder.SupervisorRoleId, PermissionSeeder.SettleMembershipsId);
 

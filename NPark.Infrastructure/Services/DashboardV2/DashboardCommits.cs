@@ -32,7 +32,7 @@ internal sealed class DashboardCommits(DashboardChanges changes) : DbTransaction
                     case Ticket or TicketArchive or PendingEntryRequest or TicketExceedTransaction:
                         current.UnionWith(["Overview", "Traffic", "Gates", "Alerts", "Finance", "CashierBalances", "Memberships", "Activity"]);
                         break;
-                    case MembershipHistory or ParkingMemberships or MembershipTransaction or MembershipSettlement:
+                    case GateSettlement or MembershipHistory or ParkingMemberships or MembershipTransaction or MembershipSettlement:
                         current.UnionWith(["Memberships", "Gates", "Finance", "CashierBalances", "Activity", "Alerts"]);
                         break;
                     case TicketCollectionTransaction or TicketCollectionTransactionTicket:

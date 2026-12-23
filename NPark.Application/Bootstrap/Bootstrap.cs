@@ -19,9 +19,11 @@ namespace NPark.Application.Bootstrap
                 cfg.AddOpenBehavior(typeof(TracingBehavior<,>));
                 cfg.AddOpenBehavior(typeof(ExceptionMappingBehavior<,>));
                 cfg.AddOpenBehavior(typeof(ValidationBehavior<,>));
+                cfg.AddOpenBehavior(typeof(MembershipReadBehavior<,>));
                 cfg.AddOpenBehavior(typeof(CacheBehavior<,>));
                 cfg.AddOpenBehavior(typeof(ResilienceBehavior<,>));
                 cfg.AddOpenBehavior(typeof(MembershipWriteBehavior<,>));
+                cfg.AddBehavior<GateSettlementBehavior>();
                 cfg.AddOpenBehavior(typeof(FinancialNotificationBehavior<,>));
                 cfg.AddOpenBehavior(typeof(TransactionBehavior<,>));
             });
@@ -43,6 +45,7 @@ namespace NPark.Application.Bootstrap
             services.AddScoped<FinanceAccess>();
             services.AddScoped<FinancialSources>();
             services.AddScoped<ParkingSettlementWriter>();
+            services.AddScoped<GateSettlementWriter>();
             services.AddScoped<ExitPricingAccess>();
             services.AddScoped<ExitQuoteCalculator>();
             services.AddScoped<MembershipAccess>();
