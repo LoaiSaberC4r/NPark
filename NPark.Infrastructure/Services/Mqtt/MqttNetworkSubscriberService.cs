@@ -22,6 +22,7 @@ namespace NPark.Infrastructure.Services.Mqtt
         private readonly MqttNetworkSubscriberOptions _subscriberOptions;
         private readonly IMqttCaptureSignalRNotifier _notifier;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly ISystemReadiness _readiness;
         private readonly IMqttClient _client;
 
         private CancellationToken _stoppingToken;
@@ -31,12 +32,14 @@ namespace NPark.Infrastructure.Services.Mqtt
             IOptions<MqttNetworkSubscriberOptions> subscriberOptions,
             IMqttCaptureSignalRNotifier notifier,
             IServiceScopeFactory scopeFactory,
+            ISystemReadiness readiness,
             ILogger<MqttNetworkSubscriberService> logger)
         {
             _mqttOptions = mqttOptions.Value;
             _subscriberOptions = subscriberOptions.Value;
             _notifier = notifier ?? throw new ArgumentNullException(nameof(notifier));
             _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+            _readiness = readiness;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _client = new MqttFactory().CreateMqttClient();
         }
@@ -51,6 +54,7 @@ namespace NPark.Infrastructure.Services.Mqtt
                 return;
             }
 
+            await _readiness.WaitUntilReadyAsync(stoppingToken);
             ConfigureClientHandlers();
             _logger.LogInformation("MQTT QR capture subscriber configuration. Host={Host}, Port={Port}, ClientId={ClientId}, TopicFilter={TopicFilter}",
                 _mqttOptions.Host, _mqttOptions.Port, $"{_mqttOptions.ClientId}-subscriber", _subscriberOptions.TopicFilter);

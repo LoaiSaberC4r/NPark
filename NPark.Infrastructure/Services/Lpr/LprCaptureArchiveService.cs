@@ -4,13 +4,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using NPark.Application.Abstraction;
 using NPark.Application.Options;
 using NPark.Domain.Entities;
 
 namespace NPark.Infrastructure.Services.Lpr;
 
 internal sealed class LprCaptureArchiveService(IServiceScopeFactory scopes, IOptions<LprCaptureOptions> options,
-    TimeProvider time, ILogger<LprCaptureArchiveService> logger) : BackgroundService
+    TimeProvider time, ILogger<LprCaptureArchiveService> logger, ISystemReadiness readiness) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -18,6 +19,7 @@ internal sealed class LprCaptureArchiveService(IServiceScopeFactory scopes, IOpt
         if (!settings.Enabled)
             return;
 
+        await readiness.WaitUntilReadyAsync(ct);
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(settings.ArchiveCheckIntervalMinutes));
         do
         {

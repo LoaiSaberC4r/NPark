@@ -37,7 +37,7 @@ namespace NPark.Infrastructure.Services.Seeders
             _passwordService = passwordService ?? throw new ArgumentNullException(nameof(passwordService));
         }
 
-        public async Task SeedAsync()
+        public async Task SeedAsync(CancellationToken cancellationToken = default)
         {
             // Admin
             await CreateUserIfNotExistsAsync(
@@ -47,7 +47,7 @@ namespace NPark.Infrastructure.Services.Seeders
                 rawPassword: "Admin123",
                 phone: "01004117696",
                 nationalId: "2650221627841",
-                roleId: RoleSeeder.AdminRoleId);
+                roleId: RoleSeeder.AdminRoleId, cancellationToken: cancellationToken);
 
             // EntranceCashier
             await CreateUserIfNotExistsAsync(
@@ -57,7 +57,7 @@ namespace NPark.Infrastructure.Services.Seeders
                 rawPassword: "Entrance123",
                 phone: "01000000001",
                 nationalId: "11111111111111",
-                roleId: RoleSeeder.EntranceCashierRoleId);
+                roleId: RoleSeeder.EntranceCashierRoleId, cancellationToken: cancellationToken);
 
             // ExitCashier
             await CreateUserIfNotExistsAsync(
@@ -67,7 +67,7 @@ namespace NPark.Infrastructure.Services.Seeders
                 rawPassword: "Exit123",
                 phone: "01000000002",
                 nationalId: "22222222222222",
-                roleId: RoleSeeder.ExitCashierRoleId);
+                roleId: RoleSeeder.ExitCashierRoleId, cancellationToken: cancellationToken);
 
             // Supervisor User
             await CreateUserIfNotExistsAsync(
@@ -77,9 +77,9 @@ namespace NPark.Infrastructure.Services.Seeders
                 rawPassword: "Supervisor123",
                 phone: "01000000003",
                 nationalId: "33333333333333",
-                roleId: RoleSeeder.SupervisorRoleId);
+                roleId: RoleSeeder.SupervisorRoleId, cancellationToken: cancellationToken);
 
-            await _userRepo.SaveChangesAsync();
+            await _userRepo.SaveChangesAsync(cancellationToken);
             _logger.LogInformation("Users Seeded Successfully (Admin, EntranceCashier, ExitCashier).");
         }
 
@@ -90,11 +90,12 @@ namespace NPark.Infrastructure.Services.Seeders
             string rawPassword,
             string phone,
             string nationalId,
-            Guid roleId)
+            Guid roleId,
+            CancellationToken cancellationToken)
         {
             var exists = await _userRepo.IsExistAsync(
                 u => u.Username == userName || u.Email == email,
-                default);
+                cancellationToken);
 
             if (exists)
             {
@@ -114,7 +115,7 @@ namespace NPark.Infrastructure.Services.Seeders
 
             user.SetRole(roleId);
 
-            await _userRepo.AddAsync(user, default);
+            await _userRepo.AddAsync(user, cancellationToken);
             _logger.LogInformation("User {UserName} created with role {RoleId}.", userName, roleId);
         }
     }

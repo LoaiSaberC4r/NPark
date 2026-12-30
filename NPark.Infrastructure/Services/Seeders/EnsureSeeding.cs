@@ -15,7 +15,7 @@ namespace NPark.Infrastructure.Services.Seeders
             _logger = logger;
         }
 
-        public async Task SeedDatabaseAsync()
+        public async Task SeedDatabaseAsync(CancellationToken cancellationToken = default)
         {
             _logger.LogInformation("Starting database seeding");
 
@@ -31,13 +31,14 @@ namespace NPark.Infrastructure.Services.Seeders
                 // تشغيل كل Seeder
                 foreach (var seeder in seeders)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     _logger.LogInformation("Running seeder: {SeederType}", seeder.GetType().Name);
-                    await seeder.SeedAsync();
+                    await seeder.SeedAsync(cancellationToken);
                 }
 
                 _logger.LogInformation("Database seeding completed successfully");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "An error occurred during database seeding");
                 throw;

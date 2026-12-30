@@ -38,13 +38,13 @@ namespace NPark.Infrastructure.Services.Seeders
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        public async Task SeedAsync()
+        public async Task SeedAsync(CancellationToken cancellationToken = default)
         {
             var toInsert = new List<Permission>();
 
             async Task AddIfNotExists(Guid id, string name, string nameAr, string desc)
             {
-                var existing = await _permissionRepo.GetByIdAsync(id, default);
+                var existing = await _permissionRepo.GetByIdAsync(id, cancellationToken);
                 if (existing is not null)
                 {
                     _logger.LogInformation("Permission {PermissionName} already exists. Skipping.", name);
@@ -78,8 +78,8 @@ namespace NPark.Infrastructure.Services.Seeders
                 return;
             }
 
-            await _permissionRepo.AddRangeAsync(toInsert, default);
-            await _permissionRepo.SaveChangesAsync();
+            await _permissionRepo.AddRangeAsync(toInsert, cancellationToken);
+            await _permissionRepo.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation("Permissions Seeded Successfully.");
         }

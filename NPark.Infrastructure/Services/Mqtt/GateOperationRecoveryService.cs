@@ -24,15 +24,20 @@ public interface IGateOperationDispatcher
 internal sealed class GateOperationRecoveryService(IServiceScopeFactory scopes, IMqttPublisher publisher,
     GateAckSubscriptionState ackSubscription, IOptions<GateOperationOptions> options, IOptions<MqttOptions> brokerOptions,
     IOptions<SubscriberButtonLockOptions> locks, IOptions<AutomaticVisitorEntryOptions> visitors,
-    TimeProvider time, GateOperationNotifier notifications, ILogger<GateOperationRecoveryService> logger)
+    TimeProvider time, GateOperationNotifier notifications, ILogger<GateOperationRecoveryService> logger,
+    ISystemReadiness readiness)
     : BackgroundService, IGateOperationDispatcher
 {
     private bool publisherUnavailable;
 
-    protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(
-        RunLoopAsync("expiry", ExpireAsync, stoppingToken),
-        RunLoopAsync("dispatch", DispatchPendingAsync, stoppingToken),
-        RunLoopAsync("completion", CompleteAcknowledgedAsync, stoppingToken));
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await readiness.WaitUntilReadyAsync(stoppingToken);
+        await Task.WhenAll(
+            RunLoopAsync("expiry", ExpireAsync, stoppingToken),
+            RunLoopAsync("dispatch", DispatchPendingAsync, stoppingToken),
+            RunLoopAsync("completion", CompleteAcknowledgedAsync, stoppingToken));
+    }
 
     private async Task RunLoopAsync(string name, Func<CancellationToken, Task> work, CancellationToken ct)
     {

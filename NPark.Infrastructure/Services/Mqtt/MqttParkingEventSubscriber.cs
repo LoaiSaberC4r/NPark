@@ -7,6 +7,7 @@ using MQTTnet;
 using MQTTnet.Client;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
+using NPark.Application.Abstraction;
 using NPark.Application.Services;
 using NPark.Infrastructure.Options;
 
@@ -14,7 +15,7 @@ namespace NPark.Infrastructure.Services.Mqtt;
 
 internal sealed class MqttParkingEventSubscriber(IOptions<MqttOptions> brokerOptions,
     IOptions<MqttParkingEventsOptions> options, TimeProvider time, ParkingEventStorage storage,
-    ILogger<MqttParkingEventSubscriber> logger) : BackgroundService
+    ILogger<MqttParkingEventSubscriber> logger, ISystemReadiness readiness) : BackgroundService
 {
     private sealed record Arrival(string Topic, byte[] Payload, int Qos, DateTime ReceivedAtUtc);
 
@@ -23,6 +24,7 @@ internal sealed class MqttParkingEventSubscriber(IOptions<MqttOptions> brokerOpt
         if (!options.Value.Enabled)
             return;
 
+        await readiness.WaitUntilReadyAsync(ct);
         var queue = Channel.CreateBounded<Arrival>(new BoundedChannelOptions(256)
         {
             SingleReader = true,

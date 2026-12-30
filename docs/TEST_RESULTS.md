@@ -1,5 +1,26 @@
 # Verification
 
+## Database startup resilience · NPARK-BE-STARTUP-001
+
+**17 passed, 0 failed, 0 skipped** in the final run. All 15 startup cases passed, including closed-port and named-instance failures, warning throttling, shutdown, first-run recovery, migration policy, repair idempotency, seeding failure, worker release, HTTP 503 contracts, preflight and JWT enforcement. The two affected legacy duplicate-history and dashboard authorization tests also passed. The isolated instance had zero user databases after cleanup.
+
+Restored the API and tests, then built both in Release for .NET 8 with zero errors. The final builds reported 17 API warnings and 12 test warnings, including existing NU1603, NU1902 and NU1903 notices. No dependency versions changed.
+
+The focused run used .NET 8.0.34, disposable SQL Server 2025 LocalDB catalogs via `NPARK_TEST_SQL`, loopback HTTP and no live broker or hardware. A controlled timer advanced retries. The delayed SQL test targets a closed loopback port for the first scope, then uses a fresh catalog on the same running host.
+
+```powershell
+$filter = 'FullyQualifiedName~DatabaseStartupTests|FullyQualifiedName~UpgradesLegacyCashAndSettlementRecordsAndRejectsDuplicateHistory|FullyQualifiedName~DashboardV2InvalidationsOnlyAfterCommitAndForAuthorizedConnections'
+dotnet test NPark.Tests/NPark.Tests.csproj --configuration Release --no-build --filter $filter
+```
+
+### Manual IIS staging check (not executed)
+
+1. In an authorized, isolated Windows staging environment with no live controllers, activate IIS while SQL Server is unavailable. Record the application process ID.
+2. Verify `GET /health/live` returns 200. Check for 503 with `DatabaseNotReady` and the configured `Retry-After` on both `GET /health/ready` and a business API.
+3. Leave SQL unavailable for several minutes without sending more requests. Confirm continued retries, throttled warnings and no business processing.
+4. Make the staging SQL instance available. Confirm migration validation, any authorized migration, historical reservation repair and seeding finish automatically.
+5. Verify readiness returns 200 and normal authenticated requests succeed. Check for a single successful initialization and worker release, the original process ID and no manual restart.
+
 ## Dispenser V2 · 23 December 2026
 
 See the [implementation report, risks and rollout](DISPENSER_V2_INTEGRATION.md). **273 distinct discovered tests have passing results, with 0 outstanding failures and 0 skips.** This is the union of the regression run and focused follow-up runs. Repeated tests count only once.

@@ -24,7 +24,7 @@ namespace NPark.Infrastructure.Services.Seeders
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        public async Task SeedAsync()
+        public async Task SeedAsync(CancellationToken cancellationToken = default)
         {
             if (!Guid.TryParse(AdminRoleId.ToString(), out var validGuid))
             {
@@ -32,16 +32,16 @@ namespace NPark.Infrastructure.Services.Seeders
                 return;
             }
             // Admin
-            var admin = await _roleRepo.GetByIdAsync(AdminRoleId, default);
+            var admin = await _roleRepo.GetByIdAsync(AdminRoleId, cancellationToken);
             if (admin is null)
             {
                 var role = Role.CreateWithID(AdminRoleId, "Admin", "مدير", "For Admins");
-                await _roleRepo.AddAsync(role, default);
+                await _roleRepo.AddAsync(role, cancellationToken);
                 _logger.LogInformation("Admin role created.");
             }
 
             // EntranceCashier
-            var entranceCashier = await _roleRepo.GetByIdAsync(EntranceCashierRoleId, default);
+            var entranceCashier = await _roleRepo.GetByIdAsync(EntranceCashierRoleId, cancellationToken);
             if (entranceCashier is null)
             {
                 var role = Role.CreateWithID(
@@ -50,12 +50,12 @@ namespace NPark.Infrastructure.Services.Seeders
                     "كاﺷير الدخول",
                     "Parking entrance cashier"
                 );
-                await _roleRepo.AddAsync(role, default);
+                await _roleRepo.AddAsync(role, cancellationToken);
                 _logger.LogInformation("EntranceCashier role created.");
             }
 
             // ExitCashier
-            var exitCashier = await _roleRepo.GetByIdAsync(ExitCashierRoleId, default);
+            var exitCashier = await _roleRepo.GetByIdAsync(ExitCashierRoleId, cancellationToken);
             if (exitCashier is null)
             {
                 var role = Role.CreateWithID(
@@ -64,20 +64,20 @@ namespace NPark.Infrastructure.Services.Seeders
                     "كاﺷير الخروج",
                     "Parking exit cashier"
                 );
-                await _roleRepo.AddAsync(role, default);
+                await _roleRepo.AddAsync(role, cancellationToken);
                 _logger.LogInformation("ExitCashier role created.");
             }
 
             // Supervisor Role
-            var supervisor = await _roleRepo.GetByIdAsync(SupervisorRoleId, default);
+            var supervisor = await _roleRepo.GetByIdAsync(SupervisorRoleId, cancellationToken);
             if (supervisor is null)
             {
                 var role = Role.CreateWithID(SupervisorRoleId, "Supervisor", "مشرف", "For Supervisors");
-                await _roleRepo.AddAsync(role, default);
+                await _roleRepo.AddAsync(role, cancellationToken);
                 _logger.LogInformation("Supervisor role created.");
             }
 
-            await _roleRepo.SaveChangesAsync();
+            await _roleRepo.SaveChangesAsync(cancellationToken);
             _logger.LogInformation("Roles Seeded Successfully.");
         }
     }

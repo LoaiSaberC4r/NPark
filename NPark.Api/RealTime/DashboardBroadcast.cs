@@ -6,10 +6,11 @@ namespace NPark.Api.RealTime;
 
 public sealed class DashboardBroadcast(DashboardChanges queue, NotificationAudience audience,
     IHubContext<NotificationsHub, IRealtimeNotificationClient> hub, TimeProvider time,
-    ILogger<DashboardBroadcast> logger) : BackgroundService
+    ILogger<DashboardBroadcast> logger, ISystemReadiness readiness) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await readiness.WaitUntilReadyAsync(stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             var sections = await queue.NextAsync(stoppingToken);

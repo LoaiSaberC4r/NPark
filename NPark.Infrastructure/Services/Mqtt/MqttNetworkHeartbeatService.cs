@@ -15,17 +15,20 @@ namespace NPark.Infrastructure.Services.Mqtt
         private readonly ILogger<MqttNetworkHeartbeatService> _logger;
         private readonly MqttHeartbeatOptions _options;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly ISystemReadiness _readiness;
 
         public MqttNetworkHeartbeatService(
             IMqttPublisher mqttPublisher,
             IOptions<MqttHeartbeatOptions> options,
             IServiceScopeFactory scopeFactory,
+            ISystemReadiness readiness,
             ILogger<MqttNetworkHeartbeatService> logger)
         {
             _mqttPublisher = mqttPublisher;
             _logger = logger;
             _options = options.Value;
             _scopeFactory = scopeFactory;
+            _readiness = readiness;
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -44,6 +47,7 @@ namespace NPark.Infrastructure.Services.Mqtt
                 return;
             }
 
+            await _readiness.WaitUntilReadyAsync(stoppingToken);
             var excluded = _options.ExcludedControllerIds.ToHashSet();
             foreach (var id in excluded)
                 _logger.LogInformation("Heartbeat publishing excluded. ControllerId={ControllerId}", id);

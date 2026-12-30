@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using NPark.Application.Abstraction;
 using NPark.Application.Feature.TicketsManagement.Command.Add;
 using NPark.Application.Options;
 using NPark.Application.Services;
@@ -16,7 +17,7 @@ namespace NPark.Infrastructure.Services.Mqtt;
 
 internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes, ParkingEventStorage storage,
     IOptions<MqttParkingEventsOptions> mqtt, IOptions<AutomaticVisitorEntryOptions> entry,
-    TimeProvider time, ILogger<ParkingEventProcessingService> logger) : BackgroundService
+    TimeProvider time, ILogger<ParkingEventProcessingService> logger, ISystemReadiness readiness) : BackgroundService
 {
     private const int BatchSize = 32;
 
@@ -25,6 +26,7 @@ internal sealed class ParkingEventProcessingService(IServiceScopeFactory scopes,
         if (!mqtt.Value.Enabled)
             return;
 
+        await readiness.WaitUntilReadyAsync(ct);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         do
         {

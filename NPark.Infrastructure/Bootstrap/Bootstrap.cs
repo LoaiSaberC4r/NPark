@@ -19,8 +19,6 @@ using Microsoft.IdentityModel.Tokens;
 using NPark.Application.Abstraction;
 using NPark.Application.Abstraction.Security;
 using NPark.Application.Options;
-using NPark.Domain.Entities;
-using NPark.Domain.Enums;
 using NPark.Infrastructure.Authorization;
 using NPark.Infrastructure.Options;
 using NPark.Infrastructure.Services;
@@ -29,6 +27,7 @@ using NPark.Infrastructure.Services.Camera;
 using NPark.Infrastructure.Services.Lpr;
 using NPark.Infrastructure.Services.Mqtt;
 using NPark.Infrastructure.Services.Seeders;
+using NPark.Infrastructure.Services.Startup;
 using NPark.Infrastructure.Services.Token;
 using System.Text;
 
@@ -65,7 +64,7 @@ namespace NPark.Infrastructure.Bootstrap
             services.AddSingleton<IByteVerificationService, ByteVerificationService>();
             services.AddMediaService();
             services.AddQrCodeService();
-            services.AddSeeding();
+            services.AddDatabaseStartup(configuration);
             services.AddAuth(configuration);
             services.AddHttpClient("device-http", c =>
             {
@@ -161,13 +160,13 @@ namespace NPark.Infrastructure.Bootstrap
 
         private static IServiceCollection AddDbConfig(this IServiceCollection services, IConfiguration configuration)
         {
-            string connectionString = configuration.GetConnectionString("Database")!;
-
-            if (string.IsNullOrWhiteSpace(connectionString))
-                throw new ArgumentException("A valid database connection string must be provided.");
-
+            var connectionString = configuration.GetConnectionString("Database");
             services.AddDbContext<NParkDBContext>((sp, options) =>
             {
+                // Resolve configuration failures inside the initialization scope so liveness stays available.
+                if (string.IsNullOrWhiteSpace(connectionString))
+                    throw new ArgumentException("A valid database connection string must be provided.");
+
                 options.UseSqlServer(connectionString);
                 options.AddInterceptors(sp.GetRequiredService<SoftDeleteEntitiesInterceptor>());
                 options.AddInterceptors(sp.GetRequiredService<AuditableEntitiesInterceptor>());
@@ -180,111 +179,21 @@ namespace NPark.Infrastructure.Bootstrap
 
         #region Seeding Database
 
-        private static IServiceCollection AddSeeding(this IServiceCollection services)
+        private static IServiceCollection AddDatabaseStartup(this IServiceCollection services, IConfiguration configuration)
         {
             services.AddScoped<ISeeder, PermissionSeeder>();
             services.AddScoped<ISeeder, RoleSeeder>();
             services.AddScoped<ISeeder, RolePermissionSeeder>();
             services.AddScoped<ISeeder, IUserSeeder>();
             services.AddScoped<IEnsureSeeding, EnsureSeeding>();
-            services.AddHostedService<SeedingHostedService>();
+            services.AddSingleton(sp => DatabaseStartupRetryOptions.Load(configuration,
+                sp.GetRequiredService<ILogger<DatabaseStartupRetryOptions>>()));
+            services.AddSingleton<SystemReadiness>();
+            services.AddSingleton<ISystemReadiness>(sp => sp.GetRequiredService<SystemReadiness>());
+            services.AddScoped<DatabaseInitializer>();
+            services.AddHostedService<DatabaseInitializationService>();
 
             return services;
-        }
-
-        private sealed class SeedingHostedService(
-            IServiceScopeFactory scopeFactory,
-            IConfiguration configuration,
-            ILogger<SeedingHostedService> logger) : IHostedLifecycleService
-        {
-            private const string ApplyMigrationsKey = "Database:ApplyMigrationsOnStartup";
-
-            // The host finishes StartingAsync for all services before calling any StartAsync,
-            // including when hosted services start concurrently.
-            public async Task StartingAsync(CancellationToken cancellationToken)
-            {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                try
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var db = scope.ServiceProvider.GetRequiredService<NParkDBContext>();
-                    var applyMigrations = configuration.GetValue(ApplyMigrationsKey, false);
-                    var pending = (await db.Database.GetPendingMigrationsAsync(cancellationToken)).ToArray();
-
-                    if (pending.Length == 0)
-                    {
-                        logger.LogInformation("The NPark database schema is up to date.");
-                    }
-                    else
-                    {
-                        logger.LogInformation("Found {MigrationCount} pending NPark migrations: {Migrations}",
-                            pending.Length, string.Join(", ", pending));
-
-                        if (!applyMigrations)
-                        {
-                            logger.LogWarning("Automatic NPark database migrations are disabled.");
-                            throw new InvalidOperationException(
-                                "Pending NPark database migrations exist and automatic migrations are disabled. " +
-                                $"Apply the migrations manually or enable {ApplyMigrationsKey}.");
-                        }
-
-                        logger.LogInformation("Applying NPark database migrations.");
-                        await db.Database.MigrateAsync(cancellationToken);
-
-                        var remaining = (await db.Database.GetPendingMigrationsAsync(cancellationToken)).ToArray();
-                        if (remaining.Length > 0)
-                        {
-                            throw new InvalidOperationException(
-                                $"Pending NPark database migrations remain after migration: {string.Join(", ", remaining)}.");
-                        }
-
-                        logger.LogInformation("NPark database migrations completed successfully.");
-                    }
-
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await ReleaseHistoricalReservationsAsync(db, cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    logger.LogWarning("NPark database initialization was canceled.");
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    logger.LogError(exception, "NPark database initialization failed.");
-                    throw;
-                }
-
-                var seeder = scope.ServiceProvider.GetRequiredService<IEnsureSeeding>();
-                logger.LogInformation("Starting database seeding (HostedService).");
-                await seeder.SeedDatabaseAsync();
-                cancellationToken.ThrowIfCancellationRequested();
-                logger.LogInformation("Database seeding completed (HostedService).");
-            }
-
-            private async Task ReleaseHistoricalReservationsAsync(NParkDBContext db, CancellationToken ct)
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(ct);
-                var operations = db.Set<GateOperation>();
-                var terminal = await operations.Where(x => (x.ReservedControllerId != null || x.ReservedTicketId != null) &&
-                        (x.Status == GateOperationStatus.Completed || x.Status == GateOperationStatus.Failed ||
-                         x.Status == GateOperationStatus.TimedOut || x.Status == GateOperationStatus.Unknown))
-                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.ReservedControllerId, (int?)null)
-                        .SetProperty(x => x.ReservedTicketId, (Guid?)null), ct);
-                var acknowledged = await operations.Where(x => x.Status == GateOperationStatus.Acknowledged &&
-                        x.AckStatusCode == 0 && x.ReservedControllerId != null)
-                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.ReservedControllerId, (int?)null), ct);
-                await transaction.CommitAsync(ct);
-                if (terminal > 0 || acknowledged > 0)
-                    logger.LogInformation("Historical gate reservations released. TerminalOperations={TerminalOperations}, " +
-                        "AcknowledgedControllers={AcknowledgedControllers}", terminal, acknowledged);
-            }
-
-            public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-            public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-            public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-            public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-            public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         }
 
         #endregion Seeding Database

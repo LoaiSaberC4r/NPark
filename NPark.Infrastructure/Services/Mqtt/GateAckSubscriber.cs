@@ -7,6 +7,7 @@ using MQTTnet;
 using MQTTnet.Client;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
+using NPark.Application.Abstraction;
 using NPark.Application.Options;
 using NPark.Application.Services;
 using NPark.Infrastructure.Options;
@@ -37,10 +38,12 @@ internal sealed class GateAckSubscriptionState(NPark.Application.Feature.Dashboa
 
 internal sealed class GateAckSubscriber(IServiceScopeFactory scopes, IOptions<MqttOptions> brokerOptions,
     IOptions<GateOperationOptions> gateOptions, GateAckSubscriptionState subscription,
-    IGateOperationDispatcher dispatcher, TimeProvider time, ILogger<GateAckSubscriber> logger) : BackgroundService
+    IGateOperationDispatcher dispatcher, TimeProvider time, ILogger<GateAckSubscriber> logger,
+    ISystemReadiness readiness) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        await readiness.WaitUntilReadyAsync(ct);
         var broker = brokerOptions.Value;
         var gate = gateOptions.Value;
         // Keep the session ID across reconnects and restarts. Each worker needs its own configured base ID.

@@ -1,5 +1,14 @@
 # Angular integration
 
+## When the API is starting
+
+Check anonymous `GET /health/ready` for business availability. A 200 with `status: Ready` means login, normal API calls and SignalR connections can proceed under their existing authorization rules. `GET /health/live` can return 200 throughout startup and after an initialization failure.
+
+- On HTTP 503 with `reasonCode: DatabaseNotReady`, wait for the `Retry-After` interval in seconds (also `retryAfterSeconds`, default 5) before checking readiness again. The server retries connectivity independently. Keep the current session and avoid automatically replaying payment, ticket or gate commands.
+- On HTTP 503 with `reasonCode: DatabaseInitializationFailed`, stop automatic polling and contact the operator. The server provides no retry estimate.
+
+Business requests use [Problem Details](API_CONTRACT_CHANGES.md#database-startup-readiness) for these responses. No client change is required to trigger recovery.
+
 ## Locally printed Dispenser V2 tickets
 
 - Keep all 26 uppercase hexadecimal characters. The printed ten-character reference can repeat across lanes. Never use it to reconstruct a QR.
