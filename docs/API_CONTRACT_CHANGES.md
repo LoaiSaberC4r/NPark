@@ -1,5 +1,28 @@
 # API contracts
 
+## Database startup readiness
+
+These two anonymous GET routes report startup state from memory. They never open SQL connections or trigger initialization. All health and startup rejection responses include `Cache-Control: no-store`.
+
+| Route | State | HTTP | JSON |
+|---|---|---|---|
+| `/health/live` | Host serving HTTP, including failed initialization | 200 | `{"status":"Healthy"}` |
+| `/health/ready` | Waiting, migrating, repairing or seeding | 503 | `{"status":"NotReady","reasonCode":"DatabaseNotReady","retryAfterSeconds":5}` |
+| `/health/ready` | Initialization completed | 200 | `{"status":"Ready"}` |
+| `/health/ready` | Permanent or unsafe failure | 503 | `{"status":"Failed","reasonCode":"DatabaseInitializationFailed"}` |
+
+Until initialization succeeds, business requests including login and SignalR negotiation receive HTTP 503 before authentication or handler execution. Valid CORS preflight remains available. The two `application/problem+json` bodies are
+
+```json
+{"type":"about:blank","title":"System is initializing","status":503,"reasonCode":"DatabaseNotReady","retryAfterSeconds":5}
+```
+
+```json
+{"type":"about:blank","title":"System initialization failed","status":503,"reasonCode":"DatabaseInitializationFailed"}
+```
+
+Both temporary responses include `Retry-After` in seconds, matching `retryAfterSeconds` and the [configured retry interval](DATABASE_MIGRATION.md#startup-configuration). The default is 5 seconds. Both permanent responses omit retry advice. After readiness, existing authentication, authorization and business contracts apply. Readiness records successful startup only and does not track later SQL or MQTT outages.
+
 ## Dispenser V2 paper tickets
 
 [Protocol, configuration and rollout](DISPENSER_V2_INTEGRATION.md) · [Test results](TEST_RESULTS.md)

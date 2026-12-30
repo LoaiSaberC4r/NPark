@@ -3,6 +3,7 @@ using BuildingBlock.Api.Logging;
 using BuildingBlock.Api.OpenAi;
 using Microsoft.OpenApi.Models;
 using NPark.Api.Hubs;
+using NPark.Api.Middlewares;
 using NPark.Api.RealTime;
 using NPark.Api.Services;
 using NPark.Application.Abstraction;
@@ -99,12 +100,13 @@ var app = builder.Build();
 
 app.UseSerilogPipeline();
 
+app.UseCors("NParkCors");
+app.UseMiddleware<SystemReadinessMiddleware>();
+
 // HTTPS
 app.UseHttpsRedirection();
 
 app.UseStaticFiles();
-
-app.UseCors("NParkCors");
 
 app.UseAuthentication();
 app.UseAuthorization();

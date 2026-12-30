@@ -4,6 +4,6 @@
     {
         public int ExecutionOrder { get; set; }
 
-        Task SeedAsync();
+        Task SeedAsync(CancellationToken cancellationToken = default);
     }
 }

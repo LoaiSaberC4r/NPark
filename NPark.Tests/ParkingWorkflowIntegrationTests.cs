@@ -544,7 +544,7 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             }
 
             var host = BuildHost();
-            await host.StartAsync();
+            await StartReadyHostAsync(host);
             return new(host, sql, port, testTime, BuildHost, logs, notifications) { SeedCatalog = seedCatalog };
         }
 
@@ -553,7 +553,14 @@ public sealed partial class ParkingWorkflowIntegrationTests(ITestOutputHelper ou
             await host.StopAsync();
             await host.DisposeAsync();
             host = createHost();
+            await StartReadyHostAsync(host);
+        }
+
+        private static async Task StartReadyHostAsync(WebApplication host)
+        {
             await host.StartAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await host.Services.GetRequiredService<ISystemReadiness>().WaitUntilReadyAsync(timeout.Token);
         }
 
         private readonly SemaphoreSlim gateSelection = new(1);

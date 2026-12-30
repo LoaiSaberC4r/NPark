@@ -128,11 +128,14 @@ public sealed class LegacyMigrationTests
             var probe = new DatabaseStartupTests.StartupProbe();
             using (var host = DatabaseStartupTests.CreateHost(connection.ConnectionString, true, probe))
             {
-                var duplicateError = await Assert.ThrowsAsync<SqlException>(() => host.StartAsync());
+                await host.StartAsync();
+                var failure = await probe.WaitForFailureAsync(host);
+                var duplicateError = Assert.IsType<SqlException>(failure.Exception);
                 Assert.Equal(51002, duplicateError.Number);
-                Assert.Contains(probe.Logs, l => l.Level == LogLevel.Error && ReferenceEquals(l.Exception, duplicateError));
+                Assert.Equal(LogLevel.Critical, failure.Level);
                 Assert.False(probe.SeedingStarted);
                 Assert.False(probe.WorkerStarted);
+                await host.StopAsync();
             }
             Assert.Equal(Baseline, (await db.Database.GetAppliedMigrationsAsync()).Last());
             Assert.Equal(2, await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM TicketCollectionTransactionTickets").SingleAsync());

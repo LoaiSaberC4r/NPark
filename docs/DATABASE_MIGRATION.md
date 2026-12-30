@@ -231,9 +231,21 @@ Override the setting with the environment variable `Database__ApplyMigrationsOnS
 <environmentVariable name="Database__ApplyMigrationsOnStartup" value="true" />
 ```
 
-Startup logs the names of pending migrations. When enabled, EF Core applies them and startup verifies that none remain before running seeding. When disabled, a pending migration stops startup with the setting name and manual migration guidance. A schema that is already up to date proceeds directly to seeding.
+The HTTP host starts independently of SQL Server. While [readiness](API_CONTRACT_CHANGES.md#database-startup-readiness) is pending, business requests receive 503 and database-dependent workers wait. Temporary SQL connectivity failures during the probe or read-only migration check are retried indefinitely until shutdown. Each delay starts after the failed attempt. The probe uses the configured credentials and transport settings without pooling. Normal application timeouts are unchanged.
 
-Migration and seeding run before the API and its hosted workers start, including with concurrent hosted-service startup enabled. A migration or connectivity error is logged with its original exception and stops startup before seeding. Cancellation interrupts database initialization and prevents workers from starting.
+| `Database:StartupRetry` key | Default seconds | Accepted seconds |
+|---|---:|---:|
+| `IntervalSeconds` | 5 | 1–3600 |
+| `ConnectionTimeoutSeconds` | 5 | 1–60 |
+| `LogWarningIntervalSeconds` | 30 | 1–86400 |
+
+Missing values use the defaults. Invalid values log a warning and fall back individually. Use double underscores for environment overrides such as `Database__StartupRetry__IntervalSeconds`. The first connectivity failure logs immediately. Continued warnings are throttled.
+
+After connectivity returns, the same process checks pending migrations and logs their names. When enabled, EF Core can provision the missing database, applies pending migrations and verifies none remain. An up-to-date database skips migration. Transactional historical gate reservation repair then precedes permission, role, role-permission and user seeding. Only successful completion releases workers and business requests. Shutdown cancels outstanding waits and database work.
+
+Pending migrations with automatic migration disabled, authentication or configuration errors, unknown failures and failures during writes leave the host live with failed readiness. Inspect the critical log, resolve the cause and verify any partial writes before starting a new instance. No writes are replayed. Readiness is local to each IIS process. Coordinate upgrades and overlapping recycles to avoid concurrent writers.
+
+MQTT consumers wait for readiness before subscribing. Events sent during startup can be missed if devices or the existing broker session do not retain or resend them. Existing ACK, session and delivery policies remain in force.
 
 ## Manual deployment
 

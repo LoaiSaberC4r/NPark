@@ -2,6 +2,6 @@
 {
     public interface IEnsureSeeding
     {
-        Task SeedDatabaseAsync();
+        Task SeedDatabaseAsync(CancellationToken cancellationToken = default);
     }
 }

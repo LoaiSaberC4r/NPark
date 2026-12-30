@@ -19,7 +19,7 @@ namespace NPark.Infrastructure.Services.Seeders
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
-        public async Task SeedAsync()
+        public async Task SeedAsync(CancellationToken cancellationToken = default)
         {
             var toInsert = new List<RolePermission>();
 
@@ -27,7 +27,7 @@ namespace NPark.Infrastructure.Services.Seeders
             {
                 var exists = await _rolePermissionRepo.IsExistAsync(
                     rp => rp.RoleId == roleId && rp.PermissionId == permissionId,
-                    default);
+                    cancellationToken);
 
                 if (exists)
                 {
@@ -75,8 +75,8 @@ namespace NPark.Infrastructure.Services.Seeders
                 return;
             }
 
-            await _rolePermissionRepo.AddRangeAsync(toInsert, default);
-            await _rolePermissionRepo.SaveChangesAsync();
+            await _rolePermissionRepo.AddRangeAsync(toInsert, cancellationToken);
+            await _rolePermissionRepo.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation("RolePermission Seeded Successfully.");
         }
